@@ -5,8 +5,53 @@ import { scan } from './scan';
 import { historyLimit, ignoreLimit, profileLimit, type HistoryItem, type Snapshot, type Storage } from './storage';
 
 const scanTimeout = 120_000;
+const maxScriptSourceBytes = 8 * 1024 * 1024;
+const maxScriptLine = 100_000;
+const maxScriptLineLength = 2000;
 const outcomes = new Set(['missing', 'type-conflict', 'dynamic', 'unresolved', 'invalid']);
 const findingStatuses = new Set(['active', 'inactive', 'stale', 'ignored']);
+type AliasTargetDirection = 'id' | 'read' | 'write';
+type AliasTargetUpdate = {
+    aliasId: string;
+    direction: AliasTargetDirection;
+    expectedTargetId: string;
+    targetId: string;
+};
+type AliasTargetUpdater = (update: AliasTargetUpdate) => Promise<void>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function aliasTargetValue(object: ioBroker.Object, direction: AliasTargetDirection): unknown {
+    const common = object.common as Record<string, unknown> | undefined;
+    const alias = common?.alias;
+    if (!isRecord(alias)) {
+        return undefined;
+    }
+    const id = alias.id;
+    return direction === 'id' ? (typeof id === 'string' ? id : undefined) : isRecord(id) ? id[direction] : undefined;
+}
+
+function aliasTargetShapeMatches(
+    object: ioBroker.Object,
+    direction: AliasTargetDirection,
+    allowUnconfiguredDirectTarget = false,
+): boolean {
+    const common = object.common as Record<string, unknown> | undefined;
+    const alias = common?.alias;
+    if (direction === 'id' && allowUnconfiguredDirectTarget) {
+        return alias == null || (isRecord(alias) && (alias.id == null || alias.id === ''));
+    }
+    if (!isRecord(alias)) {
+        return false;
+    }
+    return direction === 'id' ? typeof alias.id === 'string' && alias.id.length > 0 : isRecord(alias.id);
+}
+
+function normalizedAliasTarget(value: unknown): string {
+    return typeof value === 'string' && value.trim() ? value : '';
+}
 
 interface Job {
     scanId: string;
@@ -78,6 +123,19 @@ function cleanProfile(input: unknown): ReturnType<typeof validateProfile> {
     } catch (error) {
         return badRequest(error instanceof Error ? error.message.slice(0, 300) : 'Invalid profile');
     }
+}
+
+function sourceLineAt(source: string, requestedLine: number): string | undefined {
+    let start = 0;
+    for (let currentLine = 1; currentLine < requestedLine; currentLine++) {
+        const next = source.indexOf('\n', start);
+        if (next < 0) {
+            return undefined;
+        }
+        start = next + 1;
+    }
+    const end = source.indexOf('\n', start);
+    return source.slice(start, end < 0 ? source.length : end).replace(/\r$/u, '');
 }
 
 export function counts(state: Readonly<Snapshot>): { findings: number; hints: number } {
@@ -169,6 +227,7 @@ export class ScanService {
         private readonly context: (signal: AbortSignal) => ScanContext,
         private readonly changed: () => Promise<void>,
         private readonly discoverProfiles: () => Promise<Source[]> = () => Promise.resolve([]),
+        private readonly updateAliasTarget?: AliasTargetUpdater,
     ) {}
 
     status(): object {
@@ -206,6 +265,10 @@ export class ScanService {
             this.automaticProfileIds = [];
             return [discoveryFailureSource()];
         }
+    }
+
+    private activeJob(): Job | undefined {
+        return this.job;
     }
 
     private async profileList(): Promise<object> {
@@ -307,6 +370,10 @@ export class ScanService {
                 return this.start();
             case 'findings':
                 return this.findings(data);
+            case 'javascriptSourceLine':
+                return this.javascriptSourceLine(data);
+            case 'setAliasTarget':
+                return this.setAliasTarget(data);
             case 'history':
                 return this.storage.current.history;
             case 'profiles':
@@ -379,6 +446,155 @@ export class ScanService {
         }
     }
 
+    private async setAliasTarget(data: Record<string, unknown>): Promise<object> {
+        const key = actionId(data.key);
+        const reportId = actionId(data.reportId);
+        const targetId = data.targetId;
+        if (
+            typeof targetId !== 'string' ||
+            targetId.length < 1 ||
+            targetId.length > 400 ||
+            targetId.trim() !== targetId ||
+            Array.from(targetId).some(character => character.charCodeAt(0) < 32)
+        ) {
+            badRequest('Invalid alias target');
+        }
+        if (this.job) {
+            badRequest('A scan is running');
+        }
+        if (!this.updateAliasTarget) {
+            badRequest('Alias repair is unavailable');
+        }
+        const report = this.storage.current.report;
+        if (!report || report.id !== reportId) {
+            badRequest('The report has changed');
+        }
+        const finding = report.findings.find(item => item.key === key);
+        const aliasId = finding?.location.objectId;
+        const path = finding?.location.path;
+        const direction: AliasTargetDirection | undefined =
+            path?.length === 3 && path[0] === 'common' && path[1] === 'alias' && path[2] === 'id'
+                ? 'id'
+                : path?.length === 4 && path[0] === 'common' && path[1] === 'alias' && path[2] === 'id'
+                  ? path[3] === 'read' || path[3] === 'write'
+                      ? path[3]
+                      : undefined
+                  : undefined;
+        if (
+            !finding ||
+            finding.sourceId !== 'alias' ||
+            finding.instanceId !== 'alias.0' ||
+            (finding.kind !== 'alias-target' && finding.kind !== 'alias-target-unconfigured') ||
+            (finding.outcome !== 'missing' && finding.outcome !== 'type-conflict' && finding.outcome !== 'invalid') ||
+            finding.stale ||
+            !aliasId?.startsWith('alias.0.') ||
+            !direction
+        ) {
+            badRequest('This finding cannot be repaired as an alias target');
+        }
+        const ctx = this.context(this.lifecycle.signal);
+        const [aliasObject, targetObject] = await Promise.all([ctx.object(aliasId), ctx.object(targetId)]);
+        const allowUnconfiguredDirectTarget =
+            direction === 'id' && finding.kind === 'alias-target-unconfigured' && finding.targetId === '';
+        if (
+            !aliasObject ||
+            aliasObject._id !== aliasId ||
+            aliasObject.type !== 'state' ||
+            !aliasTargetShapeMatches(aliasObject, direction, allowUnconfiguredDirectTarget) ||
+            normalizedAliasTarget(aliasTargetValue(aliasObject, direction)) !== finding.targetId
+        ) {
+            badRequest('Alias changed since this scan');
+        }
+        const targetCommon = targetObject?.common as Record<string, unknown> | undefined;
+        if (
+            !targetObject ||
+            targetObject._id !== targetId ||
+            targetObject.type !== 'state' ||
+            targetId.startsWith('alias.') ||
+            isRecord(targetCommon?.alias)
+        ) {
+            badRequest('Choose an existing non-alias state');
+        }
+        await this.updateAliasTarget({ aliasId, direction, expectedTargetId: finding.targetId, targetId });
+        while (true) {
+            const job = this.activeJob();
+            if (!job) {
+                break;
+            }
+            await job.done;
+        }
+        const scan = this.start();
+        return { aliasId, direction, targetId, scanId: scan.scanId };
+    }
+
+    private async javascriptSourceLine(
+        data: Record<string, unknown>,
+    ): Promise<{ line: number; text: string; truncated: boolean }> {
+        const key = actionId(data.key);
+        const reportId = actionId(data.reportId);
+        const report = this.storage.current.report;
+        if (!report || report.id !== reportId) {
+            badRequest('The report has changed');
+        }
+        const finding = report.findings.find(item => item.key === key);
+        if (
+            !finding ||
+            finding.sourceId !== 'javascript' ||
+            (finding.outcome !== 'missing' &&
+                finding.outcome !== 'dynamic' &&
+                !(finding.outcome === 'invalid' && finding.kind === 'javascript-target-unconfigured')) ||
+            finding.stale
+        ) {
+            badRequest('Source line is unavailable');
+        }
+        const scriptId = finding.location.objectId;
+        const line = finding.location.line;
+        if (
+            !scriptId?.startsWith('script.js.') ||
+            !Number.isSafeInteger(line) ||
+            line! < 1 ||
+            line! > maxScriptLine ||
+            !/^javascript\.\d+$/u.test(finding.instanceId)
+        ) {
+            badRequest('Source line is unavailable');
+        }
+        const object = await this.context(this.lifecycle.signal).object(scriptId);
+        if (!object || object.type !== 'script' || object._id !== scriptId || object.native?.protected === true) {
+            badRequest('Source line is unavailable');
+        }
+        const script = object;
+        if (
+            typeof script.common.source !== 'string' ||
+            typeof script.ts !== 'number' ||
+            !Number.isSafeInteger(script.ts) ||
+            script.ts > report.startedAt ||
+            Buffer.byteLength(script.common.source, 'utf8') > maxScriptSourceBytes
+        ) {
+            badRequest('Source line is unavailable');
+        }
+        const globalScript = scriptId === 'script.js.global' || scriptId.startsWith('script.js.global.');
+        if (
+            !globalScript &&
+            script.common.engine !== finding.instanceId &&
+            script.common.engine !== `system.adapter.${finding.instanceId}`
+        ) {
+            badRequest('Source line is unavailable');
+        }
+        const blockly = script.common.engineType === 'Blockly';
+        if (blockly !== (finding.location.label === 'generated Blockly code')) {
+            badRequest('Source line is unavailable');
+        }
+        const sourceLine = sourceLineAt(script.common.source, line!);
+        if (sourceLine === undefined) {
+            badRequest('Source line is unavailable');
+        }
+        return {
+            line: line!,
+            text: sourceLine.slice(0, maxScriptLineLength),
+            truncated: sourceLine.length > maxScriptLineLength,
+        };
+    }
+
     private findings(data: Record<string, unknown>): object {
         const query = text(data.query, 400)?.toLocaleLowerCase();
         const sourceId = text(data.sourceId, 128);
@@ -387,6 +603,20 @@ export class ScanService {
         const status = text(data.status, 16);
         if ((outcome && !outcomes.has(outcome)) || (status && !findingStatuses.has(status))) {
             badRequest('Unknown finding filter');
+        }
+        let selectedOutcomes = new Set<string>();
+        if (data.outcomes !== undefined) {
+            if (
+                data.outcome !== undefined ||
+                !Array.isArray(data.outcomes) ||
+                data.outcomes.length > outcomes.size ||
+                !data.outcomes.every(value => typeof value === 'string' && outcomes.has(value))
+            ) {
+                badRequest('Invalid outcome filter');
+            }
+            selectedOutcomes = new Set(data.outcomes);
+        } else if (outcome) {
+            selectedOutcomes.add(outcome);
         }
         const offset = integer(data.offset, 0, 0, 200_000);
         const limit = integer(data.limit, 50, 1, 100);
@@ -401,7 +631,7 @@ export class ScanService {
                 return (
                     (!sourceId || sourceId === f.sourceId) &&
                     (!instanceId || instanceId === f.instanceId) &&
-                    (!outcome || outcome === f.outcome) &&
+                    (!selectedOutcomes.size || selectedOutcomes.has(f.outcome)) &&
                     (!status || status === fStatus) &&
                     (!query ||
                         f.targetId.toLocaleLowerCase().includes(query) ||

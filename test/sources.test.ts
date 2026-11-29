@@ -109,7 +109,35 @@ void test('JavaScript parses literal API references, preserves inactive scripts 
     assert.ok(refs.every(ref => ref.inactive === true));
 });
 
-void test('Blockly checks literal IDs in generated concat subscriptions without evaluating dynamic parts', async () => {
+void test('Blockly checks each target in chained literal concat subscriptions independently', async () => {
+    const script = fixtureObject(
+        {
+            _id: 'script.js.blockly',
+            common: {
+                source: "on({ id: [].concat(['demo.0.present']).concat(['demo.0.missing']), change: 'ne' }, () => {});",
+                engine: 'system.adapter.javascript.0',
+                engineType: 'Blockly',
+                enabled: true,
+            },
+        },
+        'script',
+    );
+    const report = await scan(
+        context({
+            instances: ['javascript.0'],
+            objects: [script],
+            objectMap: { 'demo.0.present': fixtureObject({ _id: 'demo.0.present' }) },
+        }),
+        [javascriptSource],
+    );
+
+    assert.deepEqual(
+        report.findings.map(finding => [finding.outcome, finding.targetId, finding.usage]),
+        [['missing', 'demo.0.missing', 'trigger']],
+    );
+});
+
+void test('Blockly checks literal IDs in generated concat subscriptions and ignores dynamic parts', async () => {
     const script = fixtureObject(
         {
             _id: 'script.js.blockly',
@@ -137,7 +165,45 @@ void test('Blockly checks literal IDs in generated concat subscriptions without 
     assert.equal(missing?.targetId, 'demo.0.removed');
     assert.equal(missing?.location.label, 'generated Blockly code');
     assert.equal(missing?.location.line, 1);
-    assert.deepEqual(report.findings.map(finding => finding.outcome).sort(), ['dynamic', 'missing']);
+    assert.deepEqual(
+        report.findings.map(finding => finding.outcome),
+        ['missing'],
+    );
+});
+
+void test('JavaScript ignores variable IDs but reports omitted or empty API targets', async () => {
+    const script = fixtureObject(
+        {
+            _id: 'script.js.targets',
+            common: {
+                source: [
+                    'setStateDelayed(i, { val: 0, ack: false }, 0, false);',
+                    "setState('', 1);",
+                    'setState();',
+                    "on({ id: '', change: 'ne' }, () => {});",
+                    "on({ change: 'ne' }, () => {});",
+                    "setState('demo.0.missing', 1);",
+                ].join('\n'),
+                engine: 'system.adapter.javascript.0',
+                engineType: 'Blockly',
+                enabled: true,
+            },
+        },
+        'script',
+    );
+    const report = await scan(context({ instances: ['javascript.0'], objects: [script] }), [javascriptSource]);
+
+    assert.deepEqual(
+        report.findings
+            .map(finding => [finding.outcome, finding.targetId, finding.kind] as const)
+            .sort((left, right) => left[0].localeCompare(right[0]) || left[1].localeCompare(right[1])),
+        [
+            ['invalid', '', 'javascript-target-unconfigured'],
+            ['invalid', '', 'javascript-target-unconfigured'],
+            ['invalid', '', 'javascript-target-unconfigured'],
+            ['missing', 'demo.0.missing', 'setState'],
+        ],
+    );
 });
 
 void test('vis-2 extracts direct fields and bindings but excludes quoted values', async () => {

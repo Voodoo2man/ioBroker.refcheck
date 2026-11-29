@@ -9,8 +9,45 @@ import { platformContext } from './scan-context';
 import { counts, RequestError, ScanService } from './service';
 import { builtInSources } from './sources';
 import { Storage } from './storage';
+import { dashboardMessageAllowed } from './dashboard-auth';
 
 type AdapterOptions = Partial<CoreAdapterOptions>;
+
+type AliasTargetDirection = 'id' | 'read' | 'write';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function aliasTargetValue(object: ioBroker.Object, direction: AliasTargetDirection): unknown {
+    const common = object.common as Record<string, unknown> | undefined;
+    const alias = common?.alias;
+    if (!isRecord(alias)) {
+        return undefined;
+    }
+    const id = alias.id;
+    return direction === 'id' ? (typeof id === 'string' ? id : undefined) : isRecord(id) ? id[direction] : undefined;
+}
+
+function aliasTargetShapeMatches(
+    object: ioBroker.Object,
+    direction: AliasTargetDirection,
+    allowUnconfiguredDirectTarget = false,
+): boolean {
+    const common = object.common as Record<string, unknown> | undefined;
+    const alias = common?.alias;
+    if (direction === 'id' && allowUnconfiguredDirectTarget) {
+        return alias == null || (isRecord(alias) && (alias.id == null || alias.id === ''));
+    }
+    if (!isRecord(alias)) {
+        return false;
+    }
+    return direction === 'id' ? typeof alias.id === 'string' && alias.id.length > 0 : isRecord(alias.id);
+}
+
+function normalizedAliasTarget(value: unknown): string {
+    return typeof value === 'string' && value.trim() ? value : '';
+}
 
 class Refcheck extends Adapter {
     private storage?: Storage;
@@ -49,6 +86,38 @@ class Refcheck extends Adapter {
                 async () => {
                     const installedAdapters = Object.keys(commonTools.getInstalledInfo());
                     return discoverAdapterProfiles(installedAdapters, name => commonTools.getAdapterDir(name));
+                },
+                async ({ aliasId, direction, expectedTargetId, targetId }) => {
+                    const aliasObject = await this.getForeignObjectAsync(aliasId);
+                    const currentTarget = aliasObject
+                        ? normalizedAliasTarget(aliasTargetValue(aliasObject, direction))
+                        : '';
+                    const allowUnconfiguredDirectTarget = direction === 'id' && expectedTargetId === '';
+                    if (
+                        !aliasObject ||
+                        aliasObject._id !== aliasId ||
+                        aliasObject.type !== 'state' ||
+                        !aliasId.startsWith('alias.0.') ||
+                        !aliasTargetShapeMatches(aliasObject, direction, allowUnconfiguredDirectTarget) ||
+                        currentTarget !== expectedTargetId
+                    ) {
+                        throw new RequestError('Alias changed since this scan');
+                    }
+                    const targetObject = await this.getForeignObjectAsync(targetId);
+                    const targetCommon = targetObject?.common as Record<string, unknown> | undefined;
+                    if (
+                        !targetObject ||
+                        targetObject._id !== targetId ||
+                        targetObject.type !== 'state' ||
+                        targetId.startsWith('alias.') ||
+                        isRecord(targetCommon?.alias)
+                    ) {
+                        throw new RequestError('Choose an existing non-alias state');
+                    }
+                    const id = direction === 'id' ? targetId : { [direction]: targetId };
+                    await this.extendForeignObjectAsync(aliasId, {
+                        common: { alias: { id } },
+                    });
                 },
             );
             await this.subscribeStatesAsync('scan');
@@ -112,25 +181,13 @@ class Refcheck extends Adapter {
         }
     }
 
-    private async dashboardAllowed(message: ioBroker.Message): Promise<boolean> {
-        const { from, user } = message;
-        if (!/^system\.adapter\.admin\.(?:0|[1-9]\d*)$/u.test(from) || !user || !/^system\.user\.[\w-]+$/u.test(user)) {
-            return false;
-        }
-        const [admin, account] = await Promise.all([
-            this.getForeignObjectAsync(from),
-            this.getForeignObjectAsync(user),
-        ]);
-        if (
-            admin?.type !== 'instance' ||
-            admin.common.enabled !== true ||
-            admin.native.auth !== true ||
-            account?.type !== 'user' ||
-            account.common.enabled !== true
-        ) {
-            return false;
-        }
-        return user === 'system.user.admin' || (await this.checkGroupAsync(user, 'system.group.administrator'));
+    private dashboardAllowed(message: ioBroker.Message): Promise<boolean> {
+        return dashboardMessageAllowed(message, {
+            getObject: id => this.getForeignObjectAsync(id),
+            getState: id => this.getForeignStateAsync(id),
+            isAdministrator: async user =>
+                user === 'system.user.admin' || (await this.checkGroupAsync(user, 'system.group.administrator')),
+        });
     }
 
     private async onMessage(message: ioBroker.Message): Promise<void> {

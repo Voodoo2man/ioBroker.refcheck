@@ -73,6 +73,7 @@ export type FindingKind = 'missing' | 'type-conflict' | 'dynamic' | 'unresolved'
 export interface Finding extends Candidate {
     key: string;
     outcome: FindingKind;
+    actualType?: string;
     stale?: boolean;
 }
 

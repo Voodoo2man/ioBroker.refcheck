@@ -49,12 +49,13 @@ function normalizeExpected(
     return [...new Set(expected)].sort();
 }
 
-function finding(candidate: Candidate, outcome: FindingKind, stale = false): Finding {
+function finding(candidate: Candidate, outcome: FindingKind, stale = false, actualType?: string): Finding {
     return {
         ...candidate,
         expected: normalizeExpected(candidate.expected),
         key: stableKey(candidate),
         outcome,
+        ...(actualType ? { actualType } : {}),
         ...(stale ? { stale: true } : {}),
     };
 }
@@ -103,7 +104,13 @@ export async function scan(
             report.diagnostics.push({ code });
         }
     };
-    const recordFinding = (candidate: Candidate, outcome: FindingKind, report?: SourceReport, stale = false): void => {
+    const recordFinding = (
+        candidate: Candidate,
+        outcome: FindingKind,
+        report?: SourceReport,
+        stale = false,
+        actualType?: string,
+    ): void => {
         const key = stableKey(candidate);
         if (!findings.has(key) && findings.size >= MAX_FINDINGS) {
             if (report) {
@@ -113,7 +120,7 @@ export async function scan(
             }
             return;
         }
-        findings.set(key, finding(candidate, outcome, stale));
+        findings.set(key, finding(candidate, outcome, stale, actualType));
     };
 
     for (const source of sources) {
@@ -231,6 +238,8 @@ export async function scan(
                                 result.candidate,
                                 result.candidate.uncertain ? 'unresolved' : 'type-conflict',
                                 report,
+                                false,
+                                result.candidate.uncertain ? undefined : result.object.type,
                             );
                         } else {
                             resolved.add(stableKey(result.candidate));
@@ -264,6 +273,9 @@ export async function scan(
 
     if (previous) {
         for (const old of previous.findings) {
+            if (old.sourceId === 'javascript' && old.outcome === 'dynamic') {
+                continue;
+            }
             const sourceCoverage = completeness.get(scopeKey(old.sourceId, ''));
             const instanceCoverage = completeness.get(scopeKey(old.sourceId, old.instanceId));
             if (

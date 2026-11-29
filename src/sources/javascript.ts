@@ -42,6 +42,14 @@ function literal(node: ts.Expression): string | undefined {
     }
     return undefined;
 }
+function isUnconfiguredId(node: ts.Expression): boolean {
+    const id = literal(node);
+    return (
+        (id !== undefined && id.trim() === '') ||
+        node.kind === ts.SyntaxKind.NullKeyword ||
+        (ts.isIdentifier(node) && node.text === 'undefined')
+    );
+}
 function methodName(node: ts.CallExpression): string | undefined {
     const e = node.expression;
     if (ts.isIdentifier(e)) {
@@ -66,21 +74,30 @@ function isSandboxCall(node: ts.CallExpression, name: string): boolean {
         (ts.isIdentifier(receiver) && ['adapter', 'obj', 'state', 'sendToHost'].includes(receiver.text))
     );
 }
-function hasDynamicSyntax(expr: ts.Expression): boolean {
-    return /\*|\$\(|new\s+RegExp|\bRegExp\b/.test(expr.getText());
-}
-function getIds(expr: ts.Expression): { ids: Array<{ id: string; node: ts.Node }>; unresolved: boolean } {
+function getIds(expr: ts.Expression): {
+    ids: Array<{ id: string; node: ts.Node }>;
+    unconfigured: ts.Node[];
+    hasDynamic: boolean;
+    hasId: boolean;
+} {
     const ids: Array<{ id: string; node: ts.Node }> = [];
-    let unresolved = false;
+    const unconfigured: ts.Node[] = [];
+    let hasDynamic = false;
+    let hasId = false;
     const add = (n: ts.Expression): void => {
         const id = literal(n);
-        if (id && !/[*?$()]/.test(id)) {
+        if (isUnconfiguredId(n)) {
+            unconfigured.push(n);
+        } else if (id === undefined) {
+            hasDynamic = true;
+        } else if (!/[*?$()]/.test(id)) {
             ids.push({ id, node: n });
         } else {
-            unresolved = true;
+            hasDynamic = true;
         }
     };
     function readArray(n: ts.ArrayLiteralExpression): void {
+        hasId = true;
         for (const element of n.elements) {
             if (ts.isOmittedExpression(element)) {
                 continue;
@@ -88,32 +105,42 @@ function getIds(expr: ts.Expression): { ids: Array<{ id: string; node: ts.Node }
             if (ts.isExpression(element)) {
                 add(element);
             } else {
-                unresolved = true;
+                hasDynamic = true;
             }
         }
     }
-    function concatCall(
-        n: ts.CallExpression,
-    ): { receiver: ts.ArrayLiteralExpression; args: readonly ts.Expression[] } | undefined {
+    type ConcatCall = {
+        receiver: ts.ArrayLiteralExpression | ConcatCall;
+        args: readonly ts.Expression[];
+    };
+    function concatCall(n: ts.CallExpression): ConcatCall | undefined {
         const callee = n.expression;
-        if (
-            !ts.isPropertyAccessExpression(callee) ||
-            callee.name.text !== 'concat' ||
-            !ts.isArrayLiteralExpression(callee.expression)
-        ) {
+        if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'concat') {
             return undefined;
         }
-        return { receiver: callee.expression, args: n.arguments };
+        const receiver = callee.expression;
+        if (ts.isArrayLiteralExpression(receiver)) {
+            return { receiver, args: n.arguments };
+        }
+        if (ts.isCallExpression(receiver)) {
+            const nested = concatCall(receiver);
+            if (nested) {
+                return { receiver: nested, args: n.arguments };
+            }
+        }
+        return undefined;
     }
-    function readConcat(call: { receiver: ts.ArrayLiteralExpression; args: readonly ts.Expression[] }): void {
-        readArray(call.receiver);
+    function readConcat(call: ConcatCall): void {
+        if ('args' in call.receiver) {
+            readConcat(call.receiver);
+        } else {
+            readArray(call.receiver);
+        }
         for (const arg of call.args) {
             if (ts.isArrayLiteralExpression(arg)) {
                 readArray(arg);
-            } else if (literal(arg) !== undefined) {
-                add(arg);
             } else {
-                unresolved = true;
+                add(arg);
             }
         }
     }
@@ -121,25 +148,28 @@ function getIds(expr: ts.Expression): { ids: Array<{ id: string; node: ts.Node }
         if (ts.isArrayLiteralExpression(n)) {
             readArray(n);
         } else if (ts.isObjectLiteralExpression(n)) {
-            const p = n.properties.find(
-                x => ts.isPropertyAssignment(x) && x.name.getText().replace(/["']/g, '') === 'id',
-            );
-            if (p && ts.isPropertyAssignment(p)) {
-                walk(p.initializer);
+            const property = n.properties.find(x => x.name?.getText().replace(/["']/g, '') === 'id');
+            if (property) {
+                hasId = true;
+                if (ts.isPropertyAssignment(property)) {
+                    walk(property.initializer);
+                } else {
+                    hasDynamic = true;
+                }
             }
         } else if (ts.isCallExpression(n)) {
             const call = concatCall(n);
             if (call) {
                 readConcat(call);
             } else {
-                unresolved = true;
+                hasDynamic = true;
             }
         } else {
             add(n);
         }
     };
     walk(expr);
-    return { ids, unresolved };
+    return { ids, unconfigured, hasDynamic, hasId };
 }
 function functionLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
     return (
@@ -295,7 +325,7 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
                 ),
             );
         };
-        const addDynamic = (node: ts.Node, expected: readonly TargetType[], usage: Usage): void => {
+        const addUnconfigured = (node: ts.Node, expected: readonly TargetType[], usage: Usage): void => {
             const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
             candidates.push(
                 makeCandidate(
@@ -304,14 +334,14 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
                     '',
                     expected,
                     usage,
-                    'dynamic',
+                    'javascript-target-unconfigured',
                     {
                         objectId: obj._id,
                         line: line + 1,
                         column: character + 1,
                         label: isBlockly ? 'generated Blockly code' : undefined,
                     },
-                    { inactive: !enabled(obj), uncertain: true },
+                    { inactive: !enabled(obj), invalid: true },
                 ),
             );
         };
@@ -321,58 +351,74 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
                 if (name && isSandboxCall(n, name) && !isShadowed(name, n)) {
                     const args = [...n.arguments];
                     const locationExpr = args[0];
-                    if (name === 'getHistory' || name === 'getHistoryAsync') {
-                        const options = args.find(ts.isObjectLiteralExpression);
-                        const p = options?.properties.find(
-                            x => ts.isPropertyAssignment(x) && x.name.getText().replace(/["']/g, '') === 'id',
-                        );
-                        if (p && ts.isPropertyAssignment(p) && ts.isStringLiteral(p.initializer)) {
-                            add(p.initializer.text, p.initializer, ['state'], 'read', name);
+                    const isHistory = name === 'getHistory' || name === 'getHistoryAsync';
+                    const isSubscription = name === 'onObject' || name === 'subscribeObject' || subscribe.has(name);
+                    const isReferenceCall =
+                        stateRead.has(name) ||
+                        stateWrite.has(name) ||
+                        objectRead.has(name) ||
+                        objectWrite.has(name) ||
+                        isSubscription;
+                    const isObject =
+                        objectRead.has(name) ||
+                        objectWrite.has(name) ||
+                        name === 'onObject' ||
+                        name === 'subscribeObject';
+                    const usage: Usage =
+                        stateWrite.has(name) || objectWrite.has(name) || name === 'setState' || name === 'setStateAsync'
+                            ? 'write'
+                            : name.startsWith('on') || name === 'subscribe'
+                              ? 'trigger'
+                              : 'read';
+                    const expected: readonly TargetType[] = isObject ? ['object'] : ['state'];
+
+                    if (isHistory) {
+                        if (!locationExpr) {
+                            addUnconfigured(n, ['state'], 'read');
+                        } else if (ts.isObjectLiteralExpression(locationExpr)) {
+                            const result = getIds(locationExpr);
+                            for (const item of result.ids) {
+                                add(item.id, item.node, ['state'], 'read', name);
+                            }
+                            for (const node of result.unconfigured) {
+                                addUnconfigured(node, ['state'], 'read');
+                            }
+                            if (!result.ids.length && !result.unconfigured.length && !result.hasDynamic) {
+                                addUnconfigured(locationExpr, ['state'], 'read');
+                            }
                         }
-                    } else if (
-                        locationExpr &&
-                        (stateRead.has(name) ||
-                            stateWrite.has(name) ||
-                            objectRead.has(name) ||
-                            objectWrite.has(name) ||
-                            name === 'onObject' ||
-                            name === 'subscribeObject' ||
-                            subscribe.has(name))
-                    ) {
-                        const isObject =
-                            objectRead.has(name) ||
-                            objectWrite.has(name) ||
-                            name === 'onObject' ||
-                            name === 'subscribeObject';
-                        const usage: Usage =
-                            stateWrite.has(name) ||
-                            objectWrite.has(name) ||
-                            name === 'setState' ||
-                            name === 'setStateAsync'
-                                ? 'write'
-                                : name.startsWith('on') || name === 'subscribe'
-                                  ? 'trigger'
-                                  : 'read';
-                        if (ts.isStringLiteral(locationExpr) || ts.isNoSubstitutionTemplateLiteral(locationExpr)) {
-                            const str = literal(locationExpr);
-                            if (str && !/[*?$()]/.test(str)) {
-                                add(str, locationExpr, isObject ? ['object'] : ['state'], usage, name);
-                            } else if (str) {
-                                addDynamic(locationExpr, isObject ? ['object'] : ['state'], usage);
+                    } else if (isReferenceCall) {
+                        if (!locationExpr) {
+                            addUnconfigured(n, expected, usage);
+                        } else if (isUnconfiguredId(locationExpr)) {
+                            addUnconfigured(locationExpr, expected, usage);
+                        } else if (
+                            ts.isStringLiteral(locationExpr) ||
+                            ts.isNoSubstitutionTemplateLiteral(locationExpr)
+                        ) {
+                            const id = literal(locationExpr);
+                            if (id !== undefined && !/[*?$()]/.test(id)) {
+                                add(id, locationExpr, expected, usage, name);
                             }
                         } else if (
                             ts.isArrayLiteralExpression(locationExpr) ||
                             ts.isObjectLiteralExpression(locationExpr)
                         ) {
-                            const { ids, unresolved } = getIds(locationExpr);
-                            for (const item of ids) {
-                                add(item.id, item.node, isObject ? ['object'] : ['state'], usage, name);
+                            const result = getIds(locationExpr);
+                            for (const item of result.ids) {
+                                add(item.id, item.node, expected, usage, name);
                             }
-                            if (unresolved || hasDynamicSyntax(locationExpr)) {
-                                addDynamic(locationExpr, isObject ? ['object'] : ['state'], usage);
+                            for (const node of result.unconfigured) {
+                                addUnconfigured(node, expected, usage);
                             }
-                        } else {
-                            addDynamic(locationExpr, isObject ? ['object'] : ['state'], usage);
+                            if (
+                                !result.ids.length &&
+                                !result.unconfigured.length &&
+                                !result.hasDynamic &&
+                                (result.hasId || !isSubscription)
+                            ) {
+                                addUnconfigured(locationExpr, expected, usage);
+                            }
                         }
                     }
                 }

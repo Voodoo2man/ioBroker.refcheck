@@ -72,6 +72,13 @@ void test('resolves existence and type, and keeps separate locations for duplica
         ]),
     ]);
     assert.deepEqual(report.findings.map(item => item.outcome).sort(), ['missing', 'type-conflict']);
+    const conflict = report.findings.find(item => item.outcome === 'type-conflict');
+    assert.equal(conflict?.actualType, 'channel');
+    assert.equal(report.findings.find(item => item.outcome === 'missing')?.actualType, undefined);
+    const sameReference = await scan(context({ 'wrong.id': { type: 'device' } }), [
+        source([{ instanceId: 'fixture.0', coverage: 'complete', candidates: [candidate('wrong.id')] }]),
+    ]);
+    assert.equal(sameReference.findings[0].key, conflict?.key, 'detected type does not change the stable finding key');
     assert.equal(calls, 3, 'the per-scan cache performs only one lookup for each target');
     assert.equal(new Set(report.findings.map(item => item.key)).size, 2);
 });
@@ -156,6 +163,41 @@ void test('retains findings as stale for incomplete selected sources, but not re
     assert.equal(repaired.findings.length, 0);
     const removed = await scan(context({}), [], old);
     assert.equal(removed.findings.length, 0);
+});
+
+void test('does not carry forward JavaScript dynamic-reference hints after the policy change', async () => {
+    const dynamicSource: Source = {
+        id: 'javascript',
+        async *collect() {
+            yield {
+                instanceId: 'javascript.0',
+                coverage: 'complete',
+                candidates: [
+                    candidate('', {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        kind: 'dynamic',
+                        location: { objectId: 'script.js.test', line: 1 },
+                    }),
+                ],
+                diagnostics: [],
+            };
+        },
+    };
+    const incompleteSource: Source = {
+        id: 'javascript',
+        async *collect() {
+            yield { instanceId: 'javascript.0', coverage: 'partial', candidates: [], diagnostics: [] };
+        },
+    };
+    const previous = await scan(context({}), [dynamicSource]);
+    const current = await scan(context({}), [incompleteSource], previous);
+
+    assert.deepEqual(
+        previous.findings.map(item => item.outcome),
+        ['dynamic'],
+    );
+    assert.deepEqual(current.findings, []);
 });
 
 void test('validates declarative profiles and extracts only namespace-scoped configured references', async () => {
