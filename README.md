@@ -42,7 +42,11 @@ All paths are relative to `refcheck.<n>`. Output states are acknowledged.
 
 ## JSON check profiles
 
-A profile declares where to read data and which fields are local object references. It cannot run scripts or call a URL. Use **Profiles → Import profile**, then enable the imported profile and start a scan. The adapter `samplelamp` below is illustrative; if it is not installed, Refcheck reports the profile's source as not installed. With a `samplelamp.0` configuration containing `native.primaryState`, that field is checked without changing Refcheck's code.
+A profile declares where to read data and which fields are local object references. It cannot run scripts or call a URL. For a manually supplied profile, use **Profiles → Import profile**, then enable it and start a scan. The adapter `samplelamp` below is illustrative; if it is not installed, Refcheck reports the profile's source as not installed. With a `samplelamp.0` configuration containing `native.primaryState`, that field is checked without changing Refcheck's code.
+
+### Automatically supporting an adapter
+
+An adapter developer can bundle this declarative profile in the adapter package at `admin/refcheck-profile.json`. Refcheck discovers that file from installed adapter packages when scanning, validates it against the [profile schema](profiles/profile.schema.json), and enables it automatically—users do not need to import or activate it. Set `adapter` to the exact adapter name and give `id` a globally unique value. Include the JSON file in the published adapter package. Existing built-in checks and manually imported profiles remain available; an already saved manual profile with the same ID takes precedence. Duplicate IDs from installed adapters are reported as incomplete source coverage. Invalid manifests are reported as incomplete source coverage; Refcheck never executes adapter-supplied code.
 
 ```json
 {
@@ -90,3 +94,4 @@ MIT. See [LICENSE](LICENSE).
 - (Voodoo2man) Fixed missed Blockly subscription targets and reported aliases without a configured target.
 - (Voodoo2man) Improved source checks across all nine built-in sources and added a hint for Yahka switches without a data point binding.
 - (Voodoo2man) Made the source and instance visible in each finding row.
+- (Voodoo2man) Automatically discovered and applied adapter-provided JSON check profiles.

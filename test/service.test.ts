@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Candidate, ScanContext, Source } from '../src/model';
+import { profileSource, type Profile } from '../src/profiles';
 import { RequestError, ScanService } from '../src/service';
 import { Storage } from '../src/storage';
 
@@ -55,7 +56,7 @@ async function complete(service: ScanService): Promise<void> {
     assert.notEqual(service.state, 'running');
 }
 
-const profile = {
+const profile: Profile = {
     id: 'sample-lamp-links',
     version: 1,
     adapter: 'samplelamp',
@@ -102,6 +103,56 @@ void test('persists imported profiles and ignore decisions; restarting and resca
         total: 0,
     });
     await restarted.stop();
+});
+
+void test('automatically loads adapter-provided profiles without replacing built-in or custom profiles', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'refcheck-auto-profile-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const builtIn: Source = {
+        id: 'alias',
+        async *collect() {
+            yield { instanceId: 'alias.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const automatic: Profile = {
+        ...profile,
+        id: 'sample-lamp-automatic',
+    };
+    const store = new Storage(directory);
+    const service = new ScanService(
+        store,
+        [builtIn],
+        context,
+        async () => undefined,
+        async () => [profileSource(automatic)],
+    );
+    const manual = { ...profile, id: 'sample-lamp-manual' };
+    await request(service, 'importProfile', { profile: manual });
+    await request(service, 'setProfile', { id: manual.id, enabled: true });
+    const profileInfo = (await request(service, 'profiles')) as {
+        builtIn: string[];
+        automatic: string[];
+        custom: { profile: { id: string }; enabled: boolean }[];
+    };
+    assert.deepEqual(profileInfo.builtIn, ['alias']);
+    assert.deepEqual(profileInfo.automatic, [automatic.id]);
+    assert.deepEqual(
+        profileInfo.custom.map(entry => [entry.profile.id, entry.enabled]),
+        [[manual.id, true]],
+    );
+    await assert.rejects(request(service, 'importProfile', { profile: automatic }), RequestError);
+
+    service.start();
+    await complete(service);
+    assert.deepEqual(
+        new Set(store.current.report?.sources.map(source => source.sourceId)),
+        new Set(['alias', `profile:${automatic.id}`, `profile:${manual.id}`]),
+    );
+    assert.deepEqual(
+        new Set(store.current.report?.findings.map(finding => finding.sourceId)),
+        new Set([`profile:${automatic.id}`, `profile:${manual.id}`]),
+    );
+    await service.stop();
 });
 
 void test('findings are sorted by adapter across paginated results', async t => {

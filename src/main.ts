@@ -1,4 +1,10 @@
-import { Adapter, getAbsoluteInstanceDataDir, type AdapterOptions as CoreAdapterOptions } from '@iobroker/adapter-core';
+import {
+    Adapter,
+    commonTools,
+    getAbsoluteInstanceDataDir,
+    type AdapterOptions as CoreAdapterOptions,
+} from '@iobroker/adapter-core';
+import { discoverAdapterProfiles } from './adapter-profiles';
 import { platformContext } from './scan-context';
 import { counts, RequestError, ScanService } from './service';
 import { builtInSources } from './sources';
@@ -40,6 +46,10 @@ class Refcheck extends Adapter {
                 builtInSources,
                 signal => platformContext(this, signal),
                 () => this.publish(),
+                async () => {
+                    const installedAdapters = Object.keys(commonTools.getInstalledInfo());
+                    return discoverAdapterProfiles(installedAdapters, name => commonTools.getAdapterDir(name));
+                },
             );
             await this.subscribeStatesAsync('scan');
             await this.publish();

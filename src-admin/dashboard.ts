@@ -125,6 +125,8 @@ const TEXT: Record<string, Record<string, string>> = {
         historyEmpty: 'Completed scans will appear here.',
         profilesEmpty: 'No profile information is available.',
         builtIn: 'Built-in sources',
+        automatic: 'Automatically discovered adapter profiles',
+        automaticProfilesEmpty: 'No installed adapters provide a Refcheck profile.',
         custom: 'Custom profiles',
         profileImport: 'Import profile',
         exportProfile: 'Export profile',
@@ -220,6 +222,8 @@ const TEXT: Record<string, Record<string, string>> = {
         historyEmpty: 'Abgeschlossene Scans erscheinen hier.',
         profilesEmpty: 'Keine Profilinformationen verfügbar.',
         builtIn: 'Integrierte Quellen',
+        automatic: 'Automatisch erkannte Adapterprofile',
+        automaticProfilesEmpty: 'Kein installierter Adapter liefert ein Refcheck-Profil.',
         custom: 'Eigene Profile',
         profileImport: 'Profil importieren',
         exportProfile: 'Profil exportieren',
@@ -270,8 +274,9 @@ let modalFinding: Finding | undefined;
 let modalOpener: HTMLElement | null = null;
 let sourceProfiles: {
     builtIn: string[];
+    automatic: string[];
     custom: { profile: { id: string; version?: number; [key: string]: unknown }; enabled: boolean }[];
-} = { builtIn: [], custom: [] };
+} = { builtIn: [], automatic: [], custom: [] };
 let historyRows: {
     id: string;
     startedAt: number;
@@ -505,7 +510,7 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
         ] as T;
     }
     if (action === 'profiles') {
-        return { builtIn: SOURCES, custom: [] } as T;
+        return { builtIn: SOURCES, automatic: [], custom: [] } as T;
     }
     if (action === 'start') {
         previewFixtures.status.running = true;
@@ -617,7 +622,16 @@ function renderHistory(): string {
     return `<section class="card"><div class="card-heading"><h3>${esc(t('history'))}</h3></div>${rows.length ? rows.join('') : `<div class="empty">${esc(t('historyEmpty'))}</div>`}</section>`;
 }
 function renderProfiles(): string {
-    return `<section class="card"><div class="card-heading"><h3>${esc(t('profiles'))}</h3><label class="button button-secondary" for="profileFile">${esc(t('profileImport'))}</label><input class="sr-only" id="profileFile" type="file" accept="application/json,.json"></div><h4>${esc(t('builtIn'))}</h4>${sourceProfiles.builtIn.length ? sourceProfiles.builtIn.map(id => `<div class="profile-row"><span>${esc(id)}</span><span class="badge good">${esc(t('enabled'))}</span></div>`).join('') : `<div class="muted">${esc(t('profilesEmpty'))}</div>`}<h4>${esc(t('custom'))}</h4>${sourceProfiles.custom.length ? sourceProfiles.custom.map(entry => `<div class="profile-row"><div><strong>${esc(entry.profile.id)}</strong><div class="muted">${esc(t('enabled'))}: ${esc(entry.enabled ? t('enabled') : t('disabled'))}</div></div><div><button class="button button-quiet" data-profile="${esc(entry.profile.id)}" data-enabled="${!entry.enabled}">${esc(entry.enabled ? t('disabled') : t('enabled'))}</button><button class="button button-quiet" data-export-profile="${esc(entry.profile.id)}">${esc(t('exportProfile'))}</button><button class="button button-quiet" data-remove-profile="${esc(entry.profile.id)}">×</button></div></div>`).join('') : `<div class="empty">${esc(t('profilesEmpty'))}</div>`}</section>`;
+    const listed = (ids: string[], empty: string): string =>
+        ids.length
+            ? ids
+                  .map(
+                      id =>
+                          `<div class="profile-row"><span>${esc(id)}</span><span class="badge good">${esc(t('enabled'))}</span></div>`,
+                  )
+                  .join('')
+            : `<div class="muted">${esc(empty)}</div>`;
+    return `<section class="card"><div class="card-heading"><h3>${esc(t('profiles'))}</h3><label class="button button-secondary" for="profileFile">${esc(t('profileImport'))}</label><input class="sr-only" id="profileFile" type="file" accept="application/json,.json"></div><h4>${esc(t('builtIn'))}</h4>${listed(sourceProfiles.builtIn, t('profilesEmpty'))}<h4>${esc(t('automatic'))}</h4>${listed(sourceProfiles.automatic, t('automaticProfilesEmpty'))}<h4>${esc(t('custom'))}</h4>${sourceProfiles.custom.length ? sourceProfiles.custom.map(entry => `<div class="profile-row"><div><strong>${esc(entry.profile.id)}</strong><div class="muted">${esc(t('enabled'))}: ${esc(entry.enabled ? t('enabled') : t('disabled'))}</div></div><div><button class="button button-quiet" data-profile="${esc(entry.profile.id)}" data-enabled="${!entry.enabled}">${esc(entry.enabled ? t('disabled') : t('enabled'))}</button><button class="button button-quiet" data-export-profile="${esc(entry.profile.id)}">${esc(t('exportProfile'))}</button><button class="button button-quiet" data-remove-profile="${esc(entry.profile.id)}">×</button></div></div>`).join('') : `<div class="empty">${esc(t('profilesEmpty'))}</div>`}</section>`;
 }
 function renderModal(f: Finding): string {
     const loc = f.location;

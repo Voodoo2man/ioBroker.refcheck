@@ -1,6 +1,6 @@
 # Source formats
 
-These revisions document the producers and consumers behind the checks. They are evidence for the formats below, not a promise that all versions or plugins use them. Refcheck does not execute scripts, templates, widget formulas, HomeKit conversions, or cloud requests.
+These revisions document the producers and consumers behind the checks. They are evidence for the formats below, not a promise that all versions or plugins use them. Refcheck does not execute scripts, templates, widget formulas, HomeKit conversions, or cloud requests. Installed adapters can also provide an automatic declarative profile at `admin/refcheck-profile.json`; see the README for the contract. Those profiles supplement—not replace—the built-in sources listed here.
 
 | Source and upstream revision | Stored location → lookup contract | Exclusions and coverage limits |
 | --- | --- | --- |

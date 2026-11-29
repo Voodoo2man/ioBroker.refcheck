@@ -111,6 +111,20 @@ function isIssue(f: Finding): boolean {
     return f.outcome !== 'dynamic' && f.outcome !== 'unresolved' && !f.inactive && !f.stale;
 }
 
+function discoveryFailureSource(): Source {
+    return {
+        id: 'adapter-profile-discovery',
+        async *collect() {
+            yield await Promise.resolve({
+                instanceId: '',
+                coverage: 'error',
+                candidates: [],
+                diagnostics: [{ code: 'adapter-profile-discovery-failed' }],
+            });
+        },
+    };
+}
+
 function summarize(report: Report, previous: Report | undefined): HistoryItem {
     const { findings, sources, ...header } = report;
     const issues = findings.filter(isIssue);
@@ -147,11 +161,14 @@ export class ScanService {
     private lastError?: string;
     private readonly lifecycle = new AbortController();
 
+    private automaticProfileIds: string[] = [];
+
     constructor(
         private readonly storage: Storage,
         private readonly builtIn: readonly Source[],
         private readonly context: (signal: AbortSignal) => ScanContext,
         private readonly changed: () => Promise<void>,
+        private readonly discoverProfiles: () => Promise<Source[]> = () => Promise.resolve([]),
     ) {}
 
     status(): object {
@@ -178,6 +195,30 @@ export class ScanService {
         return this.job ? 'running' : this.lastError ? 'error' : (this.storage.current.report?.coverage ?? 'idle');
     }
 
+    private async loadDiscoveredProfiles(): Promise<Source[]> {
+        try {
+            const sources = await this.discoverProfiles();
+            this.automaticProfileIds = sources
+                .filter(source => source.id.startsWith('profile:'))
+                .map(source => source.id.slice('profile:'.length));
+            return sources;
+        } catch {
+            this.automaticProfileIds = [];
+            return [discoveryFailureSource()];
+        }
+    }
+
+    private async profileList(): Promise<object> {
+        await this.loadDiscoveredProfiles();
+        const custom = this.storage.current.custom;
+        const customIds = new Set(custom.map(entry => entry.profile.id));
+        return {
+            builtIn: this.builtIn.map(source => source.id),
+            automatic: this.automaticProfileIds.filter(id => !customIds.has(id)),
+            custom,
+        };
+    }
+
     start(): { running: true; scanId: string; alreadyRunning: boolean } {
         if (this.closing) {
             throw new Error('Adapter stopping');
@@ -199,7 +240,19 @@ export class ScanService {
         try {
             await abortable(signal, this.changed);
             const { report: previous, custom } = this.storage.current;
-            const sources = [...this.builtIn, ...custom.filter(p => p.enabled).map(p => profileSource(p.profile))];
+            const discovered = await this.loadDiscoveredProfiles();
+            const customIds = new Set(custom.map(entry => entry.profile.id));
+            const automatic = discovered.filter(source => {
+                if (!source.id.startsWith('profile:')) {
+                    return true;
+                }
+                return !customIds.has(source.id.slice('profile:'.length));
+            });
+            const sources = [
+                ...this.builtIn,
+                ...automatic,
+                ...custom.filter(p => p.enabled).map(p => profileSource(p.profile)),
+            ];
             const result = await abortable(signal, () =>
                 scan(this.context(signal), sources, previous, sourceId => {
                     job.sourceId = sourceId;
@@ -257,11 +310,15 @@ export class ScanService {
             case 'history':
                 return this.storage.current.history;
             case 'profiles':
-                return { builtIn: this.builtIn.map(s => s.id), custom: this.storage.current.custom };
+                return this.profileList();
             case 'importProfile': {
                 const profile = cleanProfile(data.profile);
+                await this.loadDiscoveredProfiles();
                 if (this.builtIn.some(s => s.id === profile.id)) {
                     badRequest('Built-in profile ID is reserved');
+                }
+                if (this.automaticProfileIds.includes(profile.id)) {
+                    badRequest('This profile is already provided by its adapter');
                 }
                 await this.storage.update(current => {
                     if (current.custom.some(p => p.profile.id === profile.id)) {
