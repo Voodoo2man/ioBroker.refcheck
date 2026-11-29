@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import type { ScanContext, Source } from '../src/model';
+import type { Candidate, ScanContext, Source } from '../src/model';
 import { RequestError, ScanService } from '../src/service';
 import { Storage } from '../src/storage';
 
@@ -102,6 +102,45 @@ void test('persists imported profiles and ignore decisions; restarting and resca
         total: 0,
     });
     await restarted.stop();
+});
+
+void test('findings are sorted by adapter across paginated results', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'refcheck-sort-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const candidate = (sourceId: string): Candidate => ({
+        sourceId,
+        instanceId: `${sourceId}.0`,
+        targetId: `${sourceId}.0.missing`,
+        expected: ['state'] as const,
+        usage: 'read' as const,
+        kind: 'test-reference',
+        location: { objectId: `system.adapter.${sourceId}.0`, path: ['native', 'test'] },
+    });
+    const sources: Source[] = ['yahka', 'alias'].map(sourceId => ({
+        id: sourceId,
+        async *collect() {
+            yield {
+                instanceId: `${sourceId}.0`,
+                coverage: 'complete',
+                candidates: [candidate(sourceId)],
+                diagnostics: [],
+            };
+        },
+    }));
+    const service = new ScanService(new Storage(directory), sources, context, async () => undefined);
+    service.start();
+    await complete(service);
+    const first = (await request(service, 'findings', { offset: 0, limit: 1 })) as {
+        items: { sourceId: string }[];
+    };
+    const second = (await request(service, 'findings', { offset: 1, limit: 1 })) as {
+        items: { sourceId: string }[];
+    };
+    assert.deepEqual(
+        [...first.items, ...second.items].map(finding => finding.sourceId),
+        ['alias', 'yahka'],
+    );
+    await service.stop();
 });
 
 void test('a failed or stopped run does not replace a valid saved report', { timeout: 1500 }, async t => {

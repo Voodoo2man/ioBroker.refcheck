@@ -1,15 +1,22 @@
 import type { Extraction } from '../model';
 import { asString, diagnostic, instanceNumber, isRecord, makeCandidate, source } from './shared';
 
-const allowed: Record<string, Array<{ index: number; usage: 'read' | 'write' }>> = {
+const templates: Record<string, Array<{ index: number; usage: 'read' | 'write' }>> = {
+    whatTimeIsIt: [],
+    whatIsYourName: [],
     outsideTemperature: [{ index: 0, usage: 'read' }],
     insideTemperature: [{ index: 0, usage: 'read' }],
+    functionOnOff: [],
+    blindsUpDown: [],
     sendText: [{ index: 0, usage: 'write' }],
     userDeviceControl: [{ index: 0, usage: 'write' }],
     userQuery: [
         { index: 0, usage: 'read' },
         { index: 2, usage: 'read' },
     ],
+    buildAnswer: [],
+    goodBoy: [],
+    thankYou: [],
 };
 export const text2commandSource = source(
     'text2command',
@@ -20,14 +27,23 @@ export const text2commandSource = source(
         const candidates = [];
         const diagnostics = [];
         let coverage: Extraction['coverage'] = 'complete';
+        const hasRules = Object.prototype.hasOwnProperty.call(native, 'rules');
+        if (hasRules && !Array.isArray(native.rules)) {
+            coverage = 'partial';
+            diagnostics.push(diagnostic('invalid-command-rules', { objectId: obj?._id, path: ['native', 'rules'] }));
+        }
         const rules = Array.isArray(native.rules) ? native.rules : [];
         for (let ri = 0; ri < rules.length; ri++) {
             const rule = rules[ri];
             if (!isRecord(rule)) {
+                coverage = 'partial';
+                diagnostics.push(
+                    diagnostic('invalid-command-rule', { objectId: obj?._id, path: ['native', 'rules', ri] }),
+                );
                 continue;
             }
             const template = asString(rule.template);
-            if (!template || !allowed[template]) {
+            if (!template || !Object.prototype.hasOwnProperty.call(templates, template)) {
                 coverage = 'partial';
                 diagnostics.push(
                     diagnostic('unknown-command-template', {
@@ -37,18 +53,43 @@ export const text2commandSource = source(
                 );
                 continue;
             }
+            if (!templates[template].length) {
+                continue;
+            }
+            if (rule.args !== undefined && !Array.isArray(rule.args)) {
+                coverage = 'partial';
+                diagnostics.push(
+                    diagnostic('invalid-command-arguments', {
+                        objectId: obj?._id,
+                        path: ['native', 'rules', ri, 'args'],
+                    }),
+                );
+                continue;
+            }
             const args = Array.isArray(rule.args) ? rule.args : [];
-            for (const slot of allowed[template]) {
-                const id = asString(args[slot.index]);
-                if (id) {
-                    candidates.push(
-                        makeCandidate('text2command', instanceId, id, ['state'], slot.usage, 'command-argument', {
+            for (const slot of templates[template]) {
+                const rawId = args[slot.index];
+                if (rawId === undefined || rawId === null || rawId === '') {
+                    continue;
+                }
+                const id = asString(rawId);
+                if (!id) {
+                    coverage = 'partial';
+                    diagnostics.push(
+                        diagnostic('invalid-command-argument', {
                             objectId: obj?._id,
                             path: ['native', 'rules', ri, 'args', slot.index],
-                            label: template,
                         }),
                     );
+                    continue;
                 }
+                candidates.push(
+                    makeCandidate('text2command', instanceId, id, ['state'], slot.usage, 'command-argument', {
+                        objectId: obj?._id,
+                        path: ['native', 'rules', ri, 'args', slot.index],
+                        label: template,
+                    }),
+                );
             }
         }
         const processorId = asString(native.processorId);

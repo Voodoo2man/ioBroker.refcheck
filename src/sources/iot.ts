@@ -1,7 +1,10 @@
 import type { Candidate, Extraction, TargetType } from '../model';
 import { asString, instanceNumber, isRecord, makeCandidate, source } from './shared';
 
-export const iotSource = source('iot', 'iot', async (ctx, instanceId, _objects): Promise<Extraction> => {
+const instanceNumberPattern = /^\d+$/;
+const adapterInstancePattern = /^[A-Za-z0-9_-]+\.\d+$/;
+
+export const iotSource = source('iot', 'iot', async (ctx, instanceId): Promise<Extraction> => {
     const instanceObj = await ctx.object(`system.adapter.iot.${instanceNumber(instanceId, 'iot')}`);
     const native = isRecord(instanceObj?.native) ? instanceObj.native : {};
     const candidates: Candidate[] = [];
@@ -29,18 +32,15 @@ export const iotSource = source('iot', 'iot', async (ctx, instanceId, _objects):
         }
     };
     const text2command = asString(native.text2command);
-    if (text2command && text2command !== '_') {
-        add(
-            `text2command.${text2command}.text`,
-            ['state'],
-            'write',
-            'service-target',
-            ['native', 'text2command'],
-            native.amazonAlexaV3 === false && native.googleHome === false,
-        );
+    if (
+        text2command &&
+        instanceNumberPattern.test(text2command) &&
+        (text2command !== '0' || (await ctx.object('system.adapter.text2command.0')))
+    ) {
+        add(`text2command.${text2command}.text`, ['state'], 'write', 'service-target', ['native', 'text2command']);
     }
     const nightscout = asString(native.nightscout);
-    if (nightscout) {
+    if (nightscout && instanceNumberPattern.test(nightscout)) {
         add(`system.adapter.nightscout.${nightscout}`, ['instance'], 'link', 'service-instance', [
             'native',
             'nightscout',
@@ -49,7 +49,7 @@ export const iotSource = source('iot', 'iot', async (ctx, instanceId, _objects):
     if (native.remote === true) {
         for (const field of ['remoteAdminInstance', 'remoteWebInstance', 'remoteMcpInstance']) {
             const adapter = asString(native[field]);
-            if (adapter) {
+            if (adapter && adapterInstancePattern.test(adapter)) {
                 add(`system.adapter.${adapter}`, ['instance'], 'link', 'remote-instance', ['native', field]);
             }
         }
@@ -60,23 +60,26 @@ export const iotSource = source('iot', 'iot', async (ctx, instanceId, _objects):
             add(credential, ['config'], 'link', 'credential-config', ['native', 'credentialId']);
         }
     }
-    for (const prefix of ['enum.rooms.', 'enum.functions.']) {
-        for (const obj of await ctx.objects('object', prefix)) {
-            const members = obj.common?.members;
-            if (!Array.isArray(members)) {
-                continue;
-            }
-            members.forEach((id: unknown, i: number) => {
-                if (typeof id === 'string' && id) {
-                    add(id, ['state', 'channel', 'device'], 'link', 'enum-member', [
-                        'enum',
-                        obj._id,
-                        'common',
-                        'members',
-                        i,
-                    ]);
+    const detectionMethod = asString(native.detectionMethod) || 'enums';
+    if (native.amazonAlexaV3 && detectionMethod !== 'devices') {
+        for (const prefix of ['enum.rooms.', 'enum.functions.']) {
+            for (const obj of await ctx.objects('object', prefix)) {
+                const members = obj.common?.members;
+                if (!Array.isArray(members)) {
+                    continue;
                 }
-            });
+                members.forEach((id: unknown, i: number) => {
+                    if (typeof id === 'string' && id) {
+                        add(id, ['state', 'channel', 'device'], 'link', 'enum-member', [
+                            'enum',
+                            obj._id,
+                            'common',
+                            'members',
+                            i,
+                        ]);
+                    }
+                });
+            }
         }
     }
     return { instanceId, coverage: 'complete', candidates, diagnostics: [] };

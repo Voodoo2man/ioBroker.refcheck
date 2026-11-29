@@ -5,39 +5,85 @@ function parameterIds(
     fn: string,
     value: unknown,
     path: (string | number)[],
-): Array<{ id: string; path: (string | number)[] }> {
-    const out: Array<{ id: string; path: (string | number)[] }> = [];
-    const add = (v: unknown, p: (string | number)[]): void => {
-        if (typeof v === 'string' && v) {
-            out.push({ id: v, path: p });
+): Array<{ id: string; path: (string | number)[]; usage: 'read' | 'write' }> | undefined {
+    const out: Array<{ id: string; path: (string | number)[]; usage: 'read' | 'write' }> = [];
+    const add = (v: unknown, p: (string | number)[], usage: 'read' | 'write'): boolean => {
+        if (typeof v !== 'string' || !v) {
+            return false;
         }
+        out.push({ id: v, path: p, usage });
+        return true;
     };
-    if (/^ioBroker\.State(?:\.|$)/.test(fn)) {
-        add(value, path);
+    if (['ioBroker.State', 'ioBroker.State.Defered', 'ioBroker.State.OnlyACK'].includes(fn)) {
+        if (!add(value, path, 'read')) {
+            return undefined;
+        }
+        add(value, path, 'write');
     } else if (fn === 'ioBroker.MultiState') {
         if (typeof value === 'string') {
-            add(value, path);
+            if (!add(value, path, 'read')) {
+                return undefined;
+            }
+            add(value, path, 'write');
         } else if (Array.isArray(value)) {
             value.forEach((v, i) => {
-                if (isRecord(v)) {
-                    add(v.readState, [...path, i, 'readState']);
-                    add(v.writeState, [...path, i, 'writeState']);
+                if (isRecord(v) && typeof v.readState === 'string' && v.readState) {
+                    add(v.readState, [...path, i, 'readState'], 'read');
+                    const writeState = typeof v.writeState === 'string' && v.writeState ? v.writeState : v.readState;
+                    add(writeState, [...path, i, writeState === v.readState ? 'readState' : 'writeState'], 'write');
                 }
             });
+            if (!out.length) {
+                return undefined;
+            }
+        } else {
+            return undefined;
         }
     } else if (fn === 'ioBroker.homematic.WindowCovering.TargetPosition') {
-        const target = Array.isArray(value) ? value[0] : value;
-        add(target, Array.isArray(value) ? [...path, 0] : path);
-        if (Array.isArray(value)) {
-            add(value[1], [...path, 1]);
-        } else if (typeof value === 'string') {
-            add(value.replace(/\.[^.]+$/, '.WORKING'), path);
+        if (Array.isArray(value) && (value.length < 1 || value.length > 2)) {
+            return undefined;
         }
-    } else if (/^ioBroker\.homematic\.Dimmer\.(?:On|Brightness)$/.test(fn) && isRecord(value)) {
-        add(value.levelState, [...path, 'levelState']);
+        const target = Array.isArray(value) ? value[0] : value;
+        const targetPath = Array.isArray(value) ? [...path, 0] : path;
+        if (!add(target, targetPath, 'read')) {
+            return undefined;
+        }
+        add(target, targetPath, 'write');
+        if (Array.isArray(value)) {
+            if (value.length > 1) {
+                if (!add(value[1], [...path, 1], 'read')) {
+                    return undefined;
+                }
+            } else if (typeof target === 'string') {
+                add([...target.split('.').slice(0, -1), 'WORKING'].join('.'), targetPath, 'read');
+            }
+        } else if (typeof value === 'string') {
+            add([...value.split('.').slice(0, -1), 'WORKING'].join('.'), path, 'read');
+        }
+    } else if (['ioBroker.homematic.Dimmer.On', 'ioBroker.homematic.Dimmer.Brightness'].includes(fn)) {
+        if (!isRecord(value) || !add(value.levelState, [...path, 'levelState'], 'read')) {
+            return undefined;
+        }
+        add(value.levelState, [...path, 'levelState'], 'write');
+    } else if (fn !== 'const') {
+        return undefined;
+    } else if (
+        value !== undefined &&
+        value !== null &&
+        typeof value !== 'string' &&
+        typeof value !== 'number' &&
+        typeof value !== 'boolean'
+    ) {
+        return undefined;
     }
     return out;
 }
+function isSwitchOn(service: any, characteristic: any): boolean {
+    const serviceName = `${service.type ?? ''} ${service.name ?? ''}`.toLowerCase();
+    const characteristicName = `${characteristic.type ?? ''} ${characteristic.name ?? ''}`.toLowerCase();
+    return /(?:switch|00000049(?:-|$))/.test(serviceName) && /(?:\bon\b|00000025(?:-|$))/.test(characteristicName);
+}
+
 function inspectTree(
     tree: any,
     prefix: (string | number)[],
@@ -51,55 +97,160 @@ function inspectTree(
     }
     const camera = prefix.includes('cameras');
     tree.forEach((device, di) => {
-        if (!isRecord(device) || device.enabled === false || (camera && !device.enabled)) {
+        const devicePath = [...prefix, di];
+        if (!isRecord(device)) {
+            diagnostics.push({ code: 'malformed-yahka-device', location: { objectId: owner?._id, path: devicePath } });
             return;
         }
-        for (const field of ['services']) {
-            if (!Array.isArray(device[field])) {
-                continue;
+        if (device.enabled === false) {
+            return;
+        }
+        if (device.enabled !== true) {
+            diagnostics.push({
+                code: 'unknown-yahka-device-enabled',
+                location: { objectId: owner?._id, path: [...devicePath, 'enabled'] },
+            });
+            return;
+        }
+        if (camera && device.services === undefined) {
+            return;
+        }
+        if (!Array.isArray(device.services)) {
+            diagnostics.push({
+                code: 'malformed-yahka-services',
+                location: { objectId: owner?._id, path: [...devicePath, 'services'] },
+            });
+            return;
+        }
+        let hasInactiveStateBinding = false;
+        let hasBinding = false;
+        device.services.forEach((service: any, si: number) => {
+            const servicePath = [...devicePath, 'services', si];
+            if (!isRecord(service)) {
+                diagnostics.push({
+                    code: 'malformed-yahka-service',
+                    location: { objectId: owner?._id, path: servicePath },
+                });
+                return;
             }
-            device[field].forEach((service: any, si: number) => {
-                if (!isRecord(service) || service.enabled === false) {
+            if (service.enabled === false) {
+                return;
+            }
+            if (service.enabled !== undefined && service.enabled !== true) {
+                diagnostics.push({
+                    code: 'unknown-yahka-service-enabled',
+                    location: { objectId: owner?._id, path: [...servicePath, 'enabled'] },
+                });
+                return;
+            }
+            if (!Array.isArray(service.characteristics)) {
+                diagnostics.push({
+                    code: 'malformed-yahka-characteristics',
+                    location: { objectId: owner?._id, path: [...servicePath, 'characteristics'] },
+                });
+                return;
+            }
+            service.characteristics.forEach((characteristic: any, ci: number) => {
+                const characteristicPath = [...servicePath, 'characteristics', ci];
+                if (!isRecord(characteristic)) {
+                    diagnostics.push({
+                        code: 'malformed-yahka-characteristic',
+                        location: { objectId: owner?._id, path: characteristicPath },
+                    });
                     return;
                 }
-                (Array.isArray(service.characteristics) ? service.characteristics : []).forEach(
-                    (characteristic: any, ci: number) => {
-                        if (!isRecord(characteristic) || !characteristic.enabled) {
-                            return;
-                        }
-                        const fn = characteristic.inOutFunction;
-                        if (typeof fn !== 'string') {
-                            return;
-                        }
-                        const parameterPath = [...prefix, di, field, si, 'characteristics', ci, 'inOutParameters'];
-                        const supported =
-                            /^ioBroker\.State(?:\.|$)/.test(fn) ||
-                            fn === 'ioBroker.MultiState' ||
-                            fn === 'ioBroker.homematic.WindowCovering.TargetPosition' ||
-                            /^ioBroker\.homematic\.Dimmer\.(?:On|Brightness)$/.test(fn) ||
-                            fn === 'const';
-                        if (!supported) {
-                            diagnostics.push({
-                                code: 'unsupported-yahka-function',
-                                location: {
+                const fn = characteristic.inOutFunction;
+                const supported =
+                    typeof fn === 'string' &&
+                    [
+                        'ioBroker.State',
+                        'ioBroker.State.Defered',
+                        'ioBroker.State.OnlyACK',
+                        'ioBroker.MultiState',
+                        'ioBroker.homematic.WindowCovering.TargetPosition',
+                        'ioBroker.homematic.Dimmer.On',
+                        'ioBroker.homematic.Dimmer.Brightness',
+                        'const',
+                    ].includes(fn);
+                if (characteristic.enabled !== false && fn !== undefined && !supported) {
+                    diagnostics.push({
+                        code: 'unsupported-yahka-function',
+                        location: { objectId: owner?._id, path: [...characteristicPath, 'inOutFunction'] },
+                    });
+                    return;
+                }
+                const requiredStateBinding = supported && fn !== 'const' && isSwitchOn(service, characteristic);
+                if (characteristic.enabled === false) {
+                    if (requiredStateBinding) {
+                        hasInactiveStateBinding = true;
+                    }
+                    return;
+                }
+                if (characteristic.enabled !== true) {
+                    diagnostics.push({
+                        code: 'unknown-yahka-characteristic-enabled',
+                        location: { objectId: owner?._id, path: [...characteristicPath, 'enabled'] },
+                    });
+                    return;
+                }
+                if (requiredStateBinding) {
+                    hasBinding = true;
+                }
+                if (typeof fn !== 'string') {
+                    diagnostics.push({
+                        code: 'missing-yahka-function',
+                        location: { objectId: owner?._id, path: [...characteristicPath, 'inOutFunction'] },
+                    });
+                    return;
+                }
+                const parameterPath = [...characteristicPath, 'inOutParameters'];
+                const ids = parameterIds(fn, characteristic.inOutParameters, parameterPath);
+                if (!ids) {
+                    if (fn !== 'const' && requiredStateBinding) {
+                        out.push(
+                            makeCandidate(
+                                'yahka',
+                                instanceId,
+                                '',
+                                ['state'],
+                                'link',
+                                'yahka-target-unconfigured',
+                                {
                                     objectId: owner?._id,
-                                    path: [...prefix, di, field, si, 'characteristics', ci, 'inOutFunction'],
-                                },
-                            });
-                        }
-                        const ids = parameterIds(fn, characteristic.inOutParameters, parameterPath);
-                        for (const item of ids) {
-                            out.push(
-                                makeCandidate('yahka', instanceId, item.id, ['state'], 'link', 'yahka-binding', {
-                                    objectId: owner._id,
-                                    path: item.path,
+                                    path: parameterPath,
                                     label: `${String(device.name ?? device.type ?? 'device')} / ${String(service.name ?? service.type ?? 'service')} / ${String(characteristic.name ?? characteristic.type ?? 'characteristic')} / ${fn}`,
-                                }),
-                            );
-                        }
-                    },
-                );
+                                },
+                                { invalid: true },
+                            ),
+                        );
+                    } else {
+                        diagnostics.push({
+                            code: 'malformed-yahka-parameters',
+                            location: { objectId: owner?._id, path: parameterPath },
+                        });
+                    }
+                    return;
+                }
+                for (const item of ids) {
+                    hasBinding = true;
+                    out.push(
+                        makeCandidate('yahka', instanceId, item.id, ['state'], item.usage, 'yahka-binding', {
+                            objectId: owner?._id,
+                            path: item.path,
+                            label: `${String(device.name ?? device.type ?? 'device')} / ${String(service.name ?? service.type ?? 'service')} / ${String(characteristic.name ?? characteristic.type ?? 'characteristic')} / ${fn}`,
+                        }),
+                    );
+                }
             });
+        });
+        if (hasInactiveStateBinding && !hasBinding) {
+            out.push(
+                makeCandidate('yahka', instanceId, '', ['state'], 'link', 'yahka-device-unbound', {
+                    objectId: owner?._id,
+                    path: devicePath,
+                    label: String(device.name ?? device.type ?? 'device'),
+                }),
+            );
         }
     });
 }
@@ -108,11 +259,39 @@ export const yahkaSource = source('yahka', 'yahka', async (ctx, instanceId): Pro
     const native = isRecord(owner?.native) ? owner.native : {};
     const candidates: Candidate[] = [];
     const diagnostics: Extraction['diagnostics'] = [];
-    inspectTree(native.bridge?.devices, ['native', 'bridge', 'devices'], owner, instanceId, candidates, diagnostics);
-    inspectTree(native.cameras, ['native', 'cameras'], owner, instanceId, candidates, diagnostics);
+    if (!owner || !isRecord(owner.native)) {
+        diagnostics.push({ code: 'malformed-yahka-config', location: { objectId: owner?._id } });
+    } else if (native.bridge === undefined && native.cameras === undefined) {
+        diagnostics.push({ code: 'missing-yahka-topology', location: { objectId: owner._id, path: ['native'] } });
+    }
+    if (native.bridge !== undefined && !isRecord(native.bridge)) {
+        diagnostics.push({
+            code: 'malformed-yahka-bridge',
+            location: { objectId: owner?._id, path: ['native', 'bridge'] },
+        });
+    } else if (native.bridge) {
+        if (native.bridge.devices === undefined) {
+            diagnostics.push({
+                code: 'malformed-yahka-devices',
+                location: { objectId: owner?._id, path: ['native', 'bridge', 'devices'] },
+            });
+        } else {
+            inspectTree(
+                native.bridge.devices,
+                ['native', 'bridge', 'devices'],
+                owner,
+                instanceId,
+                candidates,
+                diagnostics,
+            );
+        }
+    }
+    if (native.cameras !== undefined) {
+        inspectTree(native.cameras, ['native', 'cameras'], owner, instanceId, candidates, diagnostics);
+    }
     if (Array.isArray(native.bridge?.devices)) {
         native.bridge.devices.forEach((device: any, i: number) => {
-            if (device?.enabled === false || !Array.isArray(device?.services)) {
+            if (device?.enabled !== true || !Array.isArray(device?.services)) {
                 return;
             }
             if (typeof device.availableState === 'string' && device.availableState) {

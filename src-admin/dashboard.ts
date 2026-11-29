@@ -81,6 +81,8 @@ const TEXT: Record<string, Record<string, string>> = {
         search: 'Search ID or location…',
         source: 'All sources',
         sourceName: 'Source',
+        aliases: 'Aliases',
+        generatedBlockly: 'Generated Blockly code',
         outcome: 'All finding types',
         status: 'All statuses',
         active: 'Active',
@@ -92,6 +94,9 @@ const TEXT: Record<string, Record<string, string>> = {
         dynamic: 'Dynamic reference',
         unresolved: 'Unresolved',
         invalid: 'Invalid reference',
+        aliasWithoutTarget: 'Alias without target',
+        yahkaWithoutBinding: 'Yahka device without a data point binding',
+        yahkaWithoutTarget: 'Yahka binding without a target',
         complete: 'Complete',
         partialCoverage: 'Partial',
         notInstalled: 'Not installed',
@@ -171,6 +176,8 @@ const TEXT: Record<string, Record<string, string>> = {
         search: 'ID oder Fundort suchen…',
         source: 'Alle Quellen',
         sourceName: 'Quelle',
+        aliases: 'Aliase',
+        generatedBlockly: 'Generierter Blockly-Code',
         outcome: 'Alle Befundarten',
         status: 'Alle Status',
         active: 'Aktiv',
@@ -182,6 +189,9 @@ const TEXT: Record<string, Record<string, string>> = {
         dynamic: 'Dynamische Referenz',
         unresolved: 'Nicht aufgelöst',
         invalid: 'Ungültige Referenz',
+        aliasWithoutTarget: 'Alias ohne Ziel',
+        yahkaWithoutBinding: 'Yahka-Gerät ohne Datenpunktbindung',
+        yahkaWithoutTarget: 'Yahka-Bindung ohne Ziel',
         complete: 'Vollständig',
         partialCoverage: 'Teilweise',
         notInstalled: 'Nicht installiert',
@@ -379,10 +389,56 @@ function outcomeLabel(value: string): string {
         )[value] || 'unknown',
     );
 }
+function findingLabel(f: Finding): string {
+    switch (f.kind) {
+        case 'alias-target-unconfigured':
+            return t('aliasWithoutTarget');
+        case 'yahka-device-unbound':
+            return t('yahkaWithoutBinding');
+        case 'yahka-target-unconfigured':
+            return t('yahkaWithoutTarget');
+        default:
+            return outcomeLabel(f.outcome);
+    }
+}
+function findingId(f: Finding): string {
+    return f.targetId || (f.kind === 'alias-target-unconfigured' ? (f.location.objectId ?? '') : '');
+}
+const SOURCE_NAMES: Record<string, string> = {
+    javascript: 'JavaScript',
+    matter: 'Matter',
+    iot: 'IoT',
+    yahka: 'Yahka',
+    alexa2: 'Alexa2',
+    echarts: 'ECharts',
+};
+function sourceLabel(id: string): string {
+    if (id === 'alias') {
+        return t('aliases');
+    }
+    return Object.hasOwn(SOURCE_NAMES, id) ? SOURCE_NAMES[id] : id;
+}
+function findingSource(f: Finding): string {
+    return f.sourceId === 'javascript' && f.location.label === 'generated Blockly code'
+        ? 'JavaScript / Blockly'
+        : sourceLabel(f.sourceId);
+}
+function locationLabel(location: FindingLocation): string | undefined {
+    return location.label === 'generated Blockly code' ? t('generatedBlockly') : location.label;
+}
+function compareFindings(a: Finding, b: Finding): number {
+    return (
+        a.sourceId.localeCompare(b.sourceId) ||
+        a.instanceId.localeCompare(b.instanceId) ||
+        (a.location.objectId ?? a.location.file ?? '').localeCompare(b.location.objectId ?? b.location.file ?? '') ||
+        a.targetId.localeCompare(b.targetId) ||
+        a.key.localeCompare(b.key)
+    );
+}
 function where(f: Finding): string {
     return (
         [
-            f.location.label,
+            locationLabel(f.location),
             f.location.project,
             f.location.view,
             f.location.widget,
@@ -430,6 +486,7 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
                 (!args.outcome || args.outcome === f.outcome) &&
                 (!args.status || args.status === 'active'),
         );
+        found.sort(compareFindings);
         const offset = Number(args.offset || 0);
         return { total: found.length, items: found.slice(offset, offset + Number(args.limit || 100)) } as T;
     }
@@ -527,17 +584,25 @@ function renderFindings(): string {
             ),
         ),
     ];
-    return `<section class="card"><div class="card-heading"><h3>${esc(t('findings'))} <span class="muted">(${total})</span></h3><button class="button button-secondary" data-action="export">${esc(t('export'))}</button></div><div class="toolbar"><input class="search" id="query" type="search" placeholder="${esc(t('search'))}" value="${esc(filters.query)}" aria-label="${esc(t('search'))}"><div class="filters"><label class="sr-only" for="filterSource">${esc(t('source'))}</label><select class="control" id="filterSource"><option value="">${esc(t('source'))}</option>${sources.map(s => `<option value="${esc(s)}" ${filters.sourceId === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select><label class="sr-only" for="filterInstance">${esc(t('instance'))}</label><select class="control" id="filterInstance"><option value="">${esc(t('instance'))}</option>${sourceInstances.map(id => `<option value="${esc(id)}" ${filters.instanceId === id ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select><label class="sr-only" for="filterOutcome">${esc(t('outcome'))}</label><select class="control" id="filterOutcome"><option value="">${esc(t('outcome'))}</option>${(['missing', 'type-conflict', 'dynamic', 'unresolved', 'invalid'] as Outcome[]).map(o => `<option value="${o}" ${filters.outcome === o ? 'selected' : ''}>${esc(outcomeLabel(o))}</option>`).join('')}</select><label class="sr-only" for="filterStatus">${esc(t('status'))}</label><select class="control" id="filterStatus"><option value="">${esc(t('status'))}</option>${['active', 'inactive', 'stale', 'ignored'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${esc(t(s))}</option>`).join('')}</select></div></div><div class="table-list">${renderFindingList(items)}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${offset >= total ? esc(t('allLoaded')) : `${items.length} / ${total}`}</span>${offset < total ? `<button class="button button-secondary" data-action="more">${esc(t('loadingMore'))}</button>` : ''}</div></section>`;
+    return `<section class="card"><div class="card-heading"><h3>${esc(t('findings'))} <span class="muted">(${total})</span></h3><button class="button button-secondary" data-action="export">${esc(t('export'))}</button></div><div class="toolbar"><input class="search" id="query" type="search" placeholder="${esc(t('search'))}" value="${esc(filters.query)}" aria-label="${esc(t('search'))}"><div class="filters"><label class="sr-only" for="filterSource">${esc(t('source'))}</label><select class="control" id="filterSource"><option value="">${esc(t('source'))}</option>${sources.map(s => `<option value="${esc(s)}" ${filters.sourceId === s ? 'selected' : ''}>${esc(sourceLabel(s))}</option>`).join('')}</select><label class="sr-only" for="filterInstance">${esc(t('instance'))}</label><select class="control" id="filterInstance"><option value="">${esc(t('instance'))}</option>${sourceInstances.map(id => `<option value="${esc(id)}" ${filters.instanceId === id ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select><label class="sr-only" for="filterOutcome">${esc(t('outcome'))}</label><select class="control" id="filterOutcome"><option value="">${esc(t('outcome'))}</option>${(['missing', 'type-conflict', 'dynamic', 'unresolved', 'invalid'] as Outcome[]).map(o => `<option value="${o}" ${filters.outcome === o ? 'selected' : ''}>${esc(outcomeLabel(o))}</option>`).join('')}</select><label class="sr-only" for="filterStatus">${esc(t('status'))}</label><select class="control" id="filterStatus"><option value="">${esc(t('status'))}</option>${['active', 'inactive', 'stale', 'ignored'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${esc(t(s))}</option>`).join('')}</select></div></div><div class="table-list">${renderFindingList(items)}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${offset >= total ? esc(t('allLoaded')) : `${items.length} / ${total}`}</span>${offset < total ? `<button class="button button-secondary" data-action="more">${esc(t('loadingMore'))}</button>` : ''}</div></section>`;
 }
 function renderFindingList(list: Finding[]): string {
     if (!list.length) {
         return `<div class="empty">${esc(activeView === 'dashboard' && currentStatus.report ? t('noFindings') : t('empty'))}</div>`;
     }
     return list
-        .map(
-            f =>
-                `<button class="finding-row" data-finding="${esc(f.key)}" aria-label="${esc(t('openFinding'))}: ${esc(f.targetId || outcomeLabel(f.outcome))}"><span><span class="finding-id">${esc(f.targetId || outcomeLabel(f.outcome))}</span><span class="finding-location">${esc(where(f))} · ${esc(f.sourceId)}</span></span><span class="badge ${f.outcome === 'missing' || f.outcome === 'invalid' ? 'bad' : 'warn'}">${esc(outcomeLabel(f.outcome))}${f.ignored ? ` · ${esc(t('ignored'))}` : ''}</span></button>`,
-        )
+        .map(f => {
+            const name = findingId(f) || findingLabel(f);
+            const source = findingSource(f);
+            const instance = f.instanceId.replace(/^system\.adapter\./u, '');
+            const severity = f.outcome === 'missing' || f.outcome === 'invalid' ? 'bad' : 'warn';
+            const outcome = `${findingLabel(f)}${f.ignored ? ` · ${t('ignored')}` : ''}`;
+            return `<button class="finding-row" data-finding="${esc(f.key)}" aria-label="${esc(t('openFinding'))}: ${esc(name)} · ${esc(source)}${instance ? ` · ${esc(instance)}` : ''}${name !== outcome ? ` · ${esc(outcome)}` : ''}">
+            <span class="finding-content"><span class="finding-id">${esc(name)}</span><span class="finding-location">${esc(where(f))}</span></span>
+            <span class="finding-source"><span class="finding-source-label">${esc(t('sourceName'))}</span><strong>${esc(source)}</strong>${instance && instance !== source ? `<span class="finding-instance">${esc(instance)}</span>` : ''}</span>
+            <span class="badge finding-outcome ${severity}">${esc(outcome)}</span>
+        </button>`;
+        })
         .join('');
 }
 function renderHistory(): string {
@@ -558,7 +623,7 @@ function renderModal(f: Finding): string {
     const loc = f.location;
     const location =
         [
-            loc.label,
+            locationLabel(loc),
             loc.project,
             loc.view,
             loc.widget,
@@ -569,7 +634,7 @@ function renderModal(f: Finding): string {
         ]
             .filter(Boolean)
             .join(' · ') || '—';
-    return `<div class="modal-backdrop" data-action="backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="detailTitle"><div class="dialog-header"><div><div class="badge ${f.outcome === 'missing' ? 'bad' : 'warn'}">${esc(outcomeLabel(f.outcome))}</div><h2 id="detailTitle" style="margin-top:10px">${esc(t('details'))}</h2></div><button class="close" data-action="close" aria-label="${esc(t('close'))}">×</button></div><dl class="detail-grid"><dt>ID</dt><dd class="code">${esc(f.targetId || '—')}</dd><dt>${esc(t('sourceName'))}</dt><dd>${esc(f.sourceId)} (${esc(f.instanceId)})</dd><dt>${esc(t('location'))}</dt><dd>${esc(location)}</dd><dt>${esc(t('expected'))}</dt><dd>${esc(f.expected.join(', ') || '—')}</dd><dt>${esc(t('usage'))}</dt><dd>${esc(f.usage)}</dd><dt>${esc(t('kind'))}</dt><dd>${esc(f.kind)}</dd></dl><div class="toolbar"><button class="button button-secondary" data-action="copy">${esc(t('copy'))}</button><button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button></div></section></div>`;
+    return `<div class="modal-backdrop" data-action="backdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="detailTitle"><div class="dialog-header"><div><div class="badge ${f.outcome === 'missing' ? 'bad' : 'warn'}">${esc(findingLabel(f))}</div><h2 id="detailTitle" style="margin-top:10px">${esc(t('details'))}</h2></div><button class="close" data-action="close" aria-label="${esc(t('close'))}">×</button></div><dl class="detail-grid"><dt>ID</dt><dd class="code">${esc(findingId(f) || '—')}</dd><dt>${esc(t('sourceName'))}</dt><dd>${esc(findingSource(f))}${f.instanceId ? ` (${esc(f.instanceId)})` : ''}</dd><dt>${esc(t('location'))}</dt><dd>${esc(location)}</dd><dt>${esc(t('expected'))}</dt><dd>${esc(f.expected.join(', ') || '—')}</dd><dt>${esc(t('usage'))}</dt><dd>${esc(f.usage)}</dd><dt>${esc(t('kind'))}</dt><dd>${esc(f.kind)}</dd></dl><div class="toolbar">${findingId(f) ? `<button class="button button-secondary" data-action="copy">${esc(t('copy'))}</button>` : ''}<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button></div></section></div>`;
 }
 function bind(): void {
     app.querySelectorAll<HTMLElement>('[data-view]').forEach(el =>
@@ -695,10 +760,10 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
     }
     if (name === 'copy' && modalFinding) {
         try {
-            await navigator.clipboard.writeText(modalFinding.targetId);
+            await navigator.clipboard.writeText(findingId(modalFinding));
             errorMessage = t('copied');
         } catch {
-            errorMessage = modalFinding.targetId;
+            errorMessage = findingId(modalFinding);
         }
         render();
         return;

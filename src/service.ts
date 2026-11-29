@@ -97,6 +97,16 @@ export function counts(state: Readonly<Snapshot>): { findings: number; hints: nu
     return { findings, hints };
 }
 
+function compareFindings(a: Finding, b: Finding): number {
+    return (
+        a.sourceId.localeCompare(b.sourceId) ||
+        a.instanceId.localeCompare(b.instanceId) ||
+        (a.location.objectId ?? a.location.file ?? '').localeCompare(b.location.objectId ?? b.location.file ?? '') ||
+        a.targetId.localeCompare(b.targetId) ||
+        a.key.localeCompare(b.key)
+    );
+}
+
 function isIssue(f: Finding): boolean {
     return f.outcome !== 'dynamic' && f.outcome !== 'unresolved' && !f.inactive && !f.stale;
 }
@@ -328,18 +338,20 @@ export class ScanService {
             badRequest('The report has changed');
         }
         const ignored = new Set(rules);
-        const filtered = (report?.findings ?? []).filter(f => {
-            const fStatus = ignored.has(f.key) ? 'ignored' : f.stale ? 'stale' : f.inactive ? 'inactive' : 'active';
-            return (
-                (!sourceId || sourceId === f.sourceId) &&
-                (!instanceId || instanceId === f.instanceId) &&
-                (!outcome || outcome === f.outcome) &&
-                (!status || status === fStatus) &&
-                (!query ||
-                    f.targetId.toLocaleLowerCase().includes(query) ||
-                    JSON.stringify(f.location).toLocaleLowerCase().includes(query))
-            );
-        });
+        const filtered = (report?.findings ?? [])
+            .filter(f => {
+                const fStatus = ignored.has(f.key) ? 'ignored' : f.stale ? 'stale' : f.inactive ? 'inactive' : 'active';
+                return (
+                    (!sourceId || sourceId === f.sourceId) &&
+                    (!instanceId || instanceId === f.instanceId) &&
+                    (!outcome || outcome === f.outcome) &&
+                    (!status || status === fStatus) &&
+                    (!query ||
+                        f.targetId.toLocaleLowerCase().includes(query) ||
+                        JSON.stringify(f.location).toLocaleLowerCase().includes(query))
+                );
+            })
+            .sort(compareFindings);
         return {
             reportId: report?.id,
             total: filtered.length,

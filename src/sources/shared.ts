@@ -24,6 +24,7 @@ export function source(
     id: string,
     namespace: string,
     extract: (ctx: ScanContext, instanceId: string, objects: Obj[]) => Promise<Extraction> | Extraction,
+    collectionType?: 'channel' | 'chart',
 ): Source {
     return {
         id,
@@ -51,11 +52,8 @@ export function source(
                 }
                 const instanceId = obj._id.slice('system.adapter.'.length);
                 try {
-                    yield await extract(
-                        ctx,
-                        instanceId,
-                        await ctx.objects('object', `${namespace}.${instanceNumber(instanceId, namespace)}.`),
-                    );
+                    const objects = collectionType ? await ctx.objects(collectionType, `${instanceId}.`) : [];
+                    yield await extract(ctx, instanceId, objects);
                 } catch {
                     yield {
                         instanceId,

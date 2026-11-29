@@ -1,61 +1,136 @@
-import type { Extraction } from '../model';
+import type { Extraction, Location } from '../model';
 import { isRecord, makeCandidate, source } from './shared';
 
 function providerId(raw: unknown): string | undefined {
     if (typeof raw !== 'string' || !raw) {
         return undefined;
     }
-    return raw.startsWith('system.adapter.') ? raw : `system.adapter.${raw}`;
+    const id = raw.startsWith('system.adapter.') ? raw.slice('system.adapter.'.length) : raw;
+    return /^[A-Za-z0-9_-]+\.\d+$/.test(id) ? `system.adapter.${id}` : undefined;
 }
-export const echartsSource = source('echarts', 'echarts', async (ctx, instanceId, objects): Promise<Extraction> => {
-    const candidates = [];
-    const diagnostics = [];
-    let coverage: Extraction['coverage'] = 'complete';
-    const systemConfig = await ctx.object('system.config');
-    const defaultHistory = systemConfig?.common?.defaultHistory;
-    for (const obj of objects) {
-        if (obj.type !== 'chart' || !isRecord(obj.native?.data)) {
-            continue;
-        }
-        const data = obj.native.data;
-        let lines: any[] = [];
-        if (typeof data._ids === 'string' && data._ids) {
-            lines = data._ids.split(';').map((id: string) => ({ id }));
-        } else if (Array.isArray(data.l)) {
-            lines = data.l;
-        } else if (Array.isArray(data.lines)) {
-            lines = data.lines;
-        }
-        const mode = data.chartMode;
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
-            if (!isRecord(line) || typeof line.id !== 'string' || !line.id) {
+
+function isSelector(value: string): boolean {
+    return /^(?:state|channel|device|enum|function|room)\s*\[/i.test(value);
+}
+
+export const echartsSource = source(
+    'echarts',
+    'echarts',
+    async (ctx, instanceId, objects): Promise<Extraction> => {
+        const candidates = [];
+        const diagnostics: Extraction['diagnostics'] = [];
+        let coverage: Extraction['coverage'] = 'complete';
+        const systemConfig = await ctx.object('system.config');
+        const defaultHistory = systemConfig?.common?.defaultHistory;
+
+        for (const obj of objects) {
+            if (obj.type !== 'chart') {
                 continue;
             }
-            const json = line.instance === 'json';
-            const current = mode === 'donut' || mode === 'gauge' || line.aggregate === 'current';
-            candidates.push(
-                makeCandidate(
-                    'echarts',
-                    instanceId,
-                    line.id,
-                    ['state'],
-                    'read',
-                    json ? 'chart-json-source' : current ? 'chart-current-source' : 'chart-history-source',
-                    {
+            const data = obj.native?.data;
+            const dataPath = ['native', 'data'] as const;
+            const location = { objectId: obj._id, path: dataPath };
+            if (!isRecord(data)) {
+                coverage = 'partial';
+                diagnostics.push({ code: 'unrecognized-chart-data', location });
+                continue;
+            }
+            const linesField = data._ids ? '_ids' : data.lines ? 'lines' : 'l';
+            const rawLines = data[linesField];
+            const lines: unknown[] | undefined =
+                linesField === '_ids'
+                    ? typeof rawLines === 'string'
+                        ? rawLines.split(';').map(id => ({ id }))
+                        : undefined
+                    : Array.isArray(rawLines)
+                      ? rawLines
+                      : undefined;
+            if (!lines) {
+                coverage = 'partial';
+                diagnostics.push({
+                    code: 'unrecognized-chart-lines',
+                    location: { objectId: obj._id, path: [...dataPath, linesField] },
+                });
+            }
+
+            const marksField = data.m ? 'm' : 'marks';
+            const marks = data[marksField];
+            if (Array.isArray(marks)) {
+                marks.forEach((mark: unknown, i: number) => {
+                    if (!isRecord(mark)) {
+                        return;
+                    }
+                    for (const field of marksField === 'm' ? ['v', 'vl'] : ['upperValueOrId', 'lowerValueOrId']) {
+                        const id = mark[field];
+                        if (typeof id === 'string' && id.includes('.') && Number.isNaN(Number(id)) && !isSelector(id)) {
+                            candidates.push(
+                                makeCandidate('echarts', instanceId, id, ['state'], 'read', 'chart-mark', {
+                                    objectId: obj._id,
+                                    path: [...dataPath, marksField, i, field],
+                                }),
+                            );
+                        }
+                    }
+                });
+            }
+            if (typeof data.ticks === 'string' && data.ticks && !isSelector(data.ticks)) {
+                candidates.push(
+                    makeCandidate('echarts', instanceId, data.ticks, ['state'], 'read', 'chart-ticks', {
                         objectId: obj._id,
-                        path: [
-                            'native',
-                            'data',
-                            data.l === lines ? 'l' : data.lines === lines ? 'lines' : '_ids',
-                            i,
-                            'id',
-                        ],
-                    },
-                ),
-            );
-            if (!json && !current) {
-                const provider = providerId(line.instance || defaultHistory);
+                        path: [...dataPath, 'ticks'],
+                    }),
+                );
+            }
+            if (!lines) {
+                continue;
+            }
+
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i];
+                const linePath: (string | number)[] =
+                    linesField === '_ids' ? [...dataPath, '_ids'] : [...dataPath, linesField, i];
+                const location: Location = {
+                    objectId: obj._id,
+                    path: linesField === '_ids' ? linePath : [...linePath, 'id'],
+                    ...(linesField === '_ids' ? { label: `_ids[${i}]` } : {}),
+                };
+                if (!isRecord(line) || typeof line.id !== 'string' || !line.id.trim()) {
+                    coverage = 'partial';
+                    diagnostics.push({ code: 'invalid-chart-line', location });
+                    continue;
+                }
+                const id = line.id;
+                if (isSelector(id)) {
+                    coverage = 'partial';
+                    diagnostics.push({ code: 'unsupported-chart-selector', location });
+                    continue;
+                }
+
+                const json = line.instance === 'json';
+                const current =
+                    data.chartMode === 'donut' || data.chartMode === 'gauge' || line.aggregate === 'current';
+                candidates.push(
+                    makeCandidate(
+                        'echarts',
+                        instanceId,
+                        id,
+                        ['state'],
+                        'read',
+                        json ? 'chart-json-source' : current ? 'chart-current-source' : 'chart-history-source',
+                        location,
+                    ),
+                );
+                if (json || current) {
+                    continue;
+                }
+
+                const explicitProvider = typeof line.instance === 'string' && line.instance ? line.instance : undefined;
+                const provider = providerId(explicitProvider || defaultHistory);
+                const providerLocation: Location = {
+                    objectId: obj._id,
+                    path: explicitProvider ? [...linePath, 'instance'] : linePath,
+                    ...(!explicitProvider ? { label: 'system.config.common.defaultHistory' } : {}),
+                };
                 if (provider) {
                     candidates.push(
                         makeCandidate(
@@ -65,50 +140,19 @@ export const echartsSource = source('echarts', 'echarts', async (ctx, instanceId
                             ['instance'],
                             'link',
                             'history-instance',
+                            providerLocation,
                             {
-                                objectId: obj._id,
-                                path: [
-                                    'native',
-                                    'data',
-                                    data.l === lines ? 'l' : data.lines === lines ? 'lines' : '_ids',
-                                    i,
-                                    'instance',
-                                ],
+                                uncertain: !explicitProvider,
                             },
-                            { uncertain: !line.instance },
                         ),
                     );
+                } else if (explicitProvider || defaultHistory) {
+                    coverage = 'partial';
+                    diagnostics.push({ code: 'unresolved-history-provider', location: providerLocation });
                 }
             }
         }
-        const marks = Array.isArray(data.marks) ? data.marks : Array.isArray(data.m) ? data.m : [];
-        marks.forEach((mark: any, i: number) => {
-            const fields = Array.isArray(data.marks) ? ['upperValueOrId', 'lowerValueOrId'] : ['v', 'vl'];
-            for (const field of fields) {
-                const id = mark?.[field];
-                if (typeof id === 'string' && id && !/^-?\d+(?:\.\d+)?$/.test(id)) {
-                    candidates.push(
-                        makeCandidate('echarts', instanceId, id, ['state'], 'read', 'chart-mark', {
-                            objectId: obj._id,
-                            path: ['native', 'data', Array.isArray(data.marks) ? 'marks' : 'm', i, field],
-                        }),
-                    );
-                }
-            }
-        });
-        if (typeof data.ticks === 'string' && data.ticks) {
-            candidates.push(
-                makeCandidate('echarts', instanceId, data.ticks, ['state'], 'read', 'chart-ticks', {
-                    objectId: obj._id,
-                    path: ['native', 'data', 'ticks'],
-                }),
-            );
-            coverage = 'partial';
-            diagnostics.push({
-                code: 'legacy-chart-ticks',
-                location: { objectId: obj._id, path: ['native', 'data', 'ticks'] },
-            });
-        }
-    }
-    return { instanceId, coverage, candidates, diagnostics };
-});
+        return { instanceId, coverage, candidates, diagnostics };
+    },
+    'chart',
+);

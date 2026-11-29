@@ -101,11 +101,43 @@ void test('JavaScript parses literal API references, preserves inactive scripts 
         refs.some(ref => ref.targetId === 'foo.bar'),
         true,
     );
+    assert.ok(refs.some(ref => ref.targetId === 'javascript.2.local'));
     assert.equal(
         refs.some(ref => ref.targetId.includes('must.not.match')),
         false,
     );
     assert.ok(refs.every(ref => ref.inactive === true));
+});
+
+void test('Blockly checks literal IDs in generated concat subscriptions without evaluating dynamic parts', async () => {
+    const script = fixtureObject(
+        {
+            _id: 'script.js.blockly',
+            common: {
+                source: [
+                    "on({ id: [].concat(['demo.0.removed']), change: 'ne' }, () => {});",
+                    "on({ id: [].concat(getOtherIds(), ['demo.0.present']), change: 'ne' }, () => {});",
+                ].join('\n'),
+                engine: 'system.adapter.javascript.0',
+                engineType: 'Blockly',
+                enabled: true,
+            },
+        },
+        'script',
+    );
+    const report = await scan(
+        context({
+            instances: ['javascript.0'],
+            objects: [script],
+            objectMap: { 'demo.0.present': fixtureObject({ _id: 'demo.0.present' }) },
+        }),
+        [javascriptSource],
+    );
+    const missing = report.findings.find(finding => finding.outcome === 'missing');
+    assert.equal(missing?.targetId, 'demo.0.removed');
+    assert.equal(missing?.location.label, 'generated Blockly code');
+    assert.equal(missing?.location.line, 1);
+    assert.deepEqual(report.findings.map(finding => finding.outcome).sort(), ['dynamic', 'missing']);
 });
 
 void test('vis-2 extracts direct fields and bindings but excludes quoted values', async () => {
@@ -210,6 +242,23 @@ void test('Alexa2 emits uncertain hints unless a matching serialNumber state pro
     );
 });
 
+void test('Alexa2 keeps mappings uncertain when the active-status state cannot be read', async () => {
+    const stateObjects = alexa.filter((o: any) => o._id.includes('.Info.')).map(o => fixtureObject(o, 'state'));
+    const states = Object.fromEntries(alexa.filter((o: any) => o.val !== undefined).map((o: any) => [o._id, o.val]));
+    const base = context({ instances: ['alexa2.0'], objects: stateObjects, states });
+    const [extraction] = await collect(alexa2Source, {
+        ...base,
+        state: async id => {
+            if (id.endsWith('.isMultiroomDevice')) {
+                throw new Error('state unavailable');
+            }
+            return base.state(id);
+        },
+    });
+    assert.equal(extraction.coverage, 'partial');
+    assert.equal(extraction.candidates.find(ref => ref.targetId.endsWith('.orphan-app-device'))?.uncertain, true);
+});
+
 void test('ECharts checks lines and only explicit or selected history providers', async () => {
     const [extraction] = await collect(
         echartsSource,
@@ -237,6 +286,44 @@ void test('aliases expose read/write targets and mark prohibited alias chains', 
     assert.equal(extraction.candidates.find(ref => ref.usage === 'read')?.targetId, 'hm-rpc.0.input');
     assert.equal(extraction.candidates.find(ref => ref.usage === 'write')?.targetId, 'hm-rpc.0.output');
     assert.equal(extraction.candidates.find(ref => ref.targetId === 'alias.9.other')?.invalid, true);
+});
+
+void test('aliases without a target or with an empty direction are configuration findings', async () => {
+    const objects = [
+        fixtureObject({ _id: 'alias.0.noTarget', common: {} }),
+        fixtureObject({ _id: 'alias.0.emptyTarget', common: { alias: { id: '' } } }),
+        fixtureObject({
+            _id: 'alias.0.oneDirection',
+            common: { alias: { id: { read: 'demo.0.present', write: '' } } },
+        }),
+        fixtureObject({ _id: 'alias.0.configured', common: { alias: { id: 'demo.0.present' } } }),
+    ];
+    const report = await scan(
+        context({
+            objects,
+            objectMap: { 'demo.0.present': fixtureObject({ _id: 'demo.0.present' }) },
+        }),
+        [aliasSource],
+    );
+    assert.deepEqual(report.findings.map(finding => finding.location.objectId).sort(), [
+        'alias.0.emptyTarget',
+        'alias.0.noTarget',
+        'alias.0.oneDirection',
+    ]);
+    assert.ok(
+        report.findings.every(
+            finding =>
+                finding.outcome === 'invalid' &&
+                finding.kind === 'alias-target-unconfigured' &&
+                finding.targetId === '',
+        ),
+    );
+    assert.deepEqual(report.findings.find(finding => finding.usage === 'write')?.location.path, [
+        'common',
+        'alias',
+        'id',
+        'write',
+    ]);
 });
 
 void test('deleted then recreated JavaScript/vis shared targets produce two distinct uses', async () => {

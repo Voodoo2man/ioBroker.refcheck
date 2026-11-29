@@ -1,0 +1,54 @@
+{
+    "objects": [
+        { "_id": "system.adapter.javascript.0", "type": "instance" },
+        { "_id": "system.adapter.vis-2.1", "type": "instance" },
+        { "_id": "vis-2.1", "type": "meta", "common": { "type": "meta.user" } },
+        { "_id": "system.adapter.text2command.0", "type": "instance", "native": { "rules": [
+            { "template": "whatTimeIsIt", "args": [] },
+            { "template": "sendText", "args": ["test.0.command", "ignore.me.text"] }
+        ] } },
+        { "_id": "system.adapter.matter.0", "type": "instance" },
+        { "_id": "system.adapter.iot.0", "type": "instance", "native": { "text2command": "2", "nightscout": "", "remote": false, "remoteWebInstance": "web.99" } },
+        { "_id": "system.adapter.yahka.0", "type": "instance", "native": { "bridge": { "devices": [
+            { "name": "Connected switch", "enabled": true, "services": [{ "type": "Switch", "characteristics": [
+                { "name": "On", "enabled": true, "inOutFunction": "ioBroker.State", "inOutParameters": "test.0.yahka" }
+            ] }] },
+            { "name": "Not configured", "enabled": true, "services": [{ "type": "Switch", "characteristics": [
+                { "name": "On", "enabled": false, "inOutFunction": "ioBroker.State" }
+            ] }] }
+        ] }, "cameras": [] } },
+        { "_id": "system.adapter.alexa2.0", "type": "instance" },
+        { "_id": "system.adapter.echarts.0", "type": "instance" },
+        { "_id": "script.js.contract", "type": "script", "common": { "source": "on({id: [].concat(['test.0.blockly']), change: 'ne'}, () => {});", "engine": "system.adapter.javascript.0", "engineType": "Blockly", "enabled": true } },
+        { "_id": "alias.0.contract", "type": "state", "common": { "alias": { "id": "test.0.alias" } } },
+        { "_id": "matter.0.bridges.fixture", "type": "channel", "native": { "enabled": true, "list": [{ "oid": "test.0.matter", "enabled": true, "endpoint": 123 }] } },
+        { "_id": "alexa2.0.Echo-Devices.GROUP.Info.multiroomMembers", "type": "state" },
+        { "_id": "alexa2.0.Echo-Devices.ECHO1.Info.serialNumber", "type": "state" },
+        { "_id": "echarts.0.contract", "type": "chart", "native": { "data": { "l": [
+            { "id": "test.0.chart", "aggregate": "current", "instance": "system.adapter.history.99", "chartType": "line" }
+        ] } } }
+    ],
+    "states": {
+        "alexa2.0.Echo-Devices.GROUP.Info.multiroomMembers": "ECHO1,CLOUD_ONLY",
+        "alexa2.0.Echo-Devices.ECHO1.Info.serialNumber": "ECHO1"
+    },
+    "vis": {
+        "___settings": {},
+        "Home": { "widgets": {
+            "value": { "tpl": "tplValueString", "data": { "oid": "test.0.vis", "oidTrueValue": "quoted.not.a.target" }, "style": { "caption": "{local_offset}" } },
+            "chart": { "tpl": "tplEchartsChart", "data": { "echart_oid": "echarts.0.contract" } },
+            "dynamic": { "tpl": "tplValueString", "data": { "oid": "%groupAttr1%" } }
+        } }
+    },
+    "targets": [
+        { "sourceId": "javascript", "id": "test.0.blockly", "type": "state" },
+        { "sourceId": "vis-2", "id": "test.0.vis", "type": "state" },
+        { "sourceId": "text2command", "id": "test.0.command", "type": "state" },
+        { "sourceId": "matter", "id": "test.0.matter", "type": "state" },
+        { "sourceId": "iot", "id": "text2command.2.text", "type": "state" },
+        { "sourceId": "yahka", "id": "test.0.yahka", "type": "state" },
+        { "sourceId": "alexa2", "id": "alexa2.0.Echo-Devices.ECHO1", "type": "device" },
+        { "sourceId": "echarts", "id": "test.0.chart", "type": "state" },
+        { "sourceId": "alias", "id": "test.0.alias", "type": "state" }
+    ]
+}

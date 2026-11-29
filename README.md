@@ -14,19 +14,19 @@ Open **Refcheck** in the left navigation, select an instance, and choose **Start
 
 | Source | Reference checks |
 | --- | --- |
-| JavaScript, TypeScript and Blockly | Supported State/Object API calls and subscriptions, including disabled scripts. Blockly line numbers refer to generated JavaScript. |
+| JavaScript, TypeScript and Blockly | Supported State/Object API calls and subscriptions, including disabled scripts and literal IDs in Blockly-generated `concat` subscription lists. Blockly line numbers refer to generated JavaScript. |
 | vis-2 | Stored projects, verified widget fields, and simple read bindings. |
 | text2command | State arguments of known command templates and the optional external processor. |
 | Matter | Local device/bridge object links and configured State overrides. |
 | iot | Independently stored local service links. A deleted object cannot be recovered from a smart name stored on that object. |
-| Yahka | State bindings at device, service, and characteristic level. |
+| Yahka | Stored State bindings and a setup hint for a Switch without an active data point binding. |
 | Alexa2 | Multiroom device links. A serial without independent evidence of a local projection is a hint, not a missing-device error. |
-| ECharts | Preset line State IDs, explicit history instances in historical modes, and ECharts preset links from vis-2. |
-| Aliases | State targets, including separate read and write targets. Alias-to-Alias links are invalid on the supported controller baseline. |
+| ECharts | Preset line, marking and tick State IDs, history instances in historical modes, and ECharts preset links from vis-2. |
+| Aliases | State targets, including separate read and write targets. An alias with no configured target is reported separately from a target pointing to a missing object. Alias-to-Alias links are invalid on the supported controller baseline. |
 
 See the [source matrix](docs/sources.md) for upstream revisions, storage locations, and coverage limits. An object counts as present even if its state value is missing, `null`, `false`, or `0`. Dynamic references are hints, not missing objects. Inspect coverage before drawing conclusions from an empty finding list: an unavailable or partially checked source cannot prove it has no problems. Old findings retained from an incomplete scan are marked stale, and a failed scan does not replace the previous report.
 
-The dashboard provides the source overview, searchable and filterable findings with exact locations, recent scan history, and profile management. JSON export includes finding metadata, not the input configurations. Ignoring a finding keeps it available under the **Ignored** filter without changing the referenced data.
+The dashboard provides the source overview, searchable and filterable findings sorted by adapter, with exact locations, recent scan history, and profile management. Each finding shows its source and instance separately from the target and the location where it was used. JSON export includes finding metadata, not the input configurations. Ignoring a finding keeps it available under the **Ignored** filter without changing the referenced data.
 
 ## Public states
 
@@ -87,3 +87,6 @@ MIT. See [LICENSE](LICENSE).
 ### **WORK IN PROGRESS**
 
 - (Voodoo2man) Added reference scans for nine ioBroker sources, the Refcheck dashboard, and importable JSON check profiles.
+- (Voodoo2man) Fixed missed Blockly subscription targets and reported aliases without a configured target.
+- (Voodoo2man) Improved source checks across all nine built-in sources and added a hint for Yahka switches without a data point binding.
+- (Voodoo2man) Made the source and instance visible in each finding row.

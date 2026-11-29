@@ -69,21 +69,57 @@ function isSandboxCall(node: ts.CallExpression, name: string): boolean {
 function hasDynamicSyntax(expr: ts.Expression): boolean {
     return /\*|\$\(|new\s+RegExp|\bRegExp\b/.test(expr.getText());
 }
-function getIds(expr: ts.Expression, field = 0): Array<{ id: string; node: ts.Node; index?: number }> {
-    const out: Array<{ id: string; node: ts.Node; index?: number }> = [];
-    const add = (n: ts.Expression, index?: number): void => {
+function getIds(expr: ts.Expression): { ids: Array<{ id: string; node: ts.Node }>; unresolved: boolean } {
+    const ids: Array<{ id: string; node: ts.Node }> = [];
+    let unresolved = false;
+    const add = (n: ts.Expression): void => {
         const id = literal(n);
         if (id && !/[*?$()]/.test(id)) {
-            out.push({ id, node: n, index });
+            ids.push({ id, node: n });
+        } else {
+            unresolved = true;
         }
     };
+    function readArray(n: ts.ArrayLiteralExpression): void {
+        for (const element of n.elements) {
+            if (ts.isOmittedExpression(element)) {
+                continue;
+            }
+            if (ts.isExpression(element)) {
+                add(element);
+            } else {
+                unresolved = true;
+            }
+        }
+    }
+    function concatCall(
+        n: ts.CallExpression,
+    ): { receiver: ts.ArrayLiteralExpression; args: readonly ts.Expression[] } | undefined {
+        const callee = n.expression;
+        if (
+            !ts.isPropertyAccessExpression(callee) ||
+            callee.name.text !== 'concat' ||
+            !ts.isArrayLiteralExpression(callee.expression)
+        ) {
+            return undefined;
+        }
+        return { receiver: callee.expression, args: n.arguments };
+    }
+    function readConcat(call: { receiver: ts.ArrayLiteralExpression; args: readonly ts.Expression[] }): void {
+        readArray(call.receiver);
+        for (const arg of call.args) {
+            if (ts.isArrayLiteralExpression(arg)) {
+                readArray(arg);
+            } else if (literal(arg) !== undefined) {
+                add(arg);
+            } else {
+                unresolved = true;
+            }
+        }
+    }
     const walk = (n: ts.Expression): void => {
         if (ts.isArrayLiteralExpression(n)) {
-            n.elements.forEach((el, i) => {
-                if (ts.isExpression(el)) {
-                    add(el, i);
-                }
-            });
+            readArray(n);
         } else if (ts.isObjectLiteralExpression(n)) {
             const p = n.properties.find(
                 x => ts.isPropertyAssignment(x) && x.name.getText().replace(/["']/g, '') === 'id',
@@ -91,13 +127,19 @@ function getIds(expr: ts.Expression, field = 0): Array<{ id: string; node: ts.No
             if (p && ts.isPropertyAssignment(p)) {
                 walk(p.initializer);
             }
+        } else if (ts.isCallExpression(n)) {
+            const call = concatCall(n);
+            if (call) {
+                readConcat(call);
+            } else {
+                unresolved = true;
+            }
         } else {
             add(n);
         }
     };
-    void field;
     walk(expr);
-    return out;
+    return { ids, unresolved };
 }
 function functionLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
     return (
@@ -172,17 +214,11 @@ function isShadowed(name: string, node: ts.Node): boolean {
     return false;
 }
 function resolvedId(id: string, api: string, instance: string): string {
-    if (!id || id.startsWith('javascript.') || id.startsWith('0_userdata.0.')) {
-        return id;
+    if (api === 'createState' || api === 'createStateAsync') {
+        return /^(?:javascript\.\d+\.|0_userdata\.0\.|alias\.0\.)/u.test(id) ? id : `${instance}.${id}`;
     }
-    if (
-        !id.includes('.') &&
-        api !== 'getStateAsync' &&
-        api !== 'getObjectAsync' &&
-        api !== 'existsObject' &&
-        api !== 'existsObjectAsync'
-    ) {
-        return `javascript.${instance}.${id}`;
+    if (id && !id.includes('.') && !objectRead.has(api) && !objectWrite.has(api)) {
+        return `${instance}.${id}`;
     }
     return id;
 }
@@ -328,10 +364,11 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
                             ts.isArrayLiteralExpression(locationExpr) ||
                             ts.isObjectLiteralExpression(locationExpr)
                         ) {
-                            for (const item of getIds(locationExpr)) {
+                            const { ids, unresolved } = getIds(locationExpr);
+                            for (const item of ids) {
                                 add(item.id, item.node, isObject ? ['object'] : ['state'], usage, name);
                             }
-                            if (hasDynamicSyntax(locationExpr)) {
+                            if (unresolved || hasDynamicSyntax(locationExpr)) {
                                 addDynamic(locationExpr, isObject ? ['object'] : ['state'], usage);
                             }
                         } else {

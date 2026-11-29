@@ -5,6 +5,18 @@ const sourceId = 'vis-2';
 const projectByteLimit = 8 * 1024 * 1024;
 const builtin = new Set(['username', 'view', 'wname', 'wid', 'language', 'instance', 'login', 'widget']);
 const aliasBinding = /^[A-Za-z_][\w_]*:\s?(.+)$/u;
+const groupPlaceholder = /%[^%]+%|\bgroupAttr\d+\b/u;
+
+function isLiteralId(id: string): boolean {
+    return (
+        Boolean(id.trim()) &&
+        id !== 'nothing_selected' &&
+        !builtin.has(id) &&
+        !id.startsWith('local_') &&
+        !groupPlaceholder.test(id) &&
+        !/\b(?:https?|ftp):\/\/|[[\]{}"'`\\<>*,;?]/u.test(id)
+    );
+}
 
 function bindingIds(text: string, widgetOid: unknown): { id: string; column: number }[] {
     const found: { id: string; column: number }[] = [];
@@ -26,13 +38,7 @@ function bindingIds(text: string, widgetOid: unknown): { id: string; column: num
             if (id === 'widgetOid' && typeof widgetOid === 'string') {
                 id = widgetOid;
             }
-            if (
-                id &&
-                !builtin.has(id) &&
-                !id.startsWith('local_') &&
-                !/\b(?:https?|ftp):\/\/|[[\]{}"'`\\<>*,;?]/u.test(id) &&
-                id.split('.').length > 1
-            ) {
+            if (id && isLiteralId(id) && id.split('.').length > 1) {
                 found.push({ id, column: offset + 1 });
             }
             offset += part.length + 1;
@@ -81,8 +87,7 @@ export const vis2Source = source(sourceId, 'vis-2', async (ctx, instanceId): Pro
                 if (
                     wdata?.tpl === 'tplEchartsChart' &&
                     typeof fields?.echart_oid === 'string' &&
-                    fields.echart_oid &&
-                    fields.echart_oid !== 'nothing_selected'
+                    isLiteralId(fields.echart_oid)
                 ) {
                     const preset =
                         fields.echart_oid.startsWith('echarts.') || fields.echart_oid.startsWith('flot.')
@@ -101,9 +106,9 @@ export const vis2Source = source(sourceId, 'vis-2', async (ctx, instanceId): Pro
                 if (
                     wdata?.tpl === 'tplEchartsChart' &&
                     typeof fields?.history_oid === 'string' &&
-                    fields.history_oid &&
+                    isLiteralId(fields.history_oid) &&
                     typeof fields.history_instance === 'string' &&
-                    fields.history_instance
+                    isLiteralId(fields.history_instance)
                 ) {
                     candidates.push(
                         makeCandidate(sourceId, instanceId, fields.history_oid, ['state'], 'read', 'chart-history', {
@@ -134,7 +139,15 @@ export const vis2Source = source(sourceId, 'vis-2', async (ctx, instanceId): Pro
                             widget,
                             path: [view, 'widgets', widget, groupName, field],
                         };
-                        const dynamic = raw.includes('{') && /(?:oid|id\d*|visibility-oid|signals-oid)/i.test(field);
+                        const chartField =
+                            wdata?.tpl === 'tplEchartsChart' &&
+                            (field === 'echart_oid' || field === 'history_oid' || field === 'history_instance');
+                        const knownDirect =
+                            groupName === 'data' &&
+                            field !== 'oidTrueValue' &&
+                            field !== 'oidFalseValue' &&
+                            (/oid\d{0,2}$/u.test(field) || field.startsWith('oid') || field.startsWith('signals-oid-'));
+                        const dynamic = raw.includes('{') || groupPlaceholder.test(raw);
                         const bindings = bindingIds(raw, fields?.oid);
                         for (const { id, column } of bindings) {
                             candidates.push(
@@ -144,27 +157,15 @@ export const vis2Source = source(sourceId, 'vis-2', async (ctx, instanceId): Pro
                                 }),
                             );
                         }
-                        if (raw.startsWith('{')) {
-                            if (dynamic) {
-                                candidates.push(
-                                    makeCandidate(sourceId, instanceId, '', ['state'], 'read', 'dynamic', location, {
-                                        uncertain: true,
-                                    }),
-                                );
-                            }
-                            continue;
-                        }
-                        const knownDirect =
-                            /^(?:oid\d{0,2}|visibility-oid|signals-oid-\d+|lc-oid|table_oid|event_oid|ack_oid|selected_oid)$/i.test(
-                                field,
+                        if ((knownDirect || chartField) && dynamic) {
+                            const expected =
+                                field === 'echart_oid' ? 'chart' : field === 'history_instance' ? 'instance' : 'state';
+                            candidates.push(
+                                makeCandidate(sourceId, instanceId, '', [expected], 'read', 'dynamic', location, {
+                                    uncertain: true,
+                                }),
                             );
-                        if (
-                            knownDirect &&
-                            !raw.startsWith('"') &&
-                            raw !== 'nothing_selected' &&
-                            !raw.includes('%') &&
-                            !raw.includes('{')
-                        ) {
+                        } else if (knownDirect && !chartField && isLiteralId(raw)) {
                             candidates.push(
                                 makeCandidate(
                                     sourceId,
@@ -175,12 +176,6 @@ export const vis2Source = source(sourceId, 'vis-2', async (ctx, instanceId): Pro
                                     'widget-id',
                                     location,
                                 ),
-                            );
-                        } else if (knownDirect && (dynamic || /%[^%]+%|\bgroupAttr\d+\b/u.test(raw))) {
-                            candidates.push(
-                                makeCandidate(sourceId, instanceId, '', ['state'], 'read', 'dynamic', location, {
-                                    uncertain: true,
-                                }),
                             );
                         }
                     }

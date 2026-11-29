@@ -10,38 +10,31 @@ export const aliasSource = {
             if (!obj._id.startsWith('alias.0.') || obj.type !== 'state') {
                 continue;
             }
-            const value = obj.common?.alias?.id;
-            if (typeof value === 'string' && value) {
+            const addTarget = (value: unknown, direction?: 'read' | 'write'): void => {
+                const id = typeof value === 'string' && value.trim() ? value : '';
+                const path = ['common', 'alias', 'id'];
+                if (direction) {
+                    path.push(direction);
+                }
                 candidates.push(
                     makeCandidate(
                         'alias',
                         'alias.0',
-                        value,
+                        id,
                         ['state'],
-                        'link',
-                        'alias-target',
-                        { objectId: obj._id, path: ['common', 'alias', 'id'] },
-                        { invalid: value.startsWith('alias.') },
+                        direction ?? 'link',
+                        id ? 'alias-target' : 'alias-target-unconfigured',
+                        { objectId: obj._id, path },
+                        { invalid: !id || id.startsWith('alias.') },
                     ),
                 );
-            } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-                for (const direction of ['read', 'write'] as const) {
-                    const id = (value as Record<string, unknown>)[direction];
-                    if (typeof id === 'string' && id) {
-                        candidates.push(
-                            makeCandidate(
-                                'alias',
-                                'alias.0',
-                                id,
-                                ['state'],
-                                direction,
-                                'alias-target',
-                                { objectId: obj._id, path: ['common', 'alias', 'id', direction] },
-                                { invalid: id.startsWith('alias.') },
-                            ),
-                        );
-                    }
-                }
+            };
+            const value = obj.common?.alias?.id;
+            if (value && typeof value === 'object' && !Array.isArray(value)) {
+                addTarget(value.read, 'read');
+                addTarget(value.write, 'write');
+            } else {
+                addTarget(value);
             }
         }
         yield { instanceId: 'alias.0', coverage: 'complete', candidates, diagnostics: [] };
