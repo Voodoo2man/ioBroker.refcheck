@@ -1,0 +1,1 @@
+{"script":{"_id":"script.js.test.shared","type":"script","common":{"source":"getState(\"shared.state\");","engine":"system.adapter.javascript.0","engineType":"Javascript/js","enabled":true},"native":{}},"views":{"Main":{"widgets":{"shared":{"tpl":"tplValueString","data":{"oid":"shared.state"}}}}}}

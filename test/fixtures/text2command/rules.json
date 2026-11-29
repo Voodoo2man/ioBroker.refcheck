@@ -1,0 +1,1 @@
+{"rules":[{"template":"userQuery","args":["alias.0.temp",false,"alias.0.humidity","alias.0.legacy"]},{"template":"sendText","args":["alias.0.output","looks.like.id"]},{"template":"futureRule","args":["fake.0.id"]}],"processorId":"0_userdata.0.processor"}

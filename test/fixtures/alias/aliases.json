@@ -1,0 +1,1 @@
+[{"_id":"alias.0.temperature","type":"state","common":{"alias":{"id":"hm-rpc.0.temperature"}}},{"_id":"alias.0.output","type":"state","common":{"alias":{"id":{"read":"hm-rpc.0.input","write":"hm-rpc.0.output"}}}}]

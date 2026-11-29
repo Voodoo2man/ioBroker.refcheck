@@ -1,0 +1,1 @@
+[{"_id":"script.js.test.reader","type":"script","common":{"source":"on({id:[\"hm-rpc.0.a.STATE\", \"javascript.2.internal\"]}, callback);\ngetStateAsync(\"foo.bar\");\nfunction getState(id) { return id; }\ngetState(\"must.not.match\");","engine":"system.adapter.javascript.2","engineType":"TypeScript","enabled":false},"native":{}}]

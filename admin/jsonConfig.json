@@ -1,0 +1,17 @@
+{
+    "i18n": true,
+    "type": "panel",
+    "items": {
+        "intervalMinutes": {
+            "type": "number",
+            "label": "Scan interval (minutes)",
+            "help": "Use 0 to disable automatic scans.",
+            "min": 0,
+            "max": 10080,
+            "step": 1,
+            "xs": 12,
+            "sm": 6,
+            "md": 4
+        }
+    }
+}

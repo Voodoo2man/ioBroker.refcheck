@@ -1,0 +1,189 @@
+import { Adapter, getAbsoluteInstanceDataDir, type AdapterOptions as CoreAdapterOptions } from '@iobroker/adapter-core';
+import { platformContext } from './scan-context';
+import { counts, RequestError, ScanService } from './service';
+import { builtInSources } from './sources';
+import { Storage } from './storage';
+
+type AdapterOptions = Partial<CoreAdapterOptions>;
+
+class Refcheck extends Adapter {
+    private storage?: Storage;
+    private service?: ScanService;
+    private interval?: ioBroker.Interval;
+    private initialization?: Promise<void>;
+    private stopping = false;
+    private pendingRequests = 0;
+    private lastCommand = -1;
+
+    constructor(options: AdapterOptions = {}) {
+        super({ ...options, name: 'refcheck' });
+        this.on('ready', () => {
+            this.initialization = this.onReady();
+        });
+        this.on('stateChange', (id, state) => this.onStateChange(id, state));
+        this.on('message', message => this.onMessage(message));
+        this.on('unload', callback => {
+            void this.onUnload().finally(callback);
+        });
+    }
+
+    private async onReady(): Promise<void> {
+        try {
+            const storage = new Storage(getAbsoluteInstanceDataDir(this));
+            await storage.load();
+            if (this.stopping) {
+                return;
+            }
+            this.storage = storage;
+            this.service = new ScanService(
+                storage,
+                builtInSources,
+                signal => platformContext(this, signal),
+                () => this.publish(),
+            );
+            await this.subscribeStatesAsync('scan');
+            await this.publish();
+            const minutes = this.config.intervalMinutes;
+            if (!this.stopping && Number.isSafeInteger(minutes) && minutes > 0 && minutes <= 10080) {
+                this.interval = this.setInterval(() => {
+                    if (!this.stopping) {
+                        this.service?.start();
+                    }
+                }, minutes * 60_000);
+            }
+        } catch {
+            this.service = undefined;
+            if (!this.stopping) {
+                this.log.error('Refcheck could not initialize; existing report data was not replaced.');
+                await this.setStateAsync('status', 'error', true).catch(() => undefined);
+            }
+        }
+    }
+
+    private async publish(): Promise<void> {
+        if (this.stopping || !this.storage || !this.service) {
+            return;
+        }
+        const { findings, hints } = counts(this.storage.current);
+        const results = await Promise.allSettled([
+            this.setStateChangedAsync('status', this.service.state, true),
+            this.setStateChangedAsync('lastScan', this.storage.current.report?.finishedAt ?? 0, true),
+            this.setStateChangedAsync('findings', findings, true),
+            this.setStateChangedAsync('hints', hints, true),
+        ]);
+        if (results.some(result => result.status === 'rejected') && !this.stopping) {
+            this.log.warn('Refcheck could not update one or more status states.');
+        }
+    }
+
+    private async onStateChange(id: string, state: ioBroker.State | null | undefined): Promise<void> {
+        if (
+            this.stopping ||
+            !this.service ||
+            id !== `${this.namespace}.scan` ||
+            !state ||
+            state.ack ||
+            state.val !== true ||
+            state.ts <= this.lastCommand
+        ) {
+            return;
+        }
+        this.lastCommand = state.ts;
+        this.service.start();
+        try {
+            const current = await this.getStateAsync('scan');
+            if (!this.stopping && current?.ts === state.ts && !current.ack && current.val === true) {
+                await this.setStateAsync('scan', false, true);
+            }
+        } catch {
+            if (!this.stopping) {
+                this.log.warn('Could not acknowledge the scan command.');
+            }
+        }
+    }
+
+    private async dashboardAllowed(message: ioBroker.Message): Promise<boolean> {
+        const { from, user } = message;
+        if (!/^system\.adapter\.admin\.(?:0|[1-9]\d*)$/u.test(from) || !user || !/^system\.user\.[\w-]+$/u.test(user)) {
+            return false;
+        }
+        const [admin, account] = await Promise.all([
+            this.getForeignObjectAsync(from),
+            this.getForeignObjectAsync(user),
+        ]);
+        if (
+            admin?.type !== 'instance' ||
+            admin.common.enabled !== true ||
+            admin.native.auth !== true ||
+            account?.type !== 'user' ||
+            account.common.enabled !== true
+        ) {
+            return false;
+        }
+        return user === 'system.user.admin' || (await this.checkGroupAsync(user, 'system.group.administrator'));
+    }
+
+    private async onMessage(message: ioBroker.Message): Promise<void> {
+        if (
+            !message ||
+            message.command !== 'refcheck' ||
+            !message.callback ||
+            message.callback.ack ||
+            typeof message.from !== 'string'
+        ) {
+            return;
+        }
+        const reply = (data: object): void => {
+            if (!this.stopping) {
+                this.sendTo(message.from, message.command, data, message.callback);
+            }
+        };
+        if (this.stopping || !this.service || this.pendingRequests >= 12) {
+            reply({ ok: false, error: 'offline' });
+            return;
+        }
+        this.pendingRequests++;
+        try {
+            if (!(await this.dashboardAllowed(message))) {
+                reply({ ok: false, error: 'forbidden' });
+                return;
+            }
+            if (!this.stopping) {
+                reply({ ok: true, data: await this.service.request(message.message) });
+            }
+        } catch (error) {
+            reply(
+                error instanceof RequestError
+                    ? { ok: false, error: 'invalid', detail: error.message }
+                    : { ok: false, error: 'failed' },
+            );
+        } finally {
+            this.pendingRequests--;
+        }
+    }
+
+    private async onUnload(): Promise<void> {
+        this.stopping = true;
+        if (this.interval !== undefined) {
+            this.clearInterval(this.interval);
+        }
+        let timeout: NodeJS.Timeout | undefined;
+        try {
+            const cleanup = Promise.allSettled([this.service?.stop(), this.initialization]);
+            await Promise.race([
+                cleanup,
+                new Promise<void>(resolve => {
+                    timeout = setTimeout(resolve, 1500);
+                }),
+            ]);
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+}
+
+if (require.main === module) {
+    new Refcheck();
+} else {
+    module.exports = (options: AdapterOptions) => new Refcheck(options);
+}

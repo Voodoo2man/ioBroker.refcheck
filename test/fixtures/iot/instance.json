@@ -1,0 +1,1 @@
+{"_id":"system.adapter.iot.0","type":"instance","native":{"text2command":"2","nightscout":"1","remote":true,"remoteWebInstance":"web.3","credentialType":"manager","credentialId":"system.credentials.cloud.primary"}}

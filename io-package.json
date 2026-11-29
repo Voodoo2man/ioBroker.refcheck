@@ -1,0 +1,190 @@
+{
+    "common": {
+        "name": "refcheck",
+        "version": "0.0.1",
+        "titleLang": {
+            "en": "Refcheck",
+            "de": "Refcheck",
+            "ru": "Refcheck",
+            "pt": "Refcheck",
+            "nl": "Refcheck",
+            "fr": "Refcheck",
+            "it": "Refcheck",
+            "es": "Refcheck",
+            "pl": "Refcheck",
+            "uk": "Refcheck",
+            "zh-cn": "Refcheck"
+        },
+        "desc": {
+            "en": "Find missing ioBroker references in stored configurations",
+            "de": "Finden Sie fehlende ioBroker-Referenzen in gespeicherten Konfigurationen",
+            "ru": "Найдите недостающие ссылки ioBroker в сохраненных конфигурациях.",
+            "pt": "Encontre referências ioBroker ausentes em configurações armazenadas",
+            "nl": "Vind ontbrekende ioBroker-referenties in opgeslagen configuraties",
+            "fr": "Rechercher les références ioBroker manquantes dans les configurations stockées",
+            "it": "Trova i riferimenti ioBroker mancanti nelle configurazioni memorizzate",
+            "es": "Encuentre referencias de ioBroker faltantes en configuraciones almacenadas",
+            "pl": "Znajdź brakujące odniesienia do ioBroker w przechowywanych konfiguracjach",
+            "uk": "Знайдіть відсутні посилання на ioBroker у збережених конфігураціях",
+            "zh-cn": "在存储的配置中查找丢失的 ioBroker 引用"
+        },
+        "authors": [
+            "Voodoo2man <62031459+Voodoo2man@users.noreply.github.com>"
+        ],
+        "keywords": [
+            "references",
+            "diagnostics",
+            "automation"
+        ],
+        "licenseInformation": {
+            "type": "free",
+            "license": "MIT"
+        },
+        "platform": "Javascript/Node.js",
+        "icon": "refcheck.svg",
+        "enabled": true,
+        "extIcon": "https://raw.githubusercontent.com/Voodoo2man/ioBroker.refcheck/main/admin/refcheck.svg",
+        "readme": "https://github.com/Voodoo2man/ioBroker.refcheck/blob/main/README.md",
+        "loglevel": "info",
+        "tier": 3,
+        "mode": "daemon",
+        "type": "general",
+        "compact": false,
+        "adminUI": {
+            "config": "json",
+            "tab": "html"
+        },
+        "adminTab": {
+            "singleton": true,
+            "name": {
+                "en": "Refcheck",
+                "de": "Refcheck",
+                "ru": "Refcheck",
+                "pt": "Refcheck",
+                "nl": "Refcheck",
+                "fr": "Refcheck",
+                "it": "Refcheck",
+                "es": "Refcheck",
+                "pl": "Refcheck",
+                "uk": "Refcheck",
+                "zh-cn": "Refcheck"
+            },
+            "link": "",
+            "supportsLoadingMessage": true
+        },
+        "dependencies": [
+            {
+                "js-controller": ">=7.2.5"
+            }
+        ],
+        "globalDependencies": [
+            {
+                "admin": ">=8.3.15"
+            }
+        ],
+        "nogit": true,
+        "messagebox": true,
+        "news": {
+            "0.0.1": {
+                "en": "initial release",
+                "de": "Erstveröffentlichung",
+                "ru": "Начальная версия",
+                "pt": "lançamento inicial",
+                "nl": "Eerste uitgave",
+                "fr": "Première version",
+                "it": "Versione iniziale",
+                "es": "Versión inicial",
+                "pl": "Pierwsze wydanie",
+                "uk": "Початкова версія",
+                "zh-cn": "首次出版"
+            }
+        }
+    },
+    "native": {
+        "intervalMinutes": 0
+    },
+    "objects": [],
+    "instanceObjects": [
+        {
+            "_id": "scan",
+            "type": "state",
+            "common": {
+                "name": {
+                    "en": "Start scan",
+                    "de": "Scan starten"
+                },
+                "type": "boolean",
+                "role": "button",
+                "def": false,
+                "read": false,
+                "write": true
+            },
+            "native": {}
+        },
+        {
+            "_id": "status",
+            "type": "state",
+            "common": {
+                "name": {
+                    "en": "Scan status",
+                    "de": "Scanstatus"
+                },
+                "type": "string",
+                "role": "text",
+                "def": "idle",
+                "read": true,
+                "write": false
+            },
+            "native": {}
+        },
+        {
+            "_id": "lastScan",
+            "type": "state",
+            "common": {
+                "name": {
+                    "en": "Last completed scan",
+                    "de": "Letzter abgeschlossener Scan"
+                },
+                "type": "number",
+                "role": "value.time",
+                "def": 0,
+                "read": true,
+                "write": false,
+                "unit": "ms"
+            },
+            "native": {}
+        },
+        {
+            "_id": "findings",
+            "type": "state",
+            "common": {
+                "name": {
+                    "en": "Current active findings",
+                    "de": "Aktuelle aktive Funde"
+                },
+                "type": "number",
+                "role": "value",
+                "def": 0,
+                "read": true,
+                "write": false
+            },
+            "native": {}
+        },
+        {
+            "_id": "hints",
+            "type": "state",
+            "common": {
+                "name": {
+                    "en": "Current hints",
+                    "de": "Aktuelle Hinweise"
+                },
+                "type": "number",
+                "role": "value",
+                "def": 0,
+                "read": true,
+                "write": false
+            },
+            "native": {}
+        }
+    ]
+}

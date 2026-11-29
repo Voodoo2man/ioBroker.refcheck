@@ -1,0 +1,349 @@
+import { randomUUID } from 'node:crypto';
+import type { Finding, Report, ScanContext, Source } from './model';
+import { profileSource, validateProfile } from './profiles';
+import { scan } from './scan';
+import { historyLimit, ignoreLimit, profileLimit, type HistoryItem, type Snapshot, type Storage } from './storage';
+
+const scanTimeout = 120_000;
+const outcomes = new Set(['missing', 'type-conflict', 'dynamic', 'unresolved', 'invalid']);
+const findingStatuses = new Set(['active', 'inactive', 'stale', 'ignored']);
+
+interface Job {
+    scanId: string;
+    startedAt: number;
+    sourceId?: string;
+    abort: AbortController;
+    done: Promise<void>;
+}
+
+export class RequestError extends Error {}
+
+async function abortable<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    let abort: (() => void) | undefined;
+    const interruption = new Promise<never>((_resolve, reject) => {
+        abort = () => reject(new Error('Scan interrupted'));
+        signal.addEventListener('abort', abort, { once: true });
+    });
+    try {
+        return await Promise.race([operation(), interruption]);
+    } finally {
+        if (abort) {
+            signal.removeEventListener('abort', abort);
+        }
+    }
+}
+
+function badRequest(message: string): never {
+    throw new RequestError(message);
+}
+
+function parseObject(value: unknown): Record<string, unknown> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        badRequest('Expected a request object');
+    }
+    return value as Record<string, unknown>;
+}
+
+function text(value: unknown, max: number): string | undefined {
+    if (value === undefined || value === '') {
+        return undefined;
+    }
+    if (typeof value !== 'string' || value.length > max) {
+        badRequest('Invalid text filter');
+    }
+    return value;
+}
+
+function integer(value: unknown, defaultValue: number, min: number, max: number): number {
+    if (value === undefined) {
+        return defaultValue;
+    }
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+        badRequest('Invalid pagination');
+    }
+    return value;
+}
+
+function actionId(value: unknown): string {
+    if (typeof value !== 'string' || value.length < 1 || value.length > 128) {
+        badRequest('Invalid identifier');
+    }
+    return value;
+}
+
+function cleanProfile(input: unknown): ReturnType<typeof validateProfile> {
+    try {
+        return validateProfile(input);
+    } catch (error) {
+        return badRequest(error instanceof Error ? error.message.slice(0, 300) : 'Invalid profile');
+    }
+}
+
+export function counts(state: Readonly<Snapshot>): { findings: number; hints: number } {
+    const ignored = new Set(state.ignored);
+    let findings = 0;
+    let hints = 0;
+    for (const f of state.report?.findings ?? []) {
+        if (ignored.has(f.key) || f.inactive) {
+            continue;
+        }
+        if (f.outcome === 'dynamic' || f.outcome === 'unresolved') {
+            hints++;
+        } else {
+            findings++;
+        }
+    }
+    return { findings, hints };
+}
+
+function isIssue(f: Finding): boolean {
+    return f.outcome !== 'dynamic' && f.outcome !== 'unresolved' && !f.inactive && !f.stale;
+}
+
+function summarize(report: Report, previous: Report | undefined): HistoryItem {
+    const { findings, sources, ...header } = report;
+    const issues = findings.filter(isIssue);
+    const scope = (item: Report): string =>
+        JSON.stringify(
+            item.sources
+                .map(s => [s.sourceId, s.instanceId, s.coverage])
+                .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+        );
+    const comparable =
+        previous &&
+        scope(previous) === scope(report) &&
+        report.sources.every(source => source.coverage === 'complete' || source.coverage === 'not-installed');
+    let changes: { newCount?: number; resolvedCount?: number } = {};
+    if (comparable) {
+        const old = new Set(previous.findings.filter(isIssue).map(f => f.key));
+        const current = new Set(issues.map(f => f.key));
+        changes = {
+            newCount: Array.from(current).filter(key => !old.has(key)).length,
+            resolvedCount: Array.from(old).filter(key => !current.has(key)).length,
+        };
+    }
+    return {
+        ...header,
+        sources: sources.map(({ diagnostics: _diagnostics, ...source }) => source),
+        count: issues.length,
+        ...changes,
+    };
+}
+
+export class ScanService {
+    private job?: Job;
+    private closing = false;
+    private lastError?: string;
+    private readonly lifecycle = new AbortController();
+
+    constructor(
+        private readonly storage: Storage,
+        private readonly builtIn: readonly Source[],
+        private readonly context: (signal: AbortSignal) => ScanContext,
+        private readonly changed: () => Promise<void>,
+    ) {}
+
+    status(): object {
+        const report = this.storage.current.report;
+        const header = report && {
+            id: report.id,
+            startedAt: report.startedAt,
+            finishedAt: report.finishedAt,
+            coverage: report.coverage,
+            sources: report.sources,
+            count: report.findings.length,
+        };
+        return {
+            running: !!this.job,
+            scanId: this.job?.scanId,
+            startedAt: this.job?.startedAt,
+            sourceId: this.job?.sourceId,
+            lastError: this.lastError,
+            report: header,
+        };
+    }
+
+    get state(): string {
+        return this.job ? 'running' : this.lastError ? 'error' : (this.storage.current.report?.coverage ?? 'idle');
+    }
+
+    start(): { running: true; scanId: string; alreadyRunning: boolean } {
+        if (this.closing) {
+            throw new Error('Adapter stopping');
+        }
+        if (this.job) {
+            return { running: true, scanId: this.job.scanId, alreadyRunning: true };
+        }
+        const scanId = randomUUID();
+        const job: Job = { scanId, startedAt: Date.now(), abort: new AbortController(), done: Promise.resolve() };
+        this.job = job;
+        this.lastError = undefined;
+        job.done = this.run(job);
+        return { running: true, scanId, alreadyRunning: false };
+    }
+
+    private async run(job: Job): Promise<void> {
+        const { signal } = job.abort;
+        const timer = setTimeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
+        try {
+            await abortable(signal, this.changed);
+            const { report: previous, custom } = this.storage.current;
+            const sources = [...this.builtIn, ...custom.filter(p => p.enabled).map(p => profileSource(p.profile))];
+            const result = await abortable(signal, () =>
+                scan(this.context(signal), sources, previous, sourceId => {
+                    job.sourceId = sourceId;
+                }),
+            );
+            signal.throwIfAborted();
+            if (result.coverage === 'error') {
+                this.lastError = 'source-failure';
+                return;
+            }
+            const report = { ...result, id: job.scanId, startedAt: job.startedAt };
+            await this.storage.update(
+                current => ({
+                    ...current,
+                    report,
+                    history: [summarize(report, previous), ...current.history].slice(0, historyLimit),
+                }),
+                job.abort.signal,
+            );
+        } catch {
+            if (!this.closing) {
+                this.lastError = job.abort.signal.aborted ? 'scan-timeout' : 'scan-failed';
+            }
+        } finally {
+            clearTimeout(timer);
+            this.job = undefined;
+            if (!this.closing) {
+                await this.changed().catch(() => undefined);
+            }
+        }
+    }
+
+    async stop(): Promise<void> {
+        this.closing = true;
+        this.lifecycle.abort();
+        const job = this.job;
+        job?.abort.abort();
+        await job?.done;
+        await this.storage.drained();
+    }
+
+    async request(input: unknown): Promise<unknown> {
+        this.lifecycle.signal.throwIfAborted();
+        const data = parseObject(input);
+        if (data.version !== 1) {
+            badRequest('Unsupported request version');
+        }
+        switch (data.action) {
+            case 'status':
+                return this.status();
+            case 'start':
+                return this.start();
+            case 'findings':
+                return this.findings(data);
+            case 'history':
+                return this.storage.current.history;
+            case 'profiles':
+                return { builtIn: this.builtIn.map(s => s.id), custom: this.storage.current.custom };
+            case 'importProfile': {
+                const profile = cleanProfile(data.profile);
+                if (this.builtIn.some(s => s.id === profile.id)) {
+                    badRequest('Built-in profile ID is reserved');
+                }
+                await this.storage.update(current => {
+                    if (current.custom.some(p => p.profile.id === profile.id)) {
+                        badRequest('A profile with this ID already exists');
+                    }
+                    if (current.custom.length >= profileLimit) {
+                        badRequest('Profile limit reached');
+                    }
+                    return { ...current, custom: [...current.custom, { profile, enabled: false }] };
+                }, this.lifecycle.signal);
+                return { id: profile.id };
+            }
+            case 'setProfile':
+            case 'removeProfile': {
+                const id = actionId(data.id);
+                const enabled = data.enabled;
+                const remove = data.action === 'removeProfile';
+                if (!remove && typeof enabled !== 'boolean') {
+                    badRequest('Expected a profile enabled flag');
+                }
+                await this.storage.update(current => {
+                    if (!current.custom.some(p => p.profile.id === id)) {
+                        badRequest('Unknown custom profile');
+                    }
+                    const custom = current.custom.flatMap(entry =>
+                        entry.profile.id !== id ? [entry] : remove ? [] : [{ ...entry, enabled: enabled === true }],
+                    );
+                    return { ...current, custom };
+                }, this.lifecycle.signal);
+                return { id };
+            }
+            case 'ignore': {
+                const key = actionId(data.key);
+                const ignored = data.ignored;
+                if (typeof ignored !== 'boolean') {
+                    badRequest('Expected an ignore flag');
+                }
+                await this.storage.update(current => {
+                    const next = new Set(current.ignored);
+                    if (ignored) {
+                        if (!current.report?.findings.some(f => f.key === key)) {
+                            badRequest('Unknown finding');
+                        }
+                        next.add(key);
+                    } else {
+                        next.delete(key);
+                    }
+                    if (next.size > ignoreLimit) {
+                        badRequest('Ignore rule limit reached');
+                    }
+                    return { ...current, ignored: [...next] };
+                }, this.lifecycle.signal);
+                await this.changed().catch(() => undefined);
+                return { key, ignored };
+            }
+            default:
+                return badRequest('Unknown action');
+        }
+    }
+
+    private findings(data: Record<string, unknown>): object {
+        const query = text(data.query, 400)?.toLocaleLowerCase();
+        const sourceId = text(data.sourceId, 128);
+        const instanceId = text(data.instanceId, 128);
+        const outcome = text(data.outcome, 32);
+        const status = text(data.status, 16);
+        if ((outcome && !outcomes.has(outcome)) || (status && !findingStatuses.has(status))) {
+            badRequest('Unknown finding filter');
+        }
+        const offset = integer(data.offset, 0, 0, 200_000);
+        const limit = integer(data.limit, 50, 1, 100);
+        const { report, ignored: rules } = this.storage.current;
+        if (data.reportId !== undefined && data.reportId !== report?.id) {
+            badRequest('The report has changed');
+        }
+        const ignored = new Set(rules);
+        const filtered = (report?.findings ?? []).filter(f => {
+            const fStatus = ignored.has(f.key) ? 'ignored' : f.stale ? 'stale' : f.inactive ? 'inactive' : 'active';
+            return (
+                (!sourceId || sourceId === f.sourceId) &&
+                (!instanceId || instanceId === f.instanceId) &&
+                (!outcome || outcome === f.outcome) &&
+                (!status || status === fStatus) &&
+                (!query ||
+                    f.targetId.toLocaleLowerCase().includes(query) ||
+                    JSON.stringify(f.location).toLocaleLowerCase().includes(query))
+            );
+        });
+        return {
+            reportId: report?.id,
+            total: filtered.length,
+            items: filtered.slice(offset, offset + limit).map(f => ({ ...f, ignored: ignored.has(f.key) })),
+        };
+    }
+}

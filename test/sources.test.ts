@@ -1,0 +1,278 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { Extraction, ScanContext, Source } from '../src/model';
+import { scan } from '../src/scan';
+import {
+    aliasSource,
+    alexa2Source,
+    builtInSources,
+    echartsSource,
+    iotSource,
+    javascriptSource,
+    matterSource,
+    text2commandSource,
+    vis2Source,
+    yahkaSource,
+} from '../src/sources';
+import scripts from './fixtures/javascript/scripts.json';
+import views from './fixtures/vis-2/vis-views.json';
+import commands from './fixtures/text2command/rules.json';
+import matter from './fixtures/matter/devices.json';
+import iot from './fixtures/iot/instance.json';
+import yahka from './fixtures/yahka/config.json';
+import alexa from './fixtures/alexa2/multiroom.json';
+import charts from './fixtures/echarts/presets.json';
+import aliases from './fixtures/alias/aliases.json';
+import scenario from './fixtures/shared/scenario.json';
+
+function fixtureObject(value: unknown, type?: string): ioBroker.Object {
+    const object = value as Record<string, any>;
+    return { ...object, type: object.type ?? type ?? 'state' } as ioBroker.Object;
+}
+function context(
+    options: {
+        objects?: ioBroker.Object[];
+        objectMap?: Record<string, ioBroker.Object>;
+        states?: Record<string, unknown>;
+        project?: unknown;
+        instances?: string[];
+    } = {},
+): ScanContext {
+    const objects = options.objects ?? [];
+    const objectMap = options.objectMap ?? {};
+    const states = options.states ?? {};
+    return {
+        signal: new AbortController().signal,
+        objects: async (type, prefix) => {
+            if (type === 'instance') {
+                return (options.instances ?? []).map(id =>
+                    fixtureObject({ _id: `system.adapter.${id}`, common: {}, native: {} }, 'instance'),
+                );
+            }
+            return objects.filter(o => o._id.startsWith(prefix) && (type === 'object' || o.type === type));
+        },
+        object: async id => objectMap[id] ?? null,
+        state: async id =>
+            Object.hasOwn(states, id)
+                ? ({ val: states[id], ack: true, ts: 1, lc: 1, from: 'test' } as ioBroker.State)
+                : null,
+        directory: async (namespace, path) => {
+            assert.equal(namespace, 'vis-2.0');
+            return path === 'project'
+                ? [{ name: 'vis-views.json', directory: false }]
+                : [{ name: 'project', directory: true }];
+        },
+        file: async (namespace, path, limit) => {
+            assert.equal(namespace, 'vis-2.0');
+            assert.equal(path, 'project/vis-views.json');
+            assert.ok(limit <= 8 * 1024 * 1024);
+            return JSON.stringify(options.project ?? views);
+        },
+    };
+}
+async function collect(source: Source, ctx: ScanContext): Promise<Extraction[]> {
+    const out = [];
+    for await (const extraction of source.collect(ctx)) {
+        out.push(extraction);
+    }
+    return out;
+}
+
+void test('registers all nine stable builtin source ids', () => {
+    assert.deepEqual(
+        builtInSources.map(source => source.id),
+        ['javascript', 'vis-2', 'text2command', 'matter', 'iot', 'yahka', 'alexa2', 'echarts', 'alias'],
+    );
+});
+
+void test('JavaScript parses literal API references, preserves inactive scripts and resolves only API-specific relative IDs', async () => {
+    const script = fixtureObject(scripts[0], 'script');
+    const extractions = await collect(javascriptSource, context({ instances: ['javascript.2'], objects: [script] }));
+    const refs = extractions[0].candidates;
+    assert.equal(
+        refs.some(ref => ref.targetId === 'hm-rpc.0.a.STATE'),
+        true,
+    );
+    assert.equal(
+        refs.some(ref => ref.targetId === 'javascript.2.internal'),
+        true,
+    );
+    assert.equal(
+        refs.some(ref => ref.targetId === 'foo.bar'),
+        true,
+    );
+    assert.equal(
+        refs.some(ref => ref.targetId.includes('must.not.match')),
+        false,
+    );
+    assert.ok(refs.every(ref => ref.inactive === true));
+});
+
+void test('vis-2 extracts direct fields and bindings but excludes quoted values', async () => {
+    const [extraction] = await collect(vis2Source, context({ instances: ['vis-2.0'] }));
+    assert.equal(extraction.candidates.filter(ref => ref.targetId === 'hm-rpc.0.a.STATE').length, 2);
+    assert.equal(extraction.candidates.find(ref => ref.targetId === 'hm-rpc.0.a.ACK')?.usage, 'write');
+    assert.equal(
+        extraction.candidates.some(ref => ref.targetId === 'demo.0.Wärmepumpe Süd'),
+        true,
+    );
+    assert.equal(extraction.coverage, 'complete');
+    assert.equal(
+        extraction.candidates.some(ref => ref.targetId.includes('not-an-id')),
+        false,
+    );
+});
+
+void test('text2command checks only declared ID argument positions and flags unknown templates', async () => {
+    const cfg = fixtureObject(
+        { ...commands, _id: 'system.adapter.text2command.0', type: 'instance', native: commands },
+        'instance',
+    );
+    const [extraction] = await collect(
+        text2commandSource,
+        context({ instances: ['text2command.0'], objectMap: { 'system.adapter.text2command.0': cfg } }),
+    );
+    assert.deepEqual(
+        extraction.candidates.map(ref => ref.targetId),
+        ['alias.0.temp', 'alias.0.humidity', 'alias.0.output', '0_userdata.0.processor'],
+    );
+    assert.equal(extraction.coverage, 'partial');
+});
+
+void test('Matter reads direct and bridge mappings while retaining disabled flags', async () => {
+    const [extraction] = await collect(
+        matterSource,
+        context({ instances: ['matter.0'], objects: matter.map(o => fixtureObject(o, 'channel')) }),
+    );
+    assert.equal(extraction.candidates.find(ref => ref.targetId === 'hm-rpc.0.a.STATE')?.inactive, true);
+    assert.equal(
+        extraction.candidates.some(ref => ref.targetId === 'hm-rpc.0.a.LEVEL'),
+        true,
+    );
+    assert.equal(
+        extraction.candidates.some(ref => ref.targetId === 'hm-rpc.0.b.STATE' && ref.inactive),
+        true,
+    );
+});
+
+void test('iot validates configured local service and instance references, not labels', async () => {
+    const [extraction] = await collect(
+        iotSource,
+        context({ instances: ['iot.0'], objectMap: { 'system.adapter.iot.0': fixtureObject(iot, 'instance') } }),
+    );
+    assert.deepEqual(
+        extraction.candidates.map(ref => ref.targetId),
+        [
+            'text2command.2.text',
+            'system.adapter.nightscout.1',
+            'system.adapter.web.3',
+            'system.credentials.cloud.primary',
+        ],
+    );
+});
+
+void test('Yahka uses only recognized function parameter formats', async () => {
+    const [extraction] = await collect(
+        yahkaSource,
+        context({ instances: ['yahka.0'], objectMap: { 'system.adapter.yahka.0': fixtureObject(yahka, 'instance') } }),
+    );
+    assert.equal(extraction.candidates[0].targetId, 'hm-rpc.0.a.STATE');
+    assert.deepEqual(extraction.candidates[0].location.path, [
+        'native',
+        'bridge',
+        'devices',
+        0,
+        'services',
+        0,
+        'characteristics',
+        0,
+        'inOutParameters',
+    ]);
+});
+
+void test('Alexa2 emits uncertain hints unless a matching serialNumber state proves a local mapping', async () => {
+    const stateObjects = alexa.filter((o: any) => o._id.includes('.Info.')).map(o => fixtureObject(o, 'state'));
+    const states = Object.fromEntries(alexa.filter((o: any) => o.val !== undefined).map((o: any) => [o._id, o.val]));
+    const [extraction] = await collect(
+        alexa2Source,
+        context({ instances: ['alexa2.0'], objects: stateObjects, states }),
+    );
+    const orphan = extraction.candidates.find(ref => ref.targetId.endsWith('.orphan-app-device'));
+    assert.equal(
+        orphan?.uncertain,
+        false,
+        'the matching local serialNumber state proves this missing projection is actionable',
+    );
+    assert.equal(
+        extraction.candidates.some(ref => ref.targetId.endsWith('.room-member') && ref.uncertain),
+        true,
+        'an unproven device mapping remains a hint',
+    );
+});
+
+void test('ECharts checks lines and only explicit or selected history providers', async () => {
+    const [extraction] = await collect(
+        echartsSource,
+        context({ instances: ['echarts.0'], objects: charts.map(o => fixtureObject(o, 'chart')) }),
+    );
+    assert.equal(
+        extraction.candidates.some(ref => ref.targetId === 'alias.0.temp'),
+        true,
+    );
+    assert.equal(
+        extraction.candidates.some(ref => ref.targetId === 'system.adapter.history.9'),
+        false,
+        'current-value chart does not need history',
+    );
+    assert.equal(
+        extraction.candidates.some(ref => ref.targetId === 'system.adapter.history.0'),
+        true,
+    );
+});
+
+void test('aliases expose read/write targets and mark prohibited alias chains', async () => {
+    const all = aliases.map(o => fixtureObject(o, 'state'));
+    all.push(fixtureObject({ _id: 'alias.0.cycle', common: { alias: { id: 'alias.9.other' } } }, 'state'));
+    const [extraction] = await collect(aliasSource, context({ objects: all }));
+    assert.equal(extraction.candidates.find(ref => ref.usage === 'read')?.targetId, 'hm-rpc.0.input');
+    assert.equal(extraction.candidates.find(ref => ref.usage === 'write')?.targetId, 'hm-rpc.0.output');
+    assert.equal(extraction.candidates.find(ref => ref.targetId === 'alias.9.other')?.invalid, true);
+});
+
+void test('deleted then recreated JavaScript/vis shared targets produce two distinct uses', async () => {
+    const script = fixtureObject(scenario.script, 'script');
+    const scriptCtx = context({ instances: ['javascript.0'], objects: [script] });
+    const js = (await collect(javascriptSource, scriptCtx))[0];
+    const viewCtx = context({ instances: ['vis-2.0'], project: scenario.views });
+    const vis = (await collect(vis2Source, viewCtx))[0];
+    const uses = [...js.candidates, ...vis.candidates].filter(ref => ref.targetId === 'shared.state');
+    assert.equal(uses.length, 2);
+    assert.notDeepEqual(uses[0].location, uses[1].location);
+    const ctx = context({ instances: ['javascript.0', 'vis-2.0'], objects: [script], project: scenario.views });
+    const sources = [javascriptSource, vis2Source];
+    const missing = await scan(ctx, sources);
+    assert.equal(missing.findings.length, 2);
+    const partial = await scan(
+        {
+            ...ctx,
+            objects: (type, prefix) =>
+                prefix === 'system.adapter.vis-2.'
+                    ? Promise.reject(new Error('Could not list vis-2 instances'))
+                    : ctx.objects(type, prefix),
+        },
+        sources,
+        missing,
+    );
+    assert.equal(partial.coverage, 'partial');
+    assert.equal(partial.findings.find(finding => finding.sourceId === 'vis-2')?.stale, true);
+    assert.equal(partial.findings.find(finding => finding.sourceId === 'javascript')?.stale, undefined);
+    const recreated = await scan(
+        {
+            ...ctx,
+            object: id => Promise.resolve(id === 'shared.state' ? fixtureObject({ _id: id }, 'state') : null),
+        },
+        sources,
+        partial,
+    );
+    assert.equal(recreated.findings.length, 0);
+});

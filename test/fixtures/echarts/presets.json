@@ -1,0 +1,1 @@
+[{"_id":"echarts.0.dashboard","type":"chart","native":{"data":{"l":[{"id":"alias.0.temp","chartType":"line","aggregate":"current","instance":"system.adapter.history.9"},{"id":"hm-rpc.0.temperature","chartType":"line","aggregate":"minmax","instance":"history.0"}]}}}]

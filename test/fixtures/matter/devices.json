@@ -1,0 +1,1 @@
+[{"_id":"matter.0.devices.device-a","type":"channel","native":{"oid":"hm-rpc.0.a.STATE","enabled":false,"additionalStateData":{"brightness":{"id":"hm-rpc.0.a.LEVEL"}}}},{"_id":"matter.0.bridges.bridge-a","type":"channel","native":{"list":[{"oid":"hm-rpc.0.b.STATE","enabled":false},{"oid":""}]}}]
