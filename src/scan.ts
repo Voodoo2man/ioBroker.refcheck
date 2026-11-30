@@ -6,6 +6,12 @@ const MAX_CANDIDATES_PER_SOURCE = 80_000;
 const MAX_CANDIDATES_TOTAL = 200_000;
 const MAX_LOOKUPS_TOTAL = 50_000;
 const MAX_FINDINGS = 50_000;
+
+export interface ScanOptions {
+    collectOnly?: boolean;
+    onCandidate?: (candidate: Candidate) => void;
+}
+
 function stableKey(candidate: Candidate): string {
     const material = JSON.stringify([
         candidate.sourceId,
@@ -67,12 +73,14 @@ function finding(candidate: Candidate, outcome: FindingKind, stale = false, actu
  * @param sources The enabled reference sources for this run.
  * @param previous A completed report used to preserve findings under incomplete coverage.
  * @param onProgress Called when each source begins.
+ * @param options Enables candidate collection without the normal object-existence lookups.
  */
 export async function scan(
     ctx: ScanContext,
     sources: readonly Source[],
     previous?: Report,
     onProgress?: (sourceId: string) => void,
+    options: ScanOptions = {},
 ): Promise<Report> {
     const startedAt = Date.now();
     const id = createHash('sha256').update(`${startedAt}:${Math.random()}`).digest('hex').slice(0, 24);
@@ -138,7 +146,7 @@ export async function scan(
         onProgress?.(source.id);
         let produced = false;
         try {
-            for await (const extraction of source.collect(ctx)) {
+            for await (const extraction of source.collect(ctx, { targetUsage: options.collectOnly === true })) {
                 produced = true;
                 if (ctx.signal.aborted) {
                     sourceReports.push({
@@ -151,10 +159,11 @@ export async function scan(
                     completeness.set(scopeKey(source.id, ''), 'skipped');
                     break;
                 }
+                const usageUncertain = options.collectOnly && extraction.usageUncertain;
                 const report: SourceReport = {
                     sourceId: source.id,
                     instanceId: extraction.instanceId,
-                    coverage: extraction.coverage,
+                    coverage: usageUncertain ? 'partial' : extraction.coverage,
                     checked: 0,
                     diagnostics: [...extraction.diagnostics].map(({ code, location }) => ({
                         code: sanitizeCode(code),
@@ -168,8 +177,11 @@ export async function scan(
                             : {}),
                     })),
                 };
+                if (usageUncertain) {
+                    report.diagnostics.push({ code: 'dynamic-target-usage' });
+                }
                 sourceReports.push(report);
-                completeness.set(scopeKey(source.id, extraction.instanceId), extraction.coverage);
+                completeness.set(scopeKey(source.id, extraction.instanceId), report.coverage);
 
                 const sourceCount = candidateCounts.get(source.id) ?? 0;
                 const allowedCount = Math.max(
@@ -188,6 +200,19 @@ export async function scan(
                 const actionable: Candidate[] = [];
                 for (const candidate of candidates) {
                     const normalized = { ...candidate, expected: normalizeExpected(candidate.expected) };
+                    if (
+                        options.collectOnly &&
+                        !normalized.targetId &&
+                        (normalized.uncertain || normalized.kind.toLowerCase().includes('dynamic'))
+                    ) {
+                        report.coverage = 'partial';
+                        completeness.set(scopeKey(source.id, extraction.instanceId), 'partial');
+                        addDiagnostic(report, 'dynamic-target-usage');
+                    }
+                    options.onCandidate?.(normalized);
+                    if (options.collectOnly) {
+                        continue;
+                    }
                     if (candidate.invalid) {
                         recordFinding(normalized, 'invalid', report);
                     } else if (

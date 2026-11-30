@@ -12,11 +12,11 @@ Refcheck scans stored ioBroker configurations for references to missing or incom
 
 ## Use Refcheck
 
-Open **Refcheck** in the left navigation, select an instance, and choose **Start scan**. Set **Scan interval (minutes)** to a positive value for periodic scans; `0` disables the schedule. Requests written to `refcheck.<n>.scan` are controlled independently by that state's ioBroker ACL.
+Open **Refcheck** in the left navigation, select an instance, and choose **Start scan**. Set **Scan interval (minutes)** to a positive value for periodic scans; `0` disables the schedule. Requests written to `refcheck.<n>.scan` are controlled independently by that state's ioBroker ACL. The **Custom data point configuration** tab checks `alias.0.*` and `0_userdata.0.*` and shows whether exact IDs are found in scanned scripts or recognized adapter configuration. This reports stored text/configuration, not actual runtime access; click a data point to page through its match locations.
 
 ## What is checked
 
-Built-in checks cover JavaScript, TypeScript, Blockly, vis-2, text2command, Matter, iot, Yahka, Alexa2, ECharts, and aliases. Refcheck checks configured local IDs; it does not evaluate dynamic JavaScript expressions. Empty or omitted required targets are reported separately. See the [source matrix](doc/en/sources.md) for detailed coverage.
+Built-in checks cover JavaScript, TypeScript, Blockly, vis-2, text2command, Matter, iot, Yahka, Alexa2, ECharts, and aliases. Refcheck checks configured local IDs and literal IDs in supported JavaScript foreign State/Object APIs without adding a JavaScript instance prefix. For the custom data point report, an exact full ID found anywhere in scanned JavaScript/Blockly source counts as listed, including in a comment, string, or assignment outside a recognized API call. Recognized adapter configuration candidates also count. This reports whether an ID is present in stored text/configuration, not whether code reaches or accesses it at runtime. An ID assembled only from fragments such as `prefix + name` is not a concrete match; dynamic expressions and wildcard/pattern selectors make JavaScript coverage partial, so unmatched targets remain unknown rather than being reported as absent. Empty or omitted required targets are reported separately. See the [source matrix](doc/en/sources.md) for detailed coverage.
 
 An object counts as present even if its state value is `null`, `false`, or `0`. Check source coverage before treating an empty result as complete: unavailable or partially checked sources cannot prove that no problems exist. Findings retained from an incomplete scan are marked stale, and a failed scan does not replace the previous report. JavaScript source lines can be viewed on demand; scripts are not executed or stored in reports or exports.
 
@@ -32,7 +32,7 @@ The finding detail dialog explains what each result means and suggests what to c
 | `unresolved` | Refcheck could not determine or confidently verify a local target, for example because a value is incomplete, uncertain, or outside the checked object tree. This alone does not prove the reference is broken. | Review the indicated setting and source coverage; verify intentional remote or optional references in their source. The Yahka “device without a data point binding” result is a setup hint, not a missing-object finding. |
 | `invalid` | The source-specific check recognized an invalid or incomplete reference configuration; it did not classify the value by looking up a normal target object. Examples include an alias without a target, an alias pointing to another alias, or a Yahka binding without a usable target. | Correct the source setting only if that reference is intended. Do not create a placeholder object just to clear the result; the detail dialog gives specific guidance for these cases. |
 
-The dashboard supports search, filtering, sorting, scan history, and JSON export. Findings show their source, target, and location. Admin links open the related script, configuration, or object when available; Blockly links open the Scripts tab for manual selection. Alias findings can be repaired through the object picker; a new scan starts after the target is changed. Ignoring a finding only changes its dashboard view, not the referenced configuration.
+The dashboard supports search, filtering, sorting, scan history, and JSON export. Findings show their source, target, and location. JavaScript script-object and Blockly Scripts-tab links open in a new Admin tab, leaving Refcheck available; other Admin links open the related configuration or object when available. Blockly links open the Scripts tab for manual selection. Alias findings can be repaired through the object picker; a new scan starts after the target is changed. Ignoring a finding only changes its dashboard view, not the referenced configuration.
 
 ## Public states
 
@@ -62,6 +62,7 @@ MIT. See [LICENSE](LICENSE).
 
 ### **WORK IN PROGRESS**
 
+- (Voodoo2man) Added an on-demand report showing whether custom data points under alias.0.* and 0_userdata.0.* are listed in scanned scripts or recognized adapter configuration, with coverage status, match locations, and clickable paginated details.
 - (Voodoo2man) Added built-in checks for nine ioBroker sources and support for declarative JSON profiles.
 - (Voodoo2man) Improved findings with clear guidance, source context, Admin navigation, and direct repair of alias targets.
 - (Voodoo2man) Improved dashboard search, filtering, scan history, JSON export, translations, and responsive layout.

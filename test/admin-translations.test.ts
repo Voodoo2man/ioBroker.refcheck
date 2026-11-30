@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
+import { targetUsageFamilyDiagnostic, targetUsageSourceDiagnostic } from '../src-admin/target-usage-presentation';
 
 const requiredLocales = ['de', 'en', 'es', 'fr', 'it', 'nl', 'pl', 'pt', 'ru', 'uk', 'zh-cn'];
 
@@ -60,6 +61,21 @@ void test('dashboard translations cover every required locale with matching non-
     }
 
     assert.deepEqual([...locales.keys()].sort(), requiredLocales);
+    assert.equal(locales.get('en')?.get('targetUsage'), 'Custom data point configuration');
+    assert.equal(locales.get('de')?.get('targetUsage'), 'Custom-Datenpunkte in Konfiguration');
+    assert.equal(locales.get('en')?.get('targetUsageUsed'), 'Found in configuration');
+    assert.equal(locales.get('en')?.get('targetUsageNotReferenced'), 'Not found in configuration');
+    assert.match(locales.get('en')?.get('targetUsageIntro') ?? '', /not runtime access/);
+    const dynamicTargetUsage = locales.get('en')?.get('targetUsageDynamicTargetUsage') ?? '';
+    assert.match(dynamicTargetUsage, /runtime/);
+    assert.match(locales.get('de')?.get('targetUsageDynamicTargetUsage') ?? '', /Laufzeit/);
+    assert.equal(targetUsageSourceDiagnostic('dynamic-target-usage', dynamicTargetUsage), dynamicTargetUsage);
+    assert.equal(targetUsageSourceDiagnostic('source-limit', dynamicTargetUsage), 'source-limit');
+    const stateListLimit = locales.get('en')?.get('targetUsageStateListLimit') ?? '';
+    assert.match(stateListLimit, /2,000/);
+    assert.match(stateListLimit, /only returned items/);
+    assert.equal(targetUsageFamilyDiagnostic('state-list-limit', stateListLimit), stateListLimit);
+    assert.equal(targetUsageFamilyDiagnostic('object-collection-error', stateListLimit), 'object-collection-error');
     const englishKeys = [...(locales.get('en')?.keys() ?? [])].sort();
     assert.ok(englishKeys.length > 0);
     for (const locale of requiredLocales) {

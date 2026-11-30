@@ -126,7 +126,13 @@ class Refcheck extends Adapter {
             if (!this.stopping && Number.isSafeInteger(minutes) && minutes > 0 && minutes <= 10080) {
                 this.interval = this.setInterval(() => {
                     if (!this.stopping) {
-                        this.service?.start();
+                        try {
+                            this.service?.start();
+                        } catch {
+                            if (!this.stopping) {
+                                this.log.warn('Could not start the scheduled reference scan.');
+                            }
+                        }
                     }
                 }, minutes * 60_000);
             }
@@ -168,7 +174,13 @@ class Refcheck extends Adapter {
             return;
         }
         this.lastCommand = state.ts;
-        this.service.start();
+        try {
+            this.service.start();
+        } catch {
+            if (!this.stopping) {
+                this.log.warn('Could not start the requested reference scan.');
+            }
+        }
         try {
             const current = await this.getStateAsync('scan');
             if (!this.stopping && current?.ts === state.ts && !current.ack && current.val === true) {

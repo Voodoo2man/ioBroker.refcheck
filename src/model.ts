@@ -43,11 +43,16 @@ export interface Extraction {
     coverage: Coverage;
     candidates: Candidate[];
     diagnostics: Diagnostic[];
+    usageUncertain?: boolean;
+}
+
+export interface SourceCollectionOptions {
+    targetUsage?: boolean;
 }
 
 export interface Source {
     id: string;
-    collect(ctx: ScanContext): AsyncIterable<Extraction>;
+    collect(ctx: ScanContext, options?: SourceCollectionOptions): AsyncIterable<Extraction>;
 }
 
 export interface ScanContext {

@@ -1,10 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import type { Finding, Report, ScanContext, Source } from './model';
+import type { Coverage, Finding, Report, ScanContext, Source } from './model';
 import { profileSource, validateProfile } from './profiles';
 import { scan } from './scan';
 import { historyLimit, ignoreLimit, profileLimit, type HistoryItem, type Snapshot, type Storage } from './storage';
+import {
+    isTargetUsageId,
+    TargetReferenceIndex,
+    TargetUsageReferencePage,
+    type TargetFamily,
+    type TargetUsageItem,
+    type TargetUsageReference,
+} from './target-usage';
 
 const scanTimeout = 120_000;
+const maxTargetStatesPerFamily = 2000;
+const maxTargetUsageSources = 256;
 const maxScriptSourceBytes = 8 * 1024 * 1024;
 const maxScriptLine = 100_000;
 const maxScriptLineLength = 2000;
@@ -18,6 +28,25 @@ type AliasTargetUpdate = {
     targetId: string;
 };
 type AliasTargetUpdater = (update: AliasTargetUpdate) => Promise<void>;
+
+interface TargetUsageResponse {
+    coverage: 'complete' | 'partial';
+    sources: { sourceId: string; instanceId: string; coverage: Coverage; diagnostics: string[] }[];
+    families: Record<TargetFamily, { coverage: 'complete' | 'partial' | 'error'; diagnostics: string[] }>;
+    items: TargetUsageItem[];
+    diagnostics: string[];
+}
+
+interface TargetUsageReferencesResponse {
+    targetId: string;
+    offset: number;
+    limit: number;
+    referenceCount: number;
+    coverage: 'complete' | 'partial';
+    sources: TargetUsageResponse['sources'];
+    references: TargetUsageReference[];
+    diagnostics: string[];
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -218,6 +247,7 @@ export class ScanService {
     private closing = false;
     private lastError?: string;
     private readonly lifecycle = new AbortController();
+    private usageCheck?: Promise<unknown>;
 
     private automaticProfileIds: string[] = [];
 
@@ -282,6 +312,250 @@ export class ScanService {
         };
     }
 
+    private async activeSources(): Promise<Source[]> {
+        const { custom } = this.storage.current;
+        const discovered = await this.loadDiscoveredProfiles();
+        const customIds = new Set(custom.map(entry => entry.profile.id));
+        const automatic = discovered.filter(source => {
+            if (!source.id.startsWith('profile:')) {
+                return true;
+            }
+            return !customIds.has(source.id.slice('profile:'.length));
+        });
+        return [
+            ...this.builtIn,
+            ...automatic,
+            ...custom.filter(profile => profile.enabled).map(p => profileSource(p.profile)),
+        ];
+    }
+
+    private async runUsageScan<T>(operation: () => Promise<T>): Promise<T> {
+        if (this.job) {
+            badRequest('scan-running');
+        }
+        if (this.usageCheck) {
+            badRequest('usage-running');
+        }
+        const task = Promise.resolve().then(operation);
+        this.usageCheck = task;
+        try {
+            return await task;
+        } finally {
+            if (this.usageCheck === task) {
+                this.usageCheck = undefined;
+            }
+        }
+    }
+
+    private targetUsage(): Promise<TargetUsageResponse> {
+        return this.runUsageScan(() => this.collectTargetUsage());
+    }
+
+    private async collectTargetUsage(): Promise<TargetUsageResponse> {
+        const abort = new AbortController();
+        const stop = (): void => abort.abort(new Error('Adapter stopping'));
+        this.lifecycle.signal.addEventListener('abort', stop, { once: true });
+        const timer = setTimeout(() => abort.abort(new Error('Target usage check time limit')), scanTimeout);
+        const references = new TargetReferenceIndex();
+        try {
+            const ctx = this.context(abort.signal);
+            const sources = await abortable(abort.signal, () => this.activeSources());
+            let report: Report;
+            try {
+                report = await abortable(abort.signal, () =>
+                    scan(ctx, sources, undefined, undefined, {
+                        collectOnly: true,
+                        onCandidate: candidate => references.add(candidate),
+                    }),
+                );
+            } catch {
+                if (this.lifecycle.signal.aborted) {
+                    throw new Error('Adapter stopping');
+                }
+                return {
+                    coverage: 'partial',
+                    sources: sources.slice(0, maxTargetUsageSources).map(source => ({
+                        sourceId: source.id,
+                        instanceId: '',
+                        coverage: 'skipped',
+                        diagnostics: ['target-usage-time-limit'],
+                    })),
+                    families: {
+                        alias: { coverage: 'error', diagnostics: ['object-collection-incomplete'] },
+                        'user-data': { coverage: 'error', diagnostics: ['object-collection-incomplete'] },
+                    },
+                    items: [],
+                    diagnostics: ['source-collection-incomplete'],
+                };
+            }
+
+            const families: TargetFamily[] = ['alias', 'user-data'];
+            const objectPrefixes: Record<TargetFamily, string> = {
+                alias: 'alias.0.',
+                'user-data': '0_userdata.0.',
+            };
+            const familyResults = await Promise.all(
+                families.map(async family => {
+                    try {
+                        const objects = await abortable(abort.signal, () =>
+                            ctx.objects('state', objectPrefixes[family]),
+                        );
+                        const listLimited = objects.length > maxTargetStatesPerFamily;
+                        const idLimited = objects.some(object => object._id.length > 2048);
+                        const limited = listLimited || idLimited;
+                        return {
+                            family,
+                            objects: objects
+                                .filter(object => object._id.length <= 2048)
+                                .slice(0, maxTargetStatesPerFamily),
+                            coverage: limited ? ('partial' as const) : ('complete' as const),
+                            diagnostics: [
+                                ...(listLimited ? ['state-list-limit'] : []),
+                                ...(idLimited ? ['state-id-limit'] : []),
+                            ],
+                        };
+                    } catch {
+                        return {
+                            family,
+                            objects: [] as ioBroker.Object[],
+                            coverage: 'error' as const,
+                            diagnostics: ['object-collection-error'],
+                        };
+                    }
+                }),
+            );
+            const familyStates = Object.fromEntries(familyResults.map(result => [result.family, result])) as Record<
+                TargetFamily,
+                (typeof familyResults)[number]
+            >;
+            const sourceComplete =
+                report.sources.length > 0 &&
+                report.sources.length <= maxTargetUsageSources &&
+                report.sources.every(source => source.coverage === 'complete' || source.coverage === 'not-installed');
+            const objectComplete = families.every(family => familyStates[family].coverage === 'complete');
+            const complete =
+                sourceComplete && objectComplete && !references.limitHit && !references.hasUncertainReferences;
+            const diagnostics = [
+                ...(!sourceComplete ? ['source-coverage-incomplete'] : []),
+                ...(!objectComplete ? ['object-collection-incomplete'] : []),
+                ...(references.limitHit ? ['reference-limit'] : []),
+                ...(references.hasUncertainReferences ? ['uncertain-reference'] : []),
+            ];
+            if (report.sources.length > maxTargetUsageSources) {
+                diagnostics.push('source-report-limit');
+            }
+            return {
+                coverage: complete ? 'complete' : 'partial',
+                sources: report.sources.slice(0, maxTargetUsageSources).map(source => ({
+                    sourceId: source.sourceId.slice(0, 128),
+                    instanceId: source.instanceId.slice(0, 160),
+                    coverage: source.coverage,
+                    diagnostics: source.diagnostics.map(diagnostic => diagnostic.code).slice(0, 8),
+                })),
+                families: {
+                    alias: {
+                        coverage: familyStates.alias.coverage,
+                        diagnostics: familyStates.alias.diagnostics,
+                    },
+                    'user-data': {
+                        coverage: familyStates['user-data'].coverage,
+                        diagnostics: familyStates['user-data'].diagnostics,
+                    },
+                },
+                items: references.rows(
+                    familyResults.flatMap(result => result.objects),
+                    complete,
+                ),
+                diagnostics,
+            };
+        } finally {
+            clearTimeout(timer);
+            this.lifecycle.signal.removeEventListener('abort', stop);
+        }
+    }
+
+    private targetUsageReferences(data: Record<string, unknown>): Promise<TargetUsageReferencesResponse> {
+        const targetId = data.targetId;
+        if (!isTargetUsageId(targetId)) {
+            badRequest('Invalid target ID');
+        }
+        const offset = integer(data.offset, 0, 0, 200_000);
+        const limit = integer(data.limit, 50, 1, 100);
+        return this.runUsageScan(() => this.collectTargetUsageReferences(targetId, offset, limit));
+    }
+
+    private async collectTargetUsageReferences(
+        targetId: string,
+        offset: number,
+        limit: number,
+    ): Promise<TargetUsageReferencesResponse> {
+        const abort = new AbortController();
+        const stop = (): void => abort.abort(new Error('Adapter stopping'));
+        this.lifecycle.signal.addEventListener('abort', stop, { once: true });
+        const timer = setTimeout(() => abort.abort(new Error('Target usage check time limit')), scanTimeout);
+        const page = new TargetUsageReferencePage(targetId, offset, limit);
+        let sources: Source[] = [];
+        let report: Report | undefined;
+        try {
+            const ctx = this.context(abort.signal);
+            const target = await abortable(abort.signal, () => ctx.object(targetId));
+            if (!target || target._id !== targetId || target.type !== 'state') {
+                badRequest('Unknown target state');
+            }
+            try {
+                sources = await abortable(abort.signal, () => this.activeSources());
+                report = await abortable(abort.signal, () =>
+                    scan(ctx, sources, undefined, undefined, {
+                        collectOnly: true,
+                        onCandidate: candidate => page.add(candidate),
+                    }),
+                );
+            } catch {
+                if (this.lifecycle.signal.aborted) {
+                    throw new Error('Adapter stopping');
+                }
+            }
+
+            const sourceReports =
+                report?.sources ??
+                sources.slice(0, maxTargetUsageSources).map(source => ({
+                    sourceId: source.id,
+                    instanceId: '',
+                    coverage: 'skipped' as const,
+                    checked: 0,
+                    diagnostics: [{ code: 'target-usage-time-limit' }],
+                }));
+            const sourceComplete =
+                sourceReports.length > 0 &&
+                sourceReports.length <= maxTargetUsageSources &&
+                sourceReports.every(source => source.coverage === 'complete' || source.coverage === 'not-installed');
+            const diagnostics = [
+                ...(!sourceComplete ? ['source-coverage-incomplete'] : []),
+                ...(page.hasUncertainReference ? ['uncertain-reference'] : []),
+                ...(!report ? ['target-usage-time-limit'] : []),
+                ...(sourceReports.length > maxTargetUsageSources ? ['source-report-limit'] : []),
+            ];
+            return {
+                targetId,
+                offset,
+                limit,
+                referenceCount: page.referenceCount,
+                coverage: sourceComplete && !page.hasUncertainReference ? 'complete' : 'partial',
+                sources: sourceReports.slice(0, maxTargetUsageSources).map(source => ({
+                    sourceId: source.sourceId.slice(0, 128),
+                    instanceId: source.instanceId.slice(0, 160),
+                    coverage: source.coverage,
+                    diagnostics: source.diagnostics.map(diagnostic => diagnostic.code).slice(0, 8),
+                })),
+                references: page.references,
+                diagnostics,
+            };
+        } finally {
+            clearTimeout(timer);
+            this.lifecycle.signal.removeEventListener('abort', stop);
+        }
+    }
+
     start(): { running: true; scanId: string; alreadyRunning: boolean } {
         if (this.closing) {
             throw new Error('Adapter stopping');
@@ -293,29 +567,29 @@ export class ScanService {
         const job: Job = { scanId, startedAt: Date.now(), abort: new AbortController(), done: Promise.resolve() };
         this.job = job;
         this.lastError = undefined;
-        job.done = this.run(job);
+        job.done = this.run(job, this.usageCheck);
         return { running: true, scanId, alreadyRunning: false };
     }
 
-    private async run(job: Job): Promise<void> {
+    private async run(job: Job, waitForUsage?: Promise<unknown>): Promise<void> {
         const { signal } = job.abort;
-        const timer = setTimeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
+            timer = setTimeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
             await abortable(signal, this.changed);
-            const { report: previous, custom } = this.storage.current;
-            const discovered = await this.loadDiscoveredProfiles();
-            const customIds = new Set(custom.map(entry => entry.profile.id));
-            const automatic = discovered.filter(source => {
-                if (!source.id.startsWith('profile:')) {
-                    return true;
-                }
-                return !customIds.has(source.id.slice('profile:'.length));
-            });
-            const sources = [
-                ...this.builtIn,
-                ...automatic,
-                ...custom.filter(p => p.enabled).map(p => profileSource(p.profile)),
-            ];
+            if (waitForUsage) {
+                clearTimeout(timer);
+                timer = undefined;
+                await abortable(signal, () =>
+                    waitForUsage.then(
+                        () => undefined,
+                        () => undefined,
+                    ),
+                );
+                timer = setTimeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
+            }
+            const { report: previous } = this.storage.current;
+            const sources = await this.activeSources();
             const result = await abortable(signal, () =>
                 scan(this.context(signal), sources, previous, sourceId => {
                     job.sourceId = sourceId;
@@ -340,7 +614,9 @@ export class ScanService {
                 this.lastError = job.abort.signal.aborted ? 'scan-timeout' : 'scan-failed';
             }
         } finally {
-            clearTimeout(timer);
+            if (timer) {
+                clearTimeout(timer);
+            }
             this.job = undefined;
             if (!this.closing) {
                 await this.changed().catch(() => undefined);
@@ -352,8 +628,9 @@ export class ScanService {
         this.closing = true;
         this.lifecycle.abort();
         const job = this.job;
+        const usageCheck = this.usageCheck;
         job?.abort.abort();
-        await job?.done;
+        await Promise.allSettled([job?.done, usageCheck]);
         await this.storage.drained();
     }
 
@@ -378,6 +655,10 @@ export class ScanService {
                 return this.storage.current.history;
             case 'profiles':
                 return this.profileList();
+            case 'targetUsage':
+                return this.targetUsage();
+            case 'targetUsageReferences':
+                return this.targetUsageReferences(data);
             case 'importProfile': {
                 const profile = cleanProfile(data.profile);
                 await this.loadDiscoveredProfiles();

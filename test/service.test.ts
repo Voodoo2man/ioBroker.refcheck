@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Candidate, ScanContext, Source } from '../src/model';
 import { profileSource, type Profile } from '../src/profiles';
 import { aliasSource } from '../src/sources/alias';
+import { javascriptSource } from '../src/sources/javascript';
+import { scan } from '../src/scan';
 import { RequestError, ScanService } from '../src/service';
 import { Storage } from '../src/storage';
 
@@ -47,6 +48,7 @@ const context = (signal: AbortSignal): ScanContext => ({
     },
 });
 
+const testTempRoot = join(process.cwd(), '.test-build');
 const request = (service: ScanService, action: string, data: object = {}): Promise<unknown> =>
     service.request({ version: 1, action, ...data });
 
@@ -65,8 +67,20 @@ const profile: Profile = {
     rules: [{ id: 'primary-state', path: ['primaryState'], format: 'id', expected: ['state'], usage: 'read' }],
 };
 
+function usageCandidate(targetId: string, line: number): Candidate {
+    return {
+        sourceId: 'fixture',
+        instanceId: 'fixture.0',
+        targetId,
+        expected: ['state'],
+        usage: 'read',
+        kind: 'literal',
+        location: { objectId: 'script.js.fixture', line },
+    };
+}
+
 void test('persists imported profiles and ignore decisions; restarting and rescanning needs no code changes', async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'refcheck-service-'));
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-service-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const store = new Storage(directory);
     const builtIn: Source = {
@@ -107,7 +121,7 @@ void test('persists imported profiles and ignore decisions; restarting and resca
 });
 
 void test('automatically loads adapter-provided profiles without replacing built-in or custom profiles', async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'refcheck-auto-profile-'));
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-auto-profile-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const builtIn: Source = {
         id: 'alias',
@@ -156,8 +170,650 @@ void test('automatically loads adapter-provided profiles without replacing built
     await service.stop();
 });
 
+void test('on-demand target usage includes built-in and enabled profiles without persisting scan data', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const targets = ['alias.0.direct', 'alias.0.profile', '0_userdata.0.direct', '0_userdata.0.disabled'].map(
+        id => ({ _id: id, type: 'state' }) as unknown as ioBroker.Object,
+    );
+    const builtIn: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'complete',
+                candidates: [
+                    {
+                        sourceId: 'fixture',
+                        instanceId: 'fixture.0',
+                        targetId: 'alias.0.direct',
+                        expected: ['state'],
+                        usage: 'read',
+                        kind: 'literal',
+                        location: { objectId: 'fixture.0.config', path: ['native', 'alias'] },
+                    },
+                    {
+                        sourceId: 'fixture',
+                        instanceId: 'fixture.0',
+                        targetId: '0_userdata.0.direct',
+                        expected: ['state'],
+                        usage: 'read',
+                        kind: 'literal',
+                        location: { objectId: 'fixture.0.config', path: ['native', 'userData'] },
+                    },
+                ],
+                diagnostics: [],
+            };
+        },
+    };
+    const automatic: Profile = { ...profile, id: 'sample-lamp-automatic' };
+    const manual: Profile = { ...profile, id: 'sample-lamp-manual' };
+    const disabled: Profile = {
+        ...profile,
+        id: 'sample-lamp-disabled',
+        rules: [{ id: 'disabled-target', path: ['disabledTarget'], format: 'id', expected: ['state'], usage: 'read' }],
+    };
+    const store = new Storage(directory);
+    const service = new ScanService(
+        store,
+        [builtIn],
+        signal => ({
+            ...context(signal),
+            async objects(type, prefix) {
+                if (type === 'instance' && prefix === 'system.adapter.samplelamp.') {
+                    return [
+                        {
+                            _id: `${prefix}0`,
+                            type: 'instance',
+                            common: { enabled: true },
+                            native: { primaryState: 'alias.0.profile', disabledTarget: '0_userdata.0.disabled' },
+                        } as unknown as ioBroker.Object,
+                    ];
+                }
+                return type === 'state' ? targets.filter(object => object._id.startsWith(prefix)) : [];
+            },
+            async object(id) {
+                return id === 'system.adapter.samplelamp.0'
+                    ? ({
+                          _id: id,
+                          type: 'instance',
+                          common: { enabled: true },
+                          native: { primaryState: 'alias.0.profile', disabledTarget: '0_userdata.0.disabled' },
+                      } as unknown as ioBroker.Object)
+                    : null;
+            },
+        }),
+        async () => undefined,
+        async () => [profileSource(automatic)],
+    );
+    await request(service, 'importProfile', { profile: manual });
+    await request(service, 'setProfile', { id: manual.id, enabled: true });
+    await request(service, 'importProfile', { profile: disabled });
+
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        items: { targetId: string; status: string; references: { sourceId: string }[] }[];
+    };
+    assert.equal(result.coverage, 'complete');
+    assert.deepEqual(
+        result.items.map(item => [item.targetId, item.status]),
+        [
+            ['0_userdata.0.direct', 'used'],
+            ['0_userdata.0.disabled', 'not-referenced'],
+            ['alias.0.direct', 'used'],
+            ['alias.0.profile', 'used'],
+        ],
+    );
+    assert.deepEqual(
+        result.items.find(item => item.targetId === 'alias.0.profile')?.references.map(reference => reference.sourceId),
+        ['profile:sample-lamp-automatic', 'profile:sample-lamp-manual'],
+    );
+    assert.equal(store.current.report, undefined);
+    await service.stop();
+});
+
+void test('serves every exact target reference in bounded pages and preserves reference counts', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-references-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const targetId = 'alias.0.selected';
+    const unusedId = '0_userdata.0.unused';
+    const targets = [targetId, unusedId].map(id => ({ _id: id, type: 'state' }) as unknown as ioBroker.Object);
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'complete',
+                candidates: [
+                    usageCandidate(targetId, 10),
+                    usageCandidate(targetId, 11),
+                    usageCandidate(targetId, 12),
+                    usageCandidate('alias.0.selected.child', 13),
+                ],
+                diagnostics: [],
+            };
+        },
+    };
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        signal => ({
+            ...context(signal),
+            async objects(type, prefix) {
+                return type === 'state' ? targets.filter(target => target._id.startsWith(prefix)) : [];
+            },
+            async object(id) {
+                return targets.find(target => target._id === id) ?? null;
+            },
+        }),
+        async () => undefined,
+    );
+
+    const summary = (await request(service, 'targetUsage')) as {
+        items: { targetId: string; referenceCount: number; references: unknown[] }[];
+    };
+    const selected = summary.items.find(item => item.targetId === targetId)!;
+    assert.equal(selected.referenceCount, 3);
+    assert.equal(selected.references.length, 2);
+
+    const firstPage = (await request(service, 'targetUsageReferences', { targetId, offset: 0, limit: 2 })) as {
+        coverage: string;
+        referenceCount: number;
+        references: { sourceId: string; instanceId: string; location: { line?: number } }[];
+    };
+    assert.equal(firstPage.coverage, 'complete');
+    assert.equal(firstPage.referenceCount, 3);
+    assert.deepEqual(
+        firstPage.references.map(reference => [reference.sourceId, reference.instanceId, reference.location.line]),
+        [
+            ['fixture', 'fixture.0', 10],
+            ['fixture', 'fixture.0', 11],
+        ],
+    );
+
+    const lastPage = (await request(service, 'targetUsageReferences', { targetId, offset: 2, limit: 2 })) as {
+        referenceCount: number;
+        references: { location: { line?: number } }[];
+    };
+    assert.equal(lastPage.referenceCount, 3);
+    assert.deepEqual(
+        lastPage.references.map(reference => reference.location.line),
+        [12],
+    );
+
+    const noReferences = (await request(service, 'targetUsageReferences', { targetId: unusedId })) as {
+        coverage: string;
+        referenceCount: number;
+        references: unknown[];
+    };
+    assert.equal(noReferences.coverage, 'complete');
+    assert.equal(noReferences.referenceCount, 0);
+    assert.deepEqual(noReferences.references, []);
+    await service.stop();
+});
+
+void test('target reference details validate IDs and pagination and expose partial coverage', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-references-partial-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const targetId = '0_userdata.0.selected';
+    const target = { _id: targetId, type: 'state' } as unknown as ioBroker.Object;
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'partial',
+                candidates: [usageCandidate(targetId, 5)],
+                diagnostics: [{ code: 'fixture-incomplete' }],
+            };
+        },
+    };
+    const store = new Storage(directory);
+    const service = new ScanService(
+        store,
+        [source],
+        signal => ({
+            ...context(signal),
+            async object(id) {
+                return id === targetId ? target : null;
+            },
+        }),
+        async () => undefined,
+    );
+
+    await assert.rejects(request(service, 'targetUsageReferences', { targetId: 'alias.1.target' }), RequestError);
+    await assert.rejects(request(service, 'targetUsageReferences', { targetId: 'alias.0.pattern*' }), RequestError);
+    await assert.rejects(request(service, 'targetUsageReferences', { targetId, offset: -1 }), RequestError);
+    await assert.rejects(request(service, 'targetUsageReferences', { targetId, offset: 200_001 }), RequestError);
+    await assert.rejects(request(service, 'targetUsageReferences', { targetId, limit: 101 }), RequestError);
+    await assert.rejects(request(service, 'targetUsageReferences', { targetId: 'alias.0.missing' }), RequestError);
+
+    const result = (await request(service, 'targetUsageReferences', { targetId })) as {
+        coverage: string;
+        referenceCount: number;
+        references: unknown[];
+        sources: { coverage: string; diagnostics: string[] }[];
+        diagnostics: string[];
+    };
+    assert.equal(result.coverage, 'partial');
+    assert.equal(result.referenceCount, 1);
+    assert.equal(result.references.length, 1);
+    assert.equal(result.sources[0].coverage, 'partial');
+    assert.ok(result.diagnostics.includes('source-coverage-incomplete'));
+    assert.equal(store.current.report, undefined);
+    await service.stop();
+});
+
+void test('does not overlap a detailed reference scan with another details request or saved scan', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-references-exclusive-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const targetId = 'alias.0.selected';
+    const target = { _id: targetId, type: 'state' } as unknown as ioBroker.Object;
+    let beginCollection!: () => void;
+    let finishCollection!: () => void;
+    let collectionCount = 0;
+    const collectionStarted = new Promise<void>(resolve => {
+        beginCollection = resolve;
+    });
+    const collectionGate = new Promise<void>(resolve => {
+        finishCollection = resolve;
+    });
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            collectionCount++;
+            if (collectionCount === 1) {
+                beginCollection();
+                await collectionGate;
+            }
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        signal => ({
+            ...context(signal),
+            async object(id) {
+                return id === targetId ? target : null;
+            },
+        }),
+        async () => undefined,
+    );
+    const details = request(service, 'targetUsageReferences', { targetId });
+    await collectionStarted;
+    await assert.rejects(request(service, 'targetUsageReferences', { targetId }), RequestError);
+    const queued = service.start();
+    assert.equal(queued.alreadyRunning, false);
+    finishCollection();
+    await details;
+    await complete(service);
+    assert.equal(collectionCount, 2);
+    await service.stop();
+});
+
+void test('queues a saved scan until the target-usage check completes', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-exclusive-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    let beginCollection!: () => void;
+    let finishCollection!: () => void;
+    let collectionCount = 0;
+    const collectionStarted = new Promise<void>(resolve => {
+        beginCollection = resolve;
+    });
+    const collectionGate = new Promise<void>(resolve => {
+        finishCollection = resolve;
+    });
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            collectionCount++;
+            if (collectionCount === 1) {
+                beginCollection();
+                await collectionGate;
+            }
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    let scanStatePublished = false;
+    const service = new ScanService(new Storage(directory), [source], context, async () => {
+        scanStatePublished = true;
+    });
+    const usageCheck = request(service, 'targetUsage');
+    await collectionStarted;
+    const queued = service.start();
+    assert.deepEqual(service.start(), { ...queued, alreadyRunning: true });
+    assert.equal(scanStatePublished, true);
+    await wait(0);
+    assert.equal(collectionCount, 1);
+    finishCollection();
+    await usageCheck;
+    await complete(service);
+    assert.equal(collectionCount, 2);
+    assert.ok((service.status() as { report?: unknown }).report);
+    await service.stop();
+});
+
+void test('targetless dynamic candidates make usage coverage incomplete', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-empty-dynamic-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const source: Source = {
+        id: 'vis-2',
+        async *collect() {
+            yield {
+                instanceId: 'vis-2.0',
+                coverage: 'complete',
+                candidates: [
+                    {
+                        sourceId: 'vis-2',
+                        instanceId: 'vis-2.0',
+                        targetId: '',
+                        expected: ['state'],
+                        usage: 'read',
+                        kind: 'dynamic',
+                        location: { objectId: 'vis-2.0.config' },
+                        uncertain: true,
+                    },
+                ],
+                diagnostics: [],
+            };
+        },
+    };
+    const target = { _id: '0_userdata.0.target', type: 'state' } as unknown as ioBroker.Object;
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        signal => ({
+            ...context(signal),
+            async objects(type, prefix) {
+                return type === 'state' && target._id.startsWith(prefix) ? [target] : [];
+            },
+        }),
+        async () => undefined,
+    );
+
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        sources: { sourceId: string; coverage: string }[];
+        items: { targetId: string; status: string }[];
+    };
+    assert.equal(result.coverage, 'partial');
+    assert.equal(result.sources.find(entry => entry.sourceId === 'vis-2')?.coverage, 'partial');
+    assert.deepEqual(
+        result.items.map(item => [item.targetId, item.status]),
+        [['0_userdata.0.target', 'unknown']],
+    );
+    await service.stop();
+});
+
+void test('target usage finds exact IDs listed anywhere in JavaScript without creating normal findings', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-listed-text-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const instance = {
+        _id: 'system.adapter.javascript.0',
+        type: 'instance',
+        common: { enabled: true },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const script = {
+        _id: 'script.js.listed-targets',
+        type: 'script',
+        common: {
+            source: [
+                'const assigned = "0_userdata.0.assigned";',
+                '// alias.0.in-comment',
+                'const longer = "0_userdata.0.longer.child";',
+            ].join('\n'),
+            engine: 'system.adapter.javascript.0',
+            enabled: true,
+        },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const blocklyScript = {
+        _id: 'script.js.listed-blockly-target',
+        type: 'script',
+        common: {
+            source: 'const generated = true;\n// alias.0.in-blockly-comment',
+            engine: 'system.adapter.javascript.0',
+            engineType: 'Blockly',
+            enabled: true,
+        },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const targets = [
+        '0_userdata.0.assigned',
+        'alias.0.in-comment',
+        'alias.0.in-blockly-comment',
+        '0_userdata.0.longer',
+        '0_userdata.0.longer.child',
+    ].map(id => ({ _id: id, type: 'state' }) as unknown as ioBroker.Object);
+    const scanContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async objects(type, prefix) {
+            if (type === 'instance' && prefix === 'system.adapter.javascript.') {
+                return [instance];
+            }
+            if (type === 'script' && prefix === 'script.js.') {
+                return [script, blocklyScript];
+            }
+            return type === 'state' ? targets.filter(target => target._id.startsWith(prefix)) : [];
+        },
+    });
+
+    const ordinaryReport = await scan(scanContext(new AbortController().signal), [javascriptSource]);
+    assert.deepEqual(ordinaryReport.findings, []);
+
+    const service = new ScanService(new Storage(directory), [javascriptSource], scanContext, async () => undefined);
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        items: {
+            targetId: string;
+            status: string;
+            references: { location: { objectId?: string; line?: number } }[];
+        }[];
+    };
+    assert.equal(result.coverage, 'complete');
+    const items = new Map(result.items.map(item => [item.targetId, item]));
+    assert.equal(items.get('0_userdata.0.assigned')?.status, 'used');
+    assert.equal(items.get('0_userdata.0.assigned')?.references[0]?.location.line, 1);
+    assert.equal(items.get('alias.0.in-comment')?.status, 'used');
+    assert.equal(items.get('alias.0.in-comment')?.references[0]?.location.line, 2);
+    assert.equal(items.get('alias.0.in-blockly-comment')?.status, 'used');
+    assert.deepEqual(items.get('alias.0.in-blockly-comment')?.references[0]?.location, {
+        objectId: 'script.js.listed-blockly-target',
+        line: 2,
+        column: 4,
+        label: 'generated Blockly code',
+    });
+    assert.equal(items.get('0_userdata.0.longer.child')?.status, 'used');
+    assert.equal(items.get('0_userdata.0.longer')?.status, 'not-referenced');
+    await service.stop();
+});
+
+void test('JavaScript foreign state usage matches exact IDs and keeps dynamic targets unknown', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-javascript-dynamic-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const instance = {
+        _id: 'system.adapter.javascript.0',
+        type: 'instance',
+        common: { enabled: true },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const script = {
+        _id: 'script.js.dynamic-target',
+        type: 'script',
+        common: {
+            source: "getForeignState('alias.0.live'); const prefix = 'alias.0.'; const name = 'target'; getForeignState(prefix + name);",
+            engine: 'system.adapter.javascript.0',
+            enabled: true,
+        },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const targets = ['alias.0.live', 'alias.0.target'].map(
+        id => ({ _id: id, type: 'state' }) as unknown as ioBroker.Object,
+    );
+    const service = new ScanService(
+        new Storage(directory),
+        [javascriptSource],
+        signal => ({
+            ...context(signal),
+            async objects(type, prefix) {
+                if (type === 'instance' && prefix === 'system.adapter.javascript.') {
+                    return [instance];
+                }
+                if (type === 'script' && prefix === 'script.js.') {
+                    return [script];
+                }
+                return type === 'state' ? targets.filter(target => target._id.startsWith(prefix)) : [];
+            },
+        }),
+        async () => undefined,
+    );
+
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        sources: { sourceId: string; coverage: string; diagnostics: string[] }[];
+        items: { targetId: string; status: string; references: { sourceId: string }[] }[];
+    };
+    assert.equal(result.coverage, 'partial');
+    assert.deepEqual(
+        result.sources.find(source => source.sourceId === 'javascript'),
+        {
+            sourceId: 'javascript',
+            instanceId: 'javascript.0',
+            coverage: 'partial',
+            diagnostics: ['dynamic-target-usage'],
+        },
+    );
+    assert.deepEqual(
+        result.items.map(item => [item.targetId, item.status]),
+        [
+            ['alias.0.live', 'used'],
+            ['alias.0.target', 'unknown'],
+        ],
+    );
+    assert.deepEqual(
+        result.items.find(item => item.targetId === 'alias.0.live')?.references.map(reference => reference.sourceId),
+        ['javascript'],
+    );
+    await service.stop();
+});
+
+void test('target usage never labels objects unreferenced when source collection is partial', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-partial-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const partialSource: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'partial',
+                candidates: [],
+                diagnostics: [{ code: 'fixture-limit' }],
+            };
+        },
+    };
+    const target = { _id: 'alias.0.target', type: 'state' } as unknown as ioBroker.Object;
+    const service = new ScanService(
+        new Storage(directory),
+        [partialSource],
+        signal => ({
+            ...context(signal),
+            async objects(type, prefix) {
+                return type === 'state' && target._id.startsWith(prefix) ? [target] : [];
+            },
+        }),
+        async () => undefined,
+    );
+
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        items: { targetId: string; status: string }[];
+    };
+    assert.equal(result.coverage, 'partial');
+    assert.deepEqual(result.items, [
+        { targetId: 'alias.0.target', family: 'alias', status: 'unknown', references: [], referenceCount: 0 },
+    ]);
+    await service.stop();
+});
+
+void test('target usage includes more than the former per-family state limit', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-expanded-limit-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const targets = Array.from(
+        { length: 695 },
+        (_, index) => ({ _id: `alias.0.target${index}`, type: 'state' }) as unknown as ioBroker.Object,
+    );
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        signal => ({
+            ...context(signal),
+            async objects(type, prefix) {
+                return type === 'state' && prefix === 'alias.0.' ? targets : [];
+            },
+        }),
+        async () => undefined,
+    );
+
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        families: { alias: { coverage: string; diagnostics: string[] } };
+        items: { status: string }[];
+    };
+    assert.equal(result.coverage, 'complete');
+    assert.equal(result.families.alias.coverage, 'complete');
+    assert.deepEqual(result.families.alias.diagnostics, []);
+    assert.equal(result.items.length, 695);
+    assert.ok(result.items.every(item => item.status === 'not-referenced'));
+    await service.stop();
+});
+
+void test('target usage keeps states beyond the per-family cap unknown instead of claiming they are unused', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-limit-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const targets = Array.from(
+        { length: 2001 },
+        (_, index) => ({ _id: `alias.0.target${index}`, type: 'state' }) as unknown as ioBroker.Object,
+    );
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        signal => ({
+            ...context(signal),
+            async objects(type, prefix) {
+                return type === 'state' && prefix === 'alias.0.' ? targets : [];
+            },
+        }),
+        async () => undefined,
+    );
+
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        families: { alias: { coverage: string } };
+        items: { status: string }[];
+    };
+    assert.equal(result.coverage, 'partial');
+    assert.equal(result.families.alias.coverage, 'partial');
+    assert.equal(result.items.length, 2000);
+    assert.ok(result.items.every(item => item.status === 'unknown'));
+    await service.stop();
+});
+
 void test('exposes found object types and keeps saved reports backward-compatible', async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'refcheck-type-conflict-'));
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-type-conflict-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const targetId = 'fixture.0.wrong-type';
     const mismatch: Candidate = {
@@ -232,7 +888,7 @@ void test('exposes found object types and keeps saved reports backward-compatibl
 });
 
 void test('findings are sorted by adapter across paginated results', async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'refcheck-sort-'));
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-sort-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const candidate = (sourceId: string): Candidate => ({
         sourceId,
@@ -271,7 +927,7 @@ void test('findings are sorted by adapter across paginated results', async t => 
 });
 
 void test('filters findings by multiple outcomes and validates filter input', async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'refcheck-outcome-filter-'));
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-outcome-filter-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const candidates: Candidate[] = [
         {
@@ -328,7 +984,7 @@ void test('filters findings by multiple outcomes and validates filter input', as
 });
 
 void test('returns bounded JavaScript source lines on demand without persisting source text', async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'refcheck-source-line-'));
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-source-line-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const scriptId = 'script.js.house.climate';
     const longLine = `getState(${`x`.repeat(2100)});`;
@@ -452,7 +1108,7 @@ void test('returns bounded JavaScript source lines on demand without persisting 
 });
 
 void test('repairs the current alias direction and rescans after concurrent scans', async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'refcheck-alias-repair-'));
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-repair-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const aliasId = 'alias.0.room.temperature';
     const selectedId = 'device.0.temperature';
@@ -596,7 +1252,7 @@ void test('repairs the current alias direction and rescans after concurrent scan
 });
 
 void test('repairs unconfigured direct aliases with absent or empty metadata without replacing common fields', async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'refcheck-unconfigured-alias-'));
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-unconfigured-alias-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const aliasId = 'alias.0.Test_ohne_Ziel';
     const targetId = 'device.0.temperature';
@@ -717,7 +1373,7 @@ void test('repairs unconfigured direct aliases with absent or empty metadata wit
 });
 
 void test('a failed or stopped run does not replace a valid saved report', { timeout: 1500 }, async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'refcheck-stop-'));
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-stop-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const store = new Storage(directory);
     let mode: 'ok' | 'fail' | 'wait' = 'ok';

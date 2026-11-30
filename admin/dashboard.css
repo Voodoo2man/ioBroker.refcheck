@@ -175,6 +175,7 @@ button {
     border-radius: 9px;
     padding: 11px 16px;
     font-weight: 700;
+    text-decoration: none;
     transition:
         transform 0.15s,
         filter 0.15s;
@@ -370,6 +371,31 @@ button {
     justify-self: end;
     white-space: normal;
     overflow-wrap: anywhere;
+}
+.usage-reference {
+    display: grid;
+    grid-template-columns: minmax(7rem, 0.8fr) minmax(7rem, 0.8fr) minmax(12rem, 1.6fr);
+    gap: 12px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface);
+}
+.usage-reference > span {
+    display: grid;
+    align-content: start;
+    gap: 3px;
+    min-width: 0;
+}
+.usage-reference strong {
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+    .usage-reference {
+        grid-template-columns: 1fr;
+        gap: 8px;
+    }
 }
 @container (max-width: 28rem) {
     .finding-row {

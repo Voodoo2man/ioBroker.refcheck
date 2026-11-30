@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Finding } from '../src/model';
-import { findingAdminDestination, findingId, findingSecondaryField } from '../src-admin/finding-actions';
+import {
+    findingAdminDestination,
+    findingId,
+    findingSecondaryField,
+    opensAdminDestinationInNewTab,
+} from '../src-admin/finding-actions';
 
 function finding(overrides: Partial<Finding> = {}): Finding {
     return {
@@ -67,6 +72,29 @@ void test('JavaScript findings open the script object while Blockly findings ope
         ),
         { hash: '#tab-javascript-2', label: 'openScriptsTab' },
     );
+});
+
+void test('JavaScript script and Blockly Scripts-tab destinations open in a new Admin tab', () => {
+    const scriptDestination = findingAdminDestination(finding());
+    assert.ok(scriptDestination);
+    assert.equal(opensAdminDestinationInNewTab(scriptDestination), true);
+
+    const blocklyDestination = findingAdminDestination(
+        finding({ location: { objectId: 'script.js.house.blocks', label: 'generated Blockly code' } }),
+    );
+    assert.ok(blocklyDestination);
+    assert.equal(opensAdminDestinationInNewTab(blocklyDestination), true);
+
+    const yahkaDestination = findingAdminDestination(
+        finding({
+            sourceId: 'yahka',
+            instanceId: 'yahka.2',
+            kind: 'yahka-binding',
+            location: { objectId: 'system.adapter.yahka.2', path: ['native', 'bridge'] },
+        }),
+    );
+    assert.ok(yahkaDestination);
+    assert.equal(opensAdminDestinationInNewTab(yahkaDestination), false);
 });
 
 void test('Yahka findings open the matching adapter configuration', () => {

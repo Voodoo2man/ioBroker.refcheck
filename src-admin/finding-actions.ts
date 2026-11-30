@@ -10,6 +10,10 @@ export interface AdminDestination {
     label: DestinationLabel;
 }
 
+export function opensAdminDestinationInNewTab(destination: AdminDestination): boolean {
+    return destination.label === 'openScriptObject' || destination.label === 'openScriptsTab';
+}
+
 const SAFE_OBJECT_ID = /^[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*$/u;
 const SAFE_INSTANCE_ID = /^[A-Za-z0-9_$-]+\.\d+$/u;
 

@@ -1,8 +1,14 @@
 import { AdminConnection, isPermissionError } from '@iobroker/socket-client';
 import { closeAliasTargetPicker, isAliasTargetPickerOpen, openAliasTargetPicker } from './alias-picker';
 import { formatCoverageDiagnostic } from './coverage-presentation';
-import { findingAdminDestination, findingId, findingSecondaryField } from './finding-actions';
+import {
+    findingAdminDestination,
+    findingId,
+    findingSecondaryField,
+    opensAdminDestinationInNewTab,
+} from './finding-actions';
 import { findingGuidanceKeys, findingLabelKey } from './finding-presentation';
+import { targetUsageFamilyDiagnostic, targetUsageSourceDiagnostic } from './target-usage-presentation';
 type Coverage = 'complete' | 'partial' | 'not-installed' | 'skipped' | 'error';
 type Outcome = 'missing' | 'type-conflict' | 'dynamic' | 'unresolved' | 'invalid';
 type FindingLocation = {
@@ -55,6 +61,32 @@ type Status = {
     report?: ScanReport;
 };
 type SourceLineResponse = { line: number; text: string; truncated: boolean };
+type TargetUsageState = 'used' | 'not-referenced' | 'unknown';
+type TargetUsageLocation = FindingLocation;
+type TargetUsageItem = {
+    targetId: string;
+    family: 'alias' | 'user-data';
+    status: TargetUsageState;
+    references: { sourceId: string; instanceId: string; location: TargetUsageLocation }[];
+    referenceCount: number;
+};
+type TargetUsageReport = {
+    coverage: 'complete' | 'partial';
+    sources: { sourceId: string; instanceId: string; coverage: Coverage; diagnostics: string[] }[];
+    families: Record<'alias' | 'user-data', { coverage: 'complete' | 'partial' | 'error'; diagnostics: string[] }>;
+    items: TargetUsageItem[];
+    diagnostics: string[];
+};
+type TargetUsageReferencePage = {
+    targetId: string;
+    offset: number;
+    limit: number;
+    referenceCount: number;
+    coverage: 'complete' | 'partial';
+    sources: TargetUsageReport['sources'];
+    references: TargetUsageItem['references'];
+    diagnostics: string[];
+};
 type Envelope<T> =
     { ok: true; data: T } | { ok: false; error: 'forbidden' | 'offline' | 'invalid' | 'failed'; detail?: string };
 type Instance = { _id: string; common?: { enabled?: boolean; name?: string; title?: string }; native?: unknown };
@@ -68,6 +100,36 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Reference check',
         subtitle: 'Find and follow broken references across your ioBroker setup.',
         dashboard: 'Overview',
+        targetUsage: 'Custom data point configuration',
+        targetUsageIntro:
+            'Check whether exact IDs under alias.0.* and 0_userdata.0.* are listed in scanned JavaScript/Blockly scripts or found in recognized adapter configuration. This reports stored text and configuration, not runtime access. Results are not saved.',
+        targetUsageCheck: 'Check configuration',
+        targetUsageLoading: 'Checking configuration…',
+        targetUsageAwaiting:
+            'Run a check to see current objects and the configuration locations where their IDs are found.',
+        targetUsageIncomplete:
+            'Source coverage is incomplete. Objects without a found exact ID are unknown, not confirmed absent; listed matches may also be incomplete.',
+        targetUsageDynamicTargetUsage:
+            'Some JavaScript/Blockly IDs are built at runtime (for example, getState(prefix + name)). Those fragments do not identify a concrete full ID; unmatched objects stay unknown when source coverage is uncertain.',
+        targetUsageSources: 'Source coverage',
+        targetUsageStates: 'State objects',
+        targetUsageUsed: 'Found in configuration',
+        targetUsageNotReferenced: 'Not found in configuration',
+        targetUsageUnknown: 'Unknown',
+        targetUsageStatus: 'Configuration match',
+        targetUsageSearch: 'Search state ID or location…',
+        targetUsageAll: 'All statuses',
+        targetUsagePrevious: 'Previous',
+        targetUsageNext: 'Next',
+        targetUsagePage: 'Page',
+        targetUsageNoStates: 'No state objects are available in the returned result.',
+        targetUsageScanRunning: 'Wait for the missing-reference scan to finish before checking configuration.',
+        targetUsageFailure: 'The configuration listing check could not be completed.',
+        targetUsageMoreLocations: 'more matches',
+        targetUsageReferenceDetails: 'Configuration matches for data point',
+        targetUsageReferenceCount: 'Known configuration matches',
+        targetUsageNoReferences: 'No matching IDs were found in the inspected configuration.',
+        targetUsageStateListLimit: 'The state list was limited to 2,000 items; counts include only returned items.',
         findings: 'Findings',
         history: 'History',
         profiles: 'Profiles',
@@ -246,6 +308,36 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Referenzprüfung',
         subtitle: 'Finde und verfolge fehlerhafte Referenzen in deinem ioBroker-System.',
         dashboard: 'Übersicht',
+        targetUsage: 'Custom-Datenpunkte in Konfiguration',
+        targetUsageIntro:
+            'Prüfe, ob exakte IDs unter alias.0.* und 0_userdata.0.* in gescannten JavaScript-/Blockly-Skripten aufgeführt oder in erkannten Adapterkonfigurationen gefunden werden. Das zeigt gespeicherten Text und Konfiguration, nicht die Laufzeitnutzung. Ergebnisse werden nicht gespeichert.',
+        targetUsageCheck: 'Referenzen prüfen',
+        targetUsageLoading: 'Referenzen werden geprüft…',
+        targetUsageAwaiting: 'Starte eine Prüfung, um aktuelle Objekte und Fundorte der Referenzen anzuzeigen.',
+        targetUsageIncomplete:
+            'Die Quellenabdeckung ist unvollständig. Nicht zugeordnete Objekte sind unbekannt und nicht als ungenutzt bestätigt; auch die angezeigten Referenzen können unvollständig sein.',
+        targetUsageDynamicTargetUsage:
+            'Einige JavaScript-/Blockly-Ziel-IDs werden zur Laufzeit zusammengesetzt (z. B. getState(prefix + name)). Prüfe diese Skripte; mögliche Treffer bleiben unbekannt, solange Refcheck keine feste ID ermitteln kann.',
+        targetUsageSources: 'Quellenabdeckung',
+        targetUsageStates: 'Datenpunkte',
+        targetUsageUsed: 'In Konfiguration gefunden',
+        targetUsageNotReferenced: 'Nicht in Konfiguration gefunden',
+        targetUsageUnknown: 'Unbekannt',
+        targetUsageStatus: 'Konfigurationsfund',
+        targetUsageSearch: 'Datenpunkt-ID oder Fundort suchen…',
+        targetUsageAll: 'Alle Status',
+        targetUsagePrevious: 'Zurück',
+        targetUsageNext: 'Weiter',
+        targetUsagePage: 'Seite',
+        targetUsageNoStates: 'Im zurückgegebenen Ergebnis sind keine Datenpunkte vorhanden.',
+        targetUsageScanRunning: 'Warte, bis der Scan fehlender Referenzen abgeschlossen ist.',
+        targetUsageFailure: 'Die Prüfung der Zielreferenzen konnte nicht abgeschlossen werden.',
+        targetUsageMoreLocations: 'weitere Referenzen',
+        targetUsageReferenceDetails: 'Referenzen für Datenpunkt',
+        targetUsageReferenceCount: 'Bekannte Anzahl der Referenzen',
+        targetUsageNoReferences: 'In den geprüften Quellen wurden keine Referenzen gefunden.',
+        targetUsageStateListLimit:
+            'Die Objektliste wurde auf 2.000 Einträge begrenzt; die Zählung umfasst nur zurückgegebene Einträge.',
         findings: 'Befunde',
         history: 'Verlauf',
         profiles: 'Profile',
@@ -427,6 +519,36 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Проверка ссылок',
         subtitle: 'Найдите и отслеживайте повреждённые ссылки в вашей системе ioBroker.',
         dashboard: 'Обзор',
+        targetUsage: 'Пользовательские точки данных в конфигурации',
+        targetUsageIntro:
+            'Проверьте, указаны ли точные ID из alias.0.* и 0_userdata.0.* в проверяемых скриптах JavaScript/Blockly или найдены ли они в распознанной конфигурации адаптера. Это показывает наличие текста и конфигурации, а не использование во время выполнения. Результаты не сохраняются.',
+        targetUsageCheck: 'Проверить ссылки',
+        targetUsageLoading: 'Проверка ссылок…',
+        targetUsageAwaiting: 'Запустите проверку, чтобы увидеть текущие объекты и места ссылок.',
+        targetUsageIncomplete:
+            'Покрытие источников неполное. Для объектов без совпадений статус неизвестен, а не «не используется»; список ссылок также может быть неполным.',
+        targetUsageDynamicTargetUsage:
+            'Некоторые ID JavaScript/Blockly формируются во время выполнения (например, getState(prefix + name)). Проверьте такие скрипты; возможные совпадения останутся неизвестными, если Refcheck не сможет определить буквальный ID.',
+        targetUsageSources: 'Покрытие источников',
+        targetUsageStates: 'Объекты состояний',
+        targetUsageUsed: 'Найдено в конфигурации',
+        targetUsageNotReferenced: 'Не найдено в конфигурации',
+        targetUsageUnknown: 'Неизвестно',
+        targetUsageStatus: 'Совпадение в конфигурации',
+        targetUsageSearch: 'Поиск по ID состояния или месту…',
+        targetUsageAll: 'Все статусы',
+        targetUsagePrevious: 'Назад',
+        targetUsageNext: 'Далее',
+        targetUsagePage: 'Страница',
+        targetUsageNoStates: 'В полученном результате нет объектов состояний.',
+        targetUsageScanRunning: 'Дождитесь завершения проверки отсутствующих ссылок.',
+        targetUsageFailure: 'Не удалось завершить проверку ссылок на объекты.',
+        targetUsageMoreLocations: 'других ссылок',
+        targetUsageReferenceDetails: 'Ссылки на точку данных',
+        targetUsageReferenceCount: 'Количество найденных ссылок',
+        targetUsageNoReferences: 'В проверенных источниках ссылки не найдены.',
+        targetUsageStateListLimit:
+            'Список состояний ограничен 2 000 элементами; подсчёты включают только возвращённые элементы.',
         findings: 'Результаты',
         history: 'История',
         profiles: 'Профили',
@@ -606,6 +728,36 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Verificação de referências',
         subtitle: 'Encontre e acompanhe referências quebradas em todo o seu sistema ioBroker.',
         dashboard: 'Visão geral',
+        targetUsage: 'Pontos de dados na configuração',
+        targetUsageIntro:
+            'Verifique se IDs exatos em alias.0.* e 0_userdata.0.* estão listados nos scripts JavaScript/Blockly analisados ou são encontrados em configurações reconhecidas de adaptadores. Isto indica a presença no texto e na configuração guardados, não o uso em tempo de execução. Os resultados não são guardados.',
+        targetUsageCheck: 'Verificar referências',
+        targetUsageLoading: 'A verificar referências…',
+        targetUsageAwaiting: 'Execute uma verificação para ver os objetos atuais e a localização das referências.',
+        targetUsageIncomplete:
+            'A cobertura das fontes está incompleta. Os objetos sem correspondência são desconhecidos, não sem uso, e as referências listadas também podem estar incompletas.',
+        targetUsageDynamicTargetUsage:
+            'Alguns IDs JavaScript/Blockly são construídos durante a execução (por exemplo, getState(prefix + name)). Inspecione esses scripts; possíveis correspondências permanecem desconhecidas se o Refcheck não conseguir determinar um ID literal.',
+        targetUsageSources: 'Cobertura das fontes',
+        targetUsageStates: 'Estados',
+        targetUsageUsed: 'Encontrado na configuração',
+        targetUsageNotReferenced: 'Não encontrado na configuração',
+        targetUsageUnknown: 'Desconhecido',
+        targetUsageStatus: 'Correspondência na configuração',
+        targetUsageSearch: 'Pesquisar ID do estado ou localização…',
+        targetUsageAll: 'Todos os estados',
+        targetUsagePrevious: 'Anterior',
+        targetUsageNext: 'Seguinte',
+        targetUsagePage: 'Página',
+        targetUsageNoStates: 'Não existem estados no resultado devolvido.',
+        targetUsageScanRunning: 'Aguarde que a verificação de referências em falta termine.',
+        targetUsageFailure: 'Não foi possível concluir a verificação de referências.',
+        targetUsageMoreLocations: 'mais referências',
+        targetUsageReferenceDetails: 'Referências do ponto de dados',
+        targetUsageReferenceCount: 'Número de referências encontradas',
+        targetUsageNoReferences: 'Não foram encontradas referências nas fontes verificadas.',
+        targetUsageStateListLimit:
+            'A lista de estados foi limitada a 2.000 itens; as contagens incluem apenas os itens devolvidos.',
         findings: 'Resultados',
         history: 'Histórico',
         profiles: 'Perfis',
@@ -788,6 +940,36 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Referentiecontrole',
         subtitle: 'Vind en volg defecte verwijzingen in uw ioBroker-systeem.',
         dashboard: 'Overzicht',
+        targetUsage: 'Aangepaste gegevenspunten in configuraties',
+        targetUsageIntro:
+            'Controleer of exacte ID’s onder alias.0.* en 0_userdata.0.* voorkomen in gescande JavaScript-/Blockly-scripts of worden gevonden in herkende adapterconfiguraties. Dit toont aanwezigheid in opgeslagen tekst en configuratie, niet runtimegebruik. Resultaten worden niet opgeslagen.',
+        targetUsageCheck: 'Referenties controleren',
+        targetUsageLoading: 'Referenties controleren…',
+        targetUsageAwaiting: 'Start een controle om de huidige objecten en locaties van verwijzingen te bekijken.',
+        targetUsageIncomplete:
+            'De brondekking is onvolledig. Niet-gematchte objecten zijn onbekend, niet ongebruikt; ook de getoonde verwijzingen kunnen onvolledig zijn.',
+        targetUsageDynamicTargetUsage:
+            'Sommige JavaScript-/Blockly-ID’s worden tijdens runtime samengesteld (bijvoorbeeld getState(prefix + name)). Controleer die scripts; mogelijke overeenkomsten blijven onbekend zolang Refcheck geen letterlijk ID kan bepalen.',
+        targetUsageSources: 'Brondekking',
+        targetUsageStates: 'Statusobjecten',
+        targetUsageUsed: 'Gevonden in configuratie',
+        targetUsageNotReferenced: 'Niet gevonden in configuratie',
+        targetUsageUnknown: 'Onbekend',
+        targetUsageStatus: 'Configuratiematch',
+        targetUsageSearch: 'Zoek status-ID of locatie…',
+        targetUsageAll: 'Alle statussen',
+        targetUsagePrevious: 'Vorige',
+        targetUsageNext: 'Volgende',
+        targetUsagePage: 'Pagina',
+        targetUsageNoStates: 'Er zijn geen statusobjecten in het resultaat.',
+        targetUsageScanRunning: 'Wacht tot de controle op ontbrekende verwijzingen is voltooid.',
+        targetUsageFailure: 'De controle van doelverwijzingen kon niet worden voltooid.',
+        targetUsageMoreLocations: 'meer verwijzingen',
+        targetUsageReferenceDetails: 'Verwijzingen naar gegevenspunt',
+        targetUsageReferenceCount: 'Aantal gevonden verwijzingen',
+        targetUsageNoReferences: 'Er zijn geen verwijzingen gevonden in de gecontroleerde bronnen.',
+        targetUsageStateListLimit:
+            'De lijst met statusobjecten is beperkt tot 2.000 items; de telling omvat alleen geretourneerde items.',
         findings: 'Bevindingen',
         history: 'Geschiedenis',
         profiles: 'Profielen',
@@ -971,6 +1153,37 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Vérification des références',
         subtitle: 'Repérez et suivez les références rompues dans votre installation ioBroker.',
         dashboard: 'Vue d’ensemble',
+        targetUsage: 'Points de données dans la configuration',
+        targetUsageIntro:
+            'Vérifiez si les ID exacts sous alias.0.* et 0_userdata.0.* figurent dans les scripts JavaScript/Blockly analysés ou sont trouvés dans une configuration d’adaptateur reconnue. Cela indique leur présence dans le texte et la configuration enregistrés, pas leur utilisation à l’exécution. Les résultats ne sont pas sauvegardés.',
+        targetUsageCheck: 'Vérifier les références',
+        targetUsageLoading: 'Vérification des références…',
+        targetUsageAwaiting:
+            'Lancez une vérification pour afficher les objets actuels et les emplacements des références.',
+        targetUsageIncomplete:
+            'La couverture des sources est incomplète. Les objets sans correspondance sont inconnus, pas inutilisés, et les références affichées peuvent aussi être incomplètes.',
+        targetUsageDynamicTargetUsage:
+            'Certaines cibles JavaScript/Blockly sont construites à l’exécution (par exemple getState(prefix + name)). Examinez ces scripts ; les correspondances possibles restent inconnues si Refcheck ne peut pas déterminer un ID littéral.',
+        targetUsageSources: 'Couverture des sources',
+        targetUsageStates: 'Objets d’état',
+        targetUsageUsed: 'Trouvé dans la configuration',
+        targetUsageNotReferenced: 'Introuvable dans la configuration',
+        targetUsageUnknown: 'Inconnu',
+        targetUsageStatus: 'Correspondance de configuration',
+        targetUsageSearch: 'Rechercher un ID d’état ou un emplacement…',
+        targetUsageAll: 'Tous les états',
+        targetUsagePrevious: 'Précédent',
+        targetUsageNext: 'Suivant',
+        targetUsagePage: 'Page',
+        targetUsageNoStates: 'Aucun objet d’état dans le résultat retourné.',
+        targetUsageScanRunning: 'Attendez la fin de l’analyse des références manquantes.',
+        targetUsageFailure: 'La vérification des références de cible a échoué.',
+        targetUsageMoreLocations: 'autres références',
+        targetUsageReferenceDetails: 'Références du point de données',
+        targetUsageReferenceCount: 'Nombre de références trouvées',
+        targetUsageNoReferences: 'Aucune référence n’a été trouvée dans les sources vérifiées.',
+        targetUsageStateListLimit:
+            'La liste des états a été limitée à 2 000 éléments ; les décomptes ne portent que sur les éléments renvoyés.',
         findings: 'Résultats',
         history: 'Historique',
         profiles: 'Profils',
@@ -1154,6 +1367,36 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Controllo dei riferimenti',
         subtitle: 'Trova e segui i riferimenti interrotti nel tuo sistema ioBroker.',
         dashboard: 'Panoramica',
+        targetUsage: 'Punti dati nella configurazione',
+        targetUsageIntro:
+            'Verifica se gli ID esatti in alias.0.* e 0_userdata.0.* sono elencati negli script JavaScript/Blockly analizzati o trovati nelle configurazioni riconosciute degli adattatori. Questo indica la presenza nel testo e nella configurazione salvati, non l’uso durante l’esecuzione. I risultati non vengono salvati.',
+        targetUsageCheck: 'Verifica i riferimenti',
+        targetUsageLoading: 'Verifica dei riferimenti…',
+        targetUsageAwaiting: 'Avvia una verifica per vedere gli oggetti correnti e le posizioni dei riferimenti.',
+        targetUsageIncomplete:
+            'La copertura delle fonti è incompleta. Gli oggetti senza corrispondenza sono sconosciuti, non inutilizzati; anche i riferimenti elencati potrebbero essere incompleti.',
+        targetUsageDynamicTargetUsage:
+            'Alcuni ID JavaScript/Blockly sono composti durante l’esecuzione (ad esempio getState(prefix + name)). Controlla questi script; le possibili corrispondenze restano sconosciute se Refcheck non può determinare un ID letterale.',
+        targetUsageSources: 'Copertura delle fonti',
+        targetUsageStates: 'Oggetti di stato',
+        targetUsageUsed: 'Trovato nella configurazione',
+        targetUsageNotReferenced: 'Non trovato nella configurazione',
+        targetUsageUnknown: 'Sconosciuto',
+        targetUsageStatus: 'Corrispondenza nella configurazione',
+        targetUsageSearch: 'Cerca ID dello stato o posizione…',
+        targetUsageAll: 'Tutti gli stati',
+        targetUsagePrevious: 'Precedente',
+        targetUsageNext: 'Successivo',
+        targetUsagePage: 'Pagina',
+        targetUsageNoStates: 'Nessun oggetto di stato nel risultato restituito.',
+        targetUsageScanRunning: 'Attendi il completamento della scansione dei riferimenti mancanti.',
+        targetUsageFailure: 'Impossibile completare la verifica dei riferimenti di destinazione.',
+        targetUsageMoreLocations: 'altri riferimenti',
+        targetUsageReferenceDetails: 'Riferimenti al punto dati',
+        targetUsageReferenceCount: 'Numero di riferimenti trovati',
+        targetUsageNoReferences: 'Nessun riferimento trovato nelle fonti controllate.',
+        targetUsageStateListLimit:
+            'L’elenco degli stati è limitato a 2.000 elementi; i conteggi includono solo gli elementi restituiti.',
         findings: 'Risultati',
         history: 'Cronologia',
         profiles: 'Profili',
@@ -1334,6 +1577,37 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Comprobación de referencias',
         subtitle: 'Encuentra y sigue las referencias rotas en todo tu sistema ioBroker.',
         dashboard: 'Resumen',
+        targetUsage: 'Puntos de datos en la configuración',
+        targetUsageIntro:
+            'Comprueba si los ID exactos de alias.0.* y 0_userdata.0.* aparecen en scripts JavaScript/Blockly analizados o se encuentran en configuraciones reconocidas de adaptadores. Esto indica su presencia en el texto y la configuración almacenados, no su uso en tiempo de ejecución. Los resultados no se guardan.',
+        targetUsageCheck: 'Comprobar referencias',
+        targetUsageLoading: 'Comprobando referencias…',
+        targetUsageAwaiting:
+            'Ejecuta una comprobación para ver los objetos actuales y las ubicaciones de las referencias.',
+        targetUsageIncomplete:
+            'La cobertura de fuentes es incompleta. Los objetos sin coincidencia son desconocidos, no se consideran sin uso, y las referencias mostradas también pueden estar incompletas.',
+        targetUsageDynamicTargetUsage:
+            'Algunos ID de JavaScript/Blockly se construyen durante la ejecución (por ejemplo, getState(prefix + name)). Revisa esos scripts; las posibles coincidencias seguirán siendo desconocidas si Refcheck no puede determinar un ID literal.',
+        targetUsageSources: 'Cobertura de fuentes',
+        targetUsageStates: 'Objetos de estado',
+        targetUsageUsed: 'Encontrado en la configuración',
+        targetUsageNotReferenced: 'No encontrado en la configuración',
+        targetUsageUnknown: 'Desconocido',
+        targetUsageStatus: 'Coincidencia en la configuración',
+        targetUsageSearch: 'Buscar ID de estado o ubicación…',
+        targetUsageAll: 'Todos los estados',
+        targetUsagePrevious: 'Anterior',
+        targetUsageNext: 'Siguiente',
+        targetUsagePage: 'Página',
+        targetUsageNoStates: 'No hay objetos de estado en el resultado devuelto.',
+        targetUsageScanRunning: 'Espera a que termine el análisis de referencias ausentes.',
+        targetUsageFailure: 'No se pudo completar la comprobación de referencias de destino.',
+        targetUsageMoreLocations: 'más referencias',
+        targetUsageReferenceDetails: 'Referencias del punto de datos',
+        targetUsageReferenceCount: 'Número de referencias encontradas',
+        targetUsageNoReferences: 'No se encontraron referencias en las fuentes revisadas.',
+        targetUsageStateListLimit:
+            'La lista de estados se limitó a 2.000 elementos; los recuentos incluyen solo los elementos devueltos.',
         findings: 'Resultados',
         history: 'Historial',
         profiles: 'Perfiles',
@@ -1516,6 +1790,36 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Kontrola odwołań',
         subtitle: 'Znajdź i śledź błędne odwołania w całym systemie ioBroker.',
         dashboard: 'Przegląd',
+        targetUsage: 'Niestandardowe punkty danych w konfiguracji',
+        targetUsageIntro:
+            'Sprawdź, czy dokładne identyfikatory z alias.0.* i 0_userdata.0.* są wymienione w skanowanych skryptach JavaScript/Blockly lub znalezione w rozpoznanych konfiguracjach adapterów. Informuje to o obecności w zapisanym tekście i konfiguracji, a nie o użyciu w czasie działania. Wyniki nie są zapisywane.',
+        targetUsageCheck: 'Sprawdź odwołania',
+        targetUsageLoading: 'Sprawdzanie odwołań…',
+        targetUsageAwaiting: 'Uruchom sprawdzanie, aby zobaczyć bieżące obiekty i lokalizacje odwołań.',
+        targetUsageIncomplete:
+            'Zakres źródeł jest niepełny. Obiekty bez dopasowania mają nieznany status, a nie są uznane za nieużywane; lista odwołań również może być niepełna.',
+        targetUsageDynamicTargetUsage:
+            'Niektóre identyfikatory JavaScript/Blockly są składane w czasie działania (np. getState(prefix + name)). Sprawdź te skrypty; możliwe dopasowania pozostaną nieznane, jeśli Refcheck nie może ustalić dosłownego identyfikatora.',
+        targetUsageSources: 'Zakres źródeł',
+        targetUsageStates: 'Obiekty stanów',
+        targetUsageUsed: 'Znaleziony w konfiguracji',
+        targetUsageNotReferenced: 'Nie znaleziono w konfiguracji',
+        targetUsageUnknown: 'Nieznany',
+        targetUsageStatus: 'Dopasowanie konfiguracji',
+        targetUsageSearch: 'Szukaj ID stanu lub lokalizacji…',
+        targetUsageAll: 'Wszystkie stany',
+        targetUsagePrevious: 'Poprzednia',
+        targetUsageNext: 'Następna',
+        targetUsagePage: 'Strona',
+        targetUsageNoStates: 'W zwróconym wyniku nie ma obiektów stanów.',
+        targetUsageScanRunning: 'Poczekaj na zakończenie skanowania brakujących odwołań.',
+        targetUsageFailure: 'Nie udało się zakończyć sprawdzania odwołań do obiektów.',
+        targetUsageMoreLocations: 'więcej odwołań',
+        targetUsageReferenceDetails: 'Odwołania do punktu danych',
+        targetUsageReferenceCount: 'Liczba znalezionych odwołań',
+        targetUsageNoReferences: 'Nie znaleziono odwołań w sprawdzonych źródłach.',
+        targetUsageStateListLimit:
+            'Lista stanów została ograniczona do 2 000 pozycji; zliczenia obejmują tylko zwrócone pozycje.',
         findings: 'Wyniki',
         history: 'Historia',
         profiles: 'Profile',
@@ -1696,6 +2000,36 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Перевірка посилань',
         subtitle: 'Знаходьте й відстежуйте пошкоджені посилання у вашій системі ioBroker.',
         dashboard: 'Огляд',
+        targetUsage: 'Користувацькі точки даних у конфігурації',
+        targetUsageIntro:
+            'Перевірте, чи точні ID з alias.0.* і 0_userdata.0.* перелічені у сканованих скриптах JavaScript/Blockly або знайдені в розпізнаних конфігураціях адаптерів. Це показує наявність у збереженому тексті й конфігурації, а не використання під час виконання. Результати не зберігаються.',
+        targetUsageCheck: 'Перевірити посилання',
+        targetUsageLoading: 'Перевірка посилань…',
+        targetUsageAwaiting: 'Запустіть перевірку, щоб переглянути поточні об’єкти та розташування посилань.',
+        targetUsageIncomplete:
+            'Охоплення джерел неповне. Статус об’єктів без збігів невідомий, а не «не використовується»; список посилань також може бути неповним.',
+        targetUsageDynamicTargetUsage:
+            'Деякі ID JavaScript/Blockly формуються під час виконання (наприклад, getState(prefix + name)). Перевірте ці скрипти; можливі збіги залишаться невідомими, якщо Refcheck не може визначити буквальний ID.',
+        targetUsageSources: 'Охоплення джерел',
+        targetUsageStates: 'Об’єкти станів',
+        targetUsageUsed: 'Знайдено в конфігурації',
+        targetUsageNotReferenced: 'Не знайдено в конфігурації',
+        targetUsageUnknown: 'Невідомо',
+        targetUsageStatus: 'Збіг у конфігурації',
+        targetUsageSearch: 'Пошук за ID стану або розташуванням…',
+        targetUsageAll: 'Усі статуси',
+        targetUsagePrevious: 'Назад',
+        targetUsageNext: 'Далі',
+        targetUsagePage: 'Сторінка',
+        targetUsageNoStates: 'У повернутому результаті немає об’єктів станів.',
+        targetUsageScanRunning: 'Дочекайтеся завершення сканування відсутніх посилань.',
+        targetUsageFailure: 'Не вдалося завершити перевірку посилань на об’єкти.',
+        targetUsageMoreLocations: 'інші посилання',
+        targetUsageReferenceDetails: 'Посилання на точку даних',
+        targetUsageReferenceCount: 'Кількість знайдених посилань',
+        targetUsageNoReferences: 'У перевірених джерелах посилань не знайдено.',
+        targetUsageStateListLimit:
+            'Список станів обмежено 2 000 елементами; підрахунки охоплюють лише повернуті елементи.',
         findings: 'Результати',
         history: 'Історія',
         profiles: 'Профілі',
@@ -1875,6 +2209,34 @@ const TEXT: Record<string, Record<string, string>> = {
         title: '引用检查',
         subtitle: '查找并跟踪 ioBroker 系统中的失效引用。',
         dashboard: '概览',
+        targetUsage: '配置中的自定义数据点',
+        targetUsageIntro:
+            '检查 alias.0.* 和 0_userdata.0.* 下的精确 ID 是否列在已扫描的 JavaScript/Blockly 脚本中，或是否出现在已识别的适配器配置中。这表示保存的文本和配置中存在该 ID，并不表示运行时会访问它。结果不会保存。',
+        targetUsageCheck: '检查引用',
+        targetUsageLoading: '正在检查引用…',
+        targetUsageAwaiting: '运行检查以查看当前对象及引用位置。',
+        targetUsageIncomplete: '来源覆盖范围不完整。未匹配的对象状态未知，而非未使用；显示的引用也可能不完整。',
+        targetUsageDynamicTargetUsage:
+            '部分 JavaScript/Blockly ID 在运行时生成（例如 getState(prefix + name)）。请检查这些脚本；如果 Refcheck 无法确定字面 ID，可能匹配的数据点将保持未知。',
+        targetUsageSources: '来源覆盖范围',
+        targetUsageStates: '状态对象',
+        targetUsageUsed: '在配置中找到',
+        targetUsageNotReferenced: '在配置中未找到',
+        targetUsageUnknown: '未知',
+        targetUsageStatus: '配置匹配状态',
+        targetUsageSearch: '搜索状态 ID 或位置…',
+        targetUsageAll: '所有状态',
+        targetUsagePrevious: '上一页',
+        targetUsageNext: '下一页',
+        targetUsagePage: '页',
+        targetUsageNoStates: '返回结果中没有状态对象。',
+        targetUsageScanRunning: '请等待缺失引用扫描完成后再检查目标。',
+        targetUsageFailure: '无法完成目标引用检查。',
+        targetUsageMoreLocations: '个其他引用',
+        targetUsageReferenceDetails: '数据点引用',
+        targetUsageReferenceCount: '已知引用数量',
+        targetUsageNoReferences: '在已检查的来源中未找到引用。',
+        targetUsageStateListLimit: '状态列表最多返回 2,000 项；计数仅包含已返回的项目。',
         findings: '检查结果',
         history: '历史记录',
         profiles: '配置档案',
@@ -2043,6 +2405,8 @@ const TEXT: Record<string, Record<string, string>> = {
 const SOURCES = ['javascript', 'vis-2', 'text2command', 'matter', 'iot', 'yahka', 'alexa2', 'echarts', 'alias'];
 const OUTCOMES: Outcome[] = ['missing', 'type-conflict', 'dynamic', 'unresolved', 'invalid'];
 const RESULT_LIMIT = 100;
+const TARGET_USAGE_PAGE_SIZE = 50;
+const TARGET_USAGE_REFERENCE_PAGE_SIZE = 50;
 const app = document.getElementById('app')!;
 const preview = window.REFCHECK_PREVIEW_FIXTURES === true;
 function languageKey(language: string): ioBroker.Languages {
@@ -2064,6 +2428,20 @@ let outcomeMenuOpen = false;
 let requestRevision = 0;
 let statusTimer: number | undefined;
 let errorMessage = '';
+let targetUsageReport: TargetUsageReport | undefined;
+let targetUsageLoading = false;
+let targetUsageError = '';
+let targetUsageRevision = 0;
+let targetUsagePage = 0;
+let targetUsageQuery = '';
+let targetUsageStatus = '';
+let targetUsageDetailTarget = '';
+let targetUsageDetailPage = 0;
+let targetUsageDetailResponse: TargetUsageReferencePage | undefined;
+let targetUsageDetailLoading = false;
+let targetUsageDetailError = '';
+let targetUsageDetailRevision = 0;
+let targetUsageDetailOpener: HTMLElement | null = null;
 let modalFinding: Finding | undefined;
 let modalOpener: HTMLElement | null = null;
 let sourceLineLoadingKey = '';
@@ -2366,6 +2744,78 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
     if (action === 'profiles') {
         return { builtIn: SOURCES, automatic: [], custom: [] } as T;
     }
+    if (action === 'targetUsage') {
+        return {
+            coverage: 'partial',
+            sources: [
+                {
+                    sourceId: 'javascript',
+                    instanceId: 'javascript.0',
+                    coverage: 'partial',
+                    diagnostics: ['dynamic-target-usage'],
+                },
+                { sourceId: 'vis-2', instanceId: 'vis-2.0', coverage: 'complete', diagnostics: [] },
+            ],
+            families: {
+                alias: { coverage: 'complete', diagnostics: [] },
+                'user-data': { coverage: 'partial', diagnostics: ['state-list-limit'] },
+            },
+            diagnostics: ['source-coverage-incomplete', 'uncertain-reference'],
+            items: [
+                {
+                    targetId: 'alias.0.living.temperature',
+                    family: 'alias',
+                    status: 'used',
+                    references: [
+                        {
+                            sourceId: 'javascript',
+                            instanceId: 'javascript.0',
+                            location: { objectId: 'script.js.house.climate', line: 42 },
+                        },
+                    ],
+                    referenceCount: 1,
+                },
+                {
+                    targetId: '0_userdata.0.preferences.mode',
+                    family: 'user-data',
+                    status: 'unknown',
+                    references: [],
+                    referenceCount: 0,
+                },
+            ],
+        } as T;
+    }
+    if (action === 'targetUsageReferences') {
+        const targetId = typeof args.targetId === 'string' ? args.targetId : '';
+        const offset = Number(args.offset ?? 0);
+        const limit = Number(args.limit ?? TARGET_USAGE_REFERENCE_PAGE_SIZE);
+        const references =
+            targetId === 'alias.0.living.temperature'
+                ? Array.from({ length: 52 }, (_, index) => ({
+                      sourceId: 'javascript',
+                      instanceId: 'javascript.0',
+                      location: { objectId: 'script.js.house.climate', line: 42 + index },
+                  }))
+                : [];
+        return {
+            targetId,
+            offset,
+            limit,
+            referenceCount: references.length,
+            coverage: 'partial',
+            sources: [
+                {
+                    sourceId: 'javascript',
+                    instanceId: 'javascript.0',
+                    coverage: 'partial',
+                    diagnostics: ['dynamic-target-usage'],
+                },
+                { sourceId: 'vis-2', instanceId: 'vis-2.0', coverage: 'complete', diagnostics: [] },
+            ],
+            references: references.slice(offset, offset + limit),
+            diagnostics: ['source-coverage-incomplete', 'uncertain-reference'],
+        } as T;
+    }
     if (action === 'start') {
         previewFixtures.status.running = true;
         window.setTimeout(() => {
@@ -2399,10 +2849,11 @@ function render(): void {
     const notice = aliasRepairNotice ? `<div class="alert" role="status">${esc(aliasRepairNotice)}</div>` : '';
     const active = currentStatus.running;
     app.innerHTML = `<header class="topbar"><img class="brand-icon" src="${preview ? '../admin/refcheck.svg' : 'refcheck.svg'}" alt=""><div class="brand"><h1>${esc(t('title'))}</h1><p>${esc(t('subtitle'))}</p></div><div class="top-actions"><label class="instance-picker"><span>${esc(t('instance'))}</span><select id="instanceSelect" aria-label="${esc(t('settings'))}" ${instances.length < 2 ? 'disabled' : ''}>${instances.map(i => `<option value="${esc(i._id.replace('system.adapter.', ''))}" ${i._id.replace('system.adapter.', '') === selected ? 'selected' : ''}>${esc(i.common?.title || i.common?.name || i._id.replace('system.adapter.', ''))}${i.common?.enabled === false ? ` (${esc(t('disabledInstance'))})` : ''}</option>`).join('')}</select></label><button class="button button-secondary" data-action="export" ${r ? '' : 'disabled'}>${esc(t('export'))}</button></div></header>
- ${err}${notice}<section class="hero" aria-label="${esc(t('problem'))}"><div class="hero-content"><div class="eyebrow">${esc(t('problem'))}</div><h2>${r ? `${r.count} ${esc(t('found'))}` : esc(t('noReport'))}</h2><p>${r ? `${esc(t('lastScan'))}: ${esc(date(r.finishedAt))}` : esc(t('subtitle'))}</p><div class="hero-meta"><span><i class="dot ${active ? 'good' : ''}" aria-hidden="true"></i>${active ? esc(t('scanning')) : `${esc(t('checkedSources'))}: ${r?.sources.length || 0}`}</span>${r ? `<span>${esc(t('coverage'))}: ${coverageBadge(r.coverage)}</span>` : ''}${currentStatus.lastError ? `<span class="badge bad">${esc(t('scanError'))}</span>` : ''}</div>${active ? `<div class="progress" aria-label="${esc(t('scanning'))}"></div>` : ''}</div><div class="hero-action"><button class="button button-primary" data-action="start" ${active || !selected || errorMessage === t('acl') ? 'disabled' : ''}>${active ? esc(t('scanning')) : esc(t('start'))}</button></div></section>
+ ${err}${notice}<section class="hero" aria-label="${esc(t('problem'))}"><div class="hero-content"><div class="eyebrow">${esc(t('problem'))}</div><h2>${r ? `${r.count} ${esc(t('found'))}` : esc(t('noReport'))}</h2><p>${r ? `${esc(t('lastScan'))}: ${esc(date(r.finishedAt))}` : esc(t('subtitle'))}</p><div class="hero-meta"><span><i class="dot ${active ? 'good' : ''}" aria-hidden="true"></i>${active ? esc(t('scanning')) : `${esc(t('checkedSources'))}: ${r?.sources.length || 0}`}</span>${r ? `<span>${esc(t('coverage'))}: ${coverageBadge(r.coverage)}</span>` : ''}${currentStatus.lastError ? `<span class="badge bad">${esc(t('scanError'))}</span>` : ''}</div>${active ? `<div class="progress" aria-label="${esc(t('scanning'))}"></div>` : ''}</div><div class="hero-action"><button class="button button-primary" data-action="start" ${active || targetUsageLoading || !selected || errorMessage === t('acl') ? 'disabled' : ''}>${active ? esc(t('scanning')) : esc(t('start'))}</button></div></section>
  <nav class="nav" aria-label="${esc(t('title'))}">${[
      ['dashboard', 'dashboard'],
      ['findings', 'findings'],
+     ['targetUsage', 'targetUsage'],
      ['history', 'history'],
      ['profiles', 'profiles'],
  ]
@@ -2411,8 +2862,8 @@ function render(): void {
              `<button data-view="${id}" ${activeView === id ? 'aria-current="page"' : ''}>${esc(t(label))}</button>`,
      )
      .join('')}</nav>
- ${activeView === 'dashboard' ? renderDashboard() : activeView === 'findings' ? renderFindings() : activeView === 'history' ? renderHistory() : renderProfiles()}
- ${modalFinding ? renderModal(modalFinding) : ''}`;
+ ${activeView === 'dashboard' ? renderDashboard() : activeView === 'findings' ? renderFindings() : activeView === 'targetUsage' ? renderTargetUsage() : activeView === 'history' ? renderHistory() : renderProfiles()}
+ ${modalFinding ? renderModal(modalFinding) : targetUsageDetailTarget ? renderTargetUsageDialog() : ''}`;
     bind();
     if (focusId) {
         const replacement = document.getElementById(focusId);
@@ -2434,6 +2885,136 @@ function renderDashboard(): string {
         ),
     );
     return `${r.coverage !== 'complete' ? `<div class="alert">${esc(t('partial'))}</div>` : ''}<div class="grid"><section class="card"><div class="card-heading"><h3>${esc(t('sources'))}</h3>${coverageBadge(r.coverage)}</div><div class="stats"><div class="stat"><strong>${esc(String(r.count))}</strong><span>${esc(t('issues'))}</span></div><div class="stat"><strong>${esc(String(r.sources.filter(s => s.coverage === 'complete').length))}/${r.sources.length}</strong><span>${esc(t('checked'))}</span></div><div class="stat"><strong>${esc(String(limited))}</strong><span>${esc(t('partialSources'))}</span></div></div><div class="source-list">${r.sources.map(s => `<div class="source" title="${esc(s.instanceId)}"><span class="dot ${s.coverage === 'complete' ? 'good' : s.coverage === 'error' ? 'bad' : 'warn'}" aria-hidden="true"></span><span class="source-name">${esc(s.sourceId)}</span>${coverageBadge(s.coverage)}</div>`).join('')}</div>${diagnostics.length ? `<details class="coverage-details"><summary>${esc(t('coverage'))}</summary><ul>${diagnostics.map(detail => `<li>${esc(detail)}</li>`).join('')}</ul></details>` : ''}</section><section class="card"><div class="card-heading"><h3>${esc(t('recent'))}</h3><button class="button button-quiet" data-view="findings">${esc(t('all'))}</button></div><div class="finding-list">${renderFindingList(items.slice(0, 5))}</div></section></div>`;
+}
+function targetUsageLocation(location: TargetUsageLocation): string {
+    return (
+        [
+            location.label,
+            location.objectId,
+            location.file,
+            location.project,
+            location.view,
+            location.widget,
+            location.line
+                ? `${t('sourceLineNumber')} ${location.line}${location.column ? `:${location.column}` : ''}`
+                : '',
+            location.path?.length ? JSON.stringify(location.path) : '',
+        ]
+            .filter(Boolean)
+            .join(' · ') || '—'
+    );
+}
+function renderTargetUsage(): string {
+    const result = targetUsageReport;
+    if (!result) {
+        return `<section class="card"><div class="card-heading"><h3>${esc(t('targetUsage'))}</h3><button class="button button-primary" data-action="targetUsage" ${!selected || currentStatus.running || targetUsageLoading ? 'disabled' : ''}>${esc(targetUsageLoading ? t('targetUsageLoading') : t('targetUsageCheck'))}</button></div><p class="muted">${esc(t('targetUsageIntro'))}</p>${currentStatus.running ? `<div class="alert">${esc(t('targetUsageScanRunning'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}${targetUsageLoading ? `<div class="progress" aria-label="${esc(t('targetUsageLoading'))}"></div>` : `<div class="empty">${esc(t('targetUsageAwaiting'))}</div>`}</section>`;
+    }
+
+    const query = targetUsageQuery.trim().toLowerCase();
+    const filtered = result.items.filter(item => {
+        const details = item.references
+            .map(
+                reference => `${reference.sourceId} ${reference.instanceId} ${targetUsageLocation(reference.location)}`,
+            )
+            .join(' ');
+        return (
+            (!targetUsageStatus || item.status === targetUsageStatus) &&
+            (!query || `${item.targetId} ${item.family} ${details}`.toLowerCase().includes(query))
+        );
+    });
+    const pages = Math.max(1, Math.ceil(filtered.length / TARGET_USAGE_PAGE_SIZE));
+    targetUsagePage = Math.min(targetUsagePage, pages - 1);
+    const visible = filtered.slice(
+        targetUsagePage * TARGET_USAGE_PAGE_SIZE,
+        (targetUsagePage + 1) * TARGET_USAGE_PAGE_SIZE,
+    );
+    const counts = result.items.reduce(
+        (total, item) => {
+            total[item.status]++;
+            return total;
+        },
+        { used: 0, 'not-referenced': 0, unknown: 0 },
+    );
+    const rows = visible.length
+        ? visible
+              .map(item => {
+                  const references = item.references
+                      .map(
+                          reference =>
+                              `<div class="finding-location"><strong>${esc(sourceLabel(reference.sourceId))}</strong>${reference.instanceId ? ` · ${esc(reference.instanceId)}` : ''} · ${esc(targetUsageLocation(reference.location))}</div>`,
+                      )
+                      .join('');
+                  const additional = Math.max(0, item.referenceCount - item.references.length);
+                  const statusLabel =
+                      item.status === 'used'
+                          ? t('targetUsageUsed')
+                          : item.status === 'not-referenced'
+                            ? t('targetUsageNotReferenced')
+                            : t('targetUsageUnknown');
+                  return `<button type="button" class="finding-row" data-action="targetUsageDetails" data-target-id="${esc(item.targetId)}" aria-haspopup="dialog"><span class="finding-content"><span class="finding-id">${esc(item.targetId)}</span><span class="finding-location">${esc(item.family === 'alias' ? 'alias.0.*' : '0_userdata.0.*')}</span></span><span class="finding-source">${references || `<span class="finding-instance">—</span>`}${additional ? `<span class="finding-instance">${additional} ${esc(t('targetUsageMoreLocations'))}</span>` : ''}</span><span class="badge finding-outcome ${item.status === 'used' ? 'good' : 'warn'}">${esc(statusLabel)}</span></button>`;
+              })
+              .join('')
+        : `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`;
+    const familyDetails = (['alias', 'user-data'] as const)
+        .map(family => {
+            const detail = result.families[family];
+            const name = family === 'alias' ? 'alias.0.*' : '0_userdata.0.*';
+            const diagnostics = detail.diagnostics
+                .map(code => targetUsageFamilyDiagnostic(code, t('targetUsageStateListLimit')))
+                .join(', ');
+            return `<div class="source"><span class="source-name">${esc(name)}</span>${coverageBadge(detail.coverage)}${diagnostics ? `<span class="finding-instance">${esc(diagnostics)}</span>` : ''}</div>`;
+        })
+        .join('');
+    const sourceDetails = result.sources
+        .map(
+            source =>
+                `<div class="source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'))).join(', '))}</span>` : ''}</div>`,
+        )
+        .join('');
+    return `<section class="card"><div class="card-heading"><div><h3>${esc(t('targetUsage'))}</h3><p class="muted">${esc(t('targetUsageIntro'))}</p></div><button class="button button-primary" data-action="targetUsage" ${!selected || currentStatus.running || targetUsageLoading ? 'disabled' : ''}>${esc(targetUsageLoading ? t('targetUsageLoading') : t('targetUsageCheck'))}</button></div>${result.coverage !== 'complete' ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}<div class="grid"><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageStates'))}</h3>${coverageBadge(result.coverage)}</div><div class="stats"><div class="stat"><strong>${counts.used}</strong><span>${esc(t('targetUsageUsed'))}</span></div><div class="stat"><strong>${counts['not-referenced']}</strong><span>${esc(t('targetUsageNotReferenced'))}</span></div><div class="stat"><strong>${counts.unknown}</strong><span>${esc(t('targetUsageUnknown'))}</span></div></div><div class="source-list">${familyDetails}</div></section><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageSources'))}</h3><span class="muted">${result.sources.length}</span></div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))}</summary><div class="source-list">${sourceDetails || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
+        result.diagnostics.filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
+            .length
+            ? `<ul>${result.diagnostics
+                  .filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
+                  .map(code => `<li>${esc(code)}</li>`)
+                  .join('')}</ul>`
+            : ''
+    }</details></section></div><div class="toolbar"><input class="search" id="targetUsageQuery" type="search" placeholder="${esc(t('targetUsageSearch'))}" value="${esc(targetUsageQuery)}" aria-label="${esc(t('targetUsageSearch'))}"><label class="sr-only" for="targetUsageStatus">${esc(t('targetUsageStatus'))}</label><select class="control" id="targetUsageStatus"><option value="">${esc(t('targetUsageAll'))}</option><option value="used" ${targetUsageStatus === 'used' ? 'selected' : ''}>${esc(t('targetUsageUsed'))}</option><option value="not-referenced" ${targetUsageStatus === 'not-referenced' ? 'selected' : ''}>${esc(t('targetUsageNotReferenced'))}</option><option value="unknown" ${targetUsageStatus === 'unknown' ? 'selected' : ''}>${esc(t('targetUsageUnknown'))}</option></select></div><div class="table-list">${rows}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${filtered.length} · ${esc(t('targetUsagePage'))} ${targetUsagePage + 1}/${pages}</span><div><button class="button button-secondary" data-action="targetUsagePage" data-page="-1" ${targetUsagePage === 0 ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="targetUsagePage" data-page="1" ${targetUsagePage >= pages - 1 ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button></div></div></section>`;
+}
+function renderTargetUsageDialog(): string {
+    const result = targetUsageDetailResponse;
+    const count = result?.referenceCount ?? 0;
+    const pages = Math.max(1, Math.ceil(count / TARGET_USAGE_REFERENCE_PAGE_SIZE));
+    if (result) {
+        targetUsageDetailPage = Math.min(targetUsageDetailPage, pages - 1);
+    }
+    const references = result?.references ?? [];
+    const rows = references
+        .map(
+            reference =>
+                `<div class="usage-reference"><span><span class="finding-source-label">${esc(t('sourceName'))}</span><strong>${esc(sourceLabel(reference.sourceId))}</strong></span><span><span class="finding-source-label">${esc(t('instance'))}</span><strong>${esc(reference.instanceId || '—')}</strong></span><span><span class="finding-source-label">${esc(t('location'))}</span><strong>${esc(targetUsageLocation(reference.location))}</strong></span></div>`,
+        )
+        .join('');
+    const sources = result?.sources
+        .map(
+            source =>
+                `<div class="source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'))).join(', '))}</span>` : ''}</div>`,
+        )
+        .join('');
+    return `<div class="modal-backdrop" data-action="targetUsageBackdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="targetUsageDetailTitle"><div class="dialog-header"><div><h2 id="targetUsageDetailTitle">${esc(t('targetUsageReferenceDetails'))}</h2><div class="finding-id">${esc(targetUsageDetailTarget)}</div></div><button class="close" data-action="close" aria-label="${esc(t('close'))}">×</button></div>${result?.coverage !== 'complete' && result ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageDetailLoading ? `<div class="progress" role="status" aria-label="${esc(t('targetUsageLoading'))}"></div>` : ''}${targetUsageDetailError ? `<div class="alert error" role="alert">${esc(targetUsageDetailError)} <button class="button button-quiet" data-action="targetUsageRetry" ${targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('retry'))}</button></div>` : ''}${
+        result
+            ? `<div class="card-heading"><strong>${esc(t('targetUsageReferenceCount'))}: ${count}</strong>${coverageBadge(result.coverage)}</div>${!targetUsageDetailLoading && !references.length && !targetUsageDetailError ? `<div class="empty">${esc(t('targetUsageNoReferences'))}</div>` : `<div class="table-list">${rows}</div>`}<div class="card-heading" style="margin-top:14px"><span class="muted">${esc(t('targetUsagePage'))} ${targetUsageDetailPage + 1}/${pages}</span><div><button class="button button-secondary" data-action="targetUsageReferencePage" data-page="-1" ${targetUsageDetailPage === 0 || targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="targetUsageReferencePage" data-page="1" ${targetUsageDetailPage >= pages - 1 || targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button></div></div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))}</summary><div class="source-list">${sources || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
+                  result.diagnostics.filter(
+                      code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference',
+                  ).length
+                      ? `<ul>${result.diagnostics
+                            .filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
+                            .map(code => `<li>${esc(code)}</li>`)
+                            .join('')}</ul>`
+                      : ''
+              }</details>`
+            : ''
+    }</section></div>`;
 }
 function renderOutcomeFilter(): string {
     const summary = filters.outcomes.length ? filters.outcomes.map(outcomeLabel).join(', ') : t('outcome');
@@ -2551,6 +3132,11 @@ function renderModal(f: Finding): string {
             ? [secondary.value, loc.path && JSON.stringify(loc.path)].filter(Boolean).join(' · ')
             : location;
     const destination = findingAdminDestination(f);
+    const adminDestinationAction = destination
+        ? opensAdminDestinationInNewTab(destination)
+            ? `<a class="button button-secondary" href="${esc(new URL(destination.hash, window.parent.location.href).href)}" target="_blank" rel="noopener">${esc(t(destination.label))}</a>`
+            : `<button class="button button-secondary" data-action="adminDestination">${esc(t(destination.label))}</button>`
+        : '';
     return `<div class="modal-backdrop" data-action="backdrop">
         <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
             <div class="dialog-header">
@@ -2571,7 +3157,7 @@ function renderModal(f: Finding): string {
                 <dt>${esc(t('kind'))}</dt><dd>${esc(f.kind === 'javascript-target-unconfigured' ? t('javascriptTargetUnconfigured') : f.kind)}</dd>
             </dl>
             ${renderSourceLine(f)}
-            <div class="toolbar">${destination ? `<button class="button button-secondary" data-action="adminDestination">${esc(t(destination.label))}</button>` : ''}${aliasRepairable(f) ? `<button class="button button-secondary" id="repairAliasTarget" data-action="repairAlias" ${currentStatus.running || aliasRepairStatus === 'aliasRepairLoading' || aliasRepairStatus === 'aliasRepairSaving' ? 'disabled' : ''}>${esc(t('repairAlias'))}</button>` : ''}${findingId(f) ? `<button class="button button-secondary" id="copyFindingId" data-action="copy">${esc(t('copy'))}</button>` : ''}<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button></div>
+            <div class="toolbar">${adminDestinationAction}${aliasRepairable(f) ? `<button class="button button-secondary" id="repairAliasTarget" data-action="repairAlias" ${currentStatus.running || aliasRepairStatus === 'aliasRepairLoading' || aliasRepairStatus === 'aliasRepairSaving' ? 'disabled' : ''}>${esc(t('repairAlias'))}</button>` : ''}${findingId(f) ? `<button class="button button-secondary" id="copyFindingId" data-action="copy">${esc(t('copy'))}</button>` : ''}<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button></div>
             ${aliasRepairStatus ? `<p class="copy-status ${aliasRepairError ? 'failure' : ''}" role="${aliasRepairError ? 'alert' : 'status'}">${esc(t(aliasRepairStatus))}</p>` : ''}
             ${copyStatus ? `<p class="copy-status ${copyStatus}" role="${copyStatus === 'failure' ? 'alert' : 'status'}">${esc(t(copyStatus === 'success' ? 'copied' : 'copyFailed'))}</p>` : ''}
         </section>
@@ -2611,6 +3197,20 @@ function bind(): void {
     );
     app.querySelector<HTMLSelectElement>('#instanceSelect')?.addEventListener('change', e => {
         selected = (e.target as HTMLSelectElement).value;
+        targetUsageRevision++;
+        targetUsageReport = undefined;
+        targetUsageLoading = false;
+        targetUsageError = '';
+        targetUsagePage = 0;
+        targetUsageQuery = '';
+        targetUsageStatus = '';
+        targetUsageDetailRevision++;
+        targetUsageDetailTarget = '';
+        targetUsageDetailPage = 0;
+        targetUsageDetailResponse = undefined;
+        targetUsageDetailLoading = false;
+        targetUsageDetailError = '';
+        targetUsageDetailOpener = null;
         modalFinding = undefined;
         modalOpener = null;
         aliasRepairStatus = '';
@@ -2656,6 +3256,16 @@ function bind(): void {
             void loadFindings(true);
         }),
     );
+    app.querySelector<HTMLInputElement>('#targetUsageQuery')?.addEventListener('input', e => {
+        targetUsageQuery = (e.target as HTMLInputElement).value;
+        targetUsagePage = 0;
+        render();
+    });
+    app.querySelector<HTMLSelectElement>('#targetUsageStatus')?.addEventListener('change', e => {
+        targetUsageStatus = (e.target as HTMLSelectElement).value;
+        targetUsagePage = 0;
+        render();
+    });
     app.querySelector<HTMLInputElement>('#profileFile')?.addEventListener(
         'change',
         e => void importFile((e.target as HTMLInputElement).files?.[0]),
@@ -2861,11 +3471,153 @@ async function openAliasPicker(finding: Finding): Promise<void> {
     }
 }
 let searchTimer: number | undefined;
+async function loadTargetUsageReferences(page: number): Promise<void> {
+    const targetId = targetUsageDetailTarget;
+    const instance = selected;
+    if (!targetId) {
+        return;
+    }
+    const revision = ++targetUsageDetailRevision;
+    targetUsageDetailPage = page;
+    targetUsageDetailResponse = undefined;
+    targetUsageDetailLoading = true;
+    targetUsageDetailError = '';
+    render();
+    try {
+        const result = await send<TargetUsageReferencePage>('targetUsageReferences', {
+            targetId,
+            offset: page * TARGET_USAGE_REFERENCE_PAGE_SIZE,
+            limit: TARGET_USAGE_REFERENCE_PAGE_SIZE,
+        });
+        if (revision !== targetUsageDetailRevision || instance !== selected || targetId !== targetUsageDetailTarget) {
+            return;
+        }
+        const lastPage = Math.max(0, Math.ceil(result.referenceCount / TARGET_USAGE_REFERENCE_PAGE_SIZE) - 1);
+        if (page > lastPage) {
+            await loadTargetUsageReferences(lastPage);
+            return;
+        }
+        targetUsageDetailResponse = result;
+    } catch (error) {
+        if (revision !== targetUsageDetailRevision || instance !== selected || targetId !== targetUsageDetailTarget) {
+            return;
+        }
+        const message = error instanceof Error ? error.message : '';
+        targetUsageDetailError =
+            message === 'scan-running' || message === 'usage-running'
+                ? t('targetUsageScanRunning')
+                : message === 'forbidden'
+                  ? t('acl')
+                  : message === 'offline'
+                    ? t('offline')
+                    : t('targetUsageFailure');
+    } finally {
+        if (revision === targetUsageDetailRevision && instance === selected && targetId === targetUsageDetailTarget) {
+            targetUsageDetailLoading = false;
+            render();
+        }
+    }
+}
+function closeTargetUsageDialog(): void {
+    const targetId = targetUsageDetailTarget;
+    targetUsageDetailRevision++;
+    targetUsageDetailTarget = '';
+    targetUsageDetailPage = 0;
+    targetUsageDetailResponse = undefined;
+    targetUsageDetailLoading = false;
+    targetUsageDetailError = '';
+    render();
+    if (targetUsageDetailOpener?.isConnected) {
+        targetUsageDetailOpener.focus();
+    } else if (targetId) {
+        [...app.querySelectorAll<HTMLButtonElement>('[data-action="targetUsageDetails"]')]
+            .find(button => button.dataset.targetId === targetId)
+            ?.focus();
+    }
+    targetUsageDetailOpener = null;
+}
 function debounceFindings(): void {
     clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => void loadFindings(true), 280);
 }
 async function action(name: string, el: HTMLElement, event: MouseEvent): Promise<void> {
+    if (name === 'targetUsageDetails') {
+        const targetId = el.dataset.targetId;
+        if (!targetId) {
+            return;
+        }
+        modalFinding = undefined;
+        targetUsageDetailTarget = targetId;
+        targetUsageDetailPage = 0;
+        targetUsageDetailResponse = undefined;
+        targetUsageDetailError = '';
+        targetUsageDetailOpener = el;
+        void loadTargetUsageReferences(0);
+        app.querySelector<HTMLButtonElement>('.dialog .close')?.focus();
+        return;
+    }
+    if (name === 'targetUsageRetry') {
+        if (!targetUsageDetailLoading && targetUsageDetailTarget) {
+            await loadTargetUsageReferences(targetUsageDetailPage);
+        }
+        return;
+    }
+    if (name === 'targetUsageReferencePage') {
+        if (!targetUsageDetailResponse || targetUsageDetailLoading) {
+            return;
+        }
+        const pageCount = Math.max(
+            1,
+            Math.ceil(targetUsageDetailResponse.referenceCount / TARGET_USAGE_REFERENCE_PAGE_SIZE),
+        );
+        const page = Math.max(0, Math.min(pageCount - 1, targetUsageDetailPage + Number(el.dataset.page || 0)));
+        if (page !== targetUsageDetailPage) {
+            await loadTargetUsageReferences(page);
+        }
+        return;
+    }
+    if (name === 'targetUsagePage') {
+        const resultCount = targetUsageReport?.items.length ?? 0;
+        const pageCount = Math.max(1, Math.ceil(resultCount / TARGET_USAGE_PAGE_SIZE));
+        targetUsagePage = Math.max(0, Math.min(pageCount - 1, targetUsagePage + Number(el.dataset.page || 0)));
+        render();
+        return;
+    }
+    if (name === 'targetUsage') {
+        const instance = selected;
+        const revision = ++targetUsageRevision;
+        targetUsageLoading = true;
+        targetUsageError = '';
+        targetUsageReport = undefined;
+        targetUsagePage = 0;
+        render();
+        try {
+            const result = await send<TargetUsageReport>('targetUsage');
+            if (revision !== targetUsageRevision || instance !== selected) {
+                return;
+            }
+            targetUsageReport = result;
+        } catch (error) {
+            if (revision !== targetUsageRevision || instance !== selected) {
+                return;
+            }
+            const message = error instanceof Error ? error.message : '';
+            targetUsageError =
+                message === 'scan-running' || message === 'usage-running'
+                    ? t('targetUsageScanRunning')
+                    : message === 'forbidden'
+                      ? t('acl')
+                      : message === 'offline'
+                        ? t('offline')
+                        : t('targetUsageFailure');
+        } finally {
+            if (revision === targetUsageRevision && instance === selected) {
+                targetUsageLoading = false;
+                render();
+            }
+        }
+        return;
+    }
     if (name === 'toggleOutcomeFilter') {
         outcomeMenuOpen = !outcomeMenuOpen;
         render();
@@ -2874,6 +3626,10 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
     if (name === 'clearOutcomes') {
         filters.outcomes = [];
         await loadFindings(true);
+        return;
+    }
+    if (name === 'close' && targetUsageDetailTarget) {
+        closeTargetUsageDialog();
         return;
     }
     if (name === 'close') {
@@ -2886,6 +3642,12 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         render();
         modalOpener?.focus();
         modalOpener = null;
+        return;
+    }
+    if (name === 'targetUsageBackdrop') {
+        if (event.target === el) {
+            closeTargetUsageDialog();
+        }
         return;
     }
     if (name === 'backdrop' && event.target !== el) {
@@ -3258,6 +4020,11 @@ function init(): void {
             closeAliasTargetPicker();
             event.preventDefault();
             event.stopPropagation();
+            return;
+        }
+        if (event.key === 'Escape' && targetUsageDetailTarget) {
+            closeTargetUsageDialog();
+            event.preventDefault();
             return;
         }
         if (event.key === 'Escape' && modalFinding) {

@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import type { Candidate, Diagnostic, Extraction, Source, TargetType, Usage } from '../model';
+import type { Candidate, Diagnostic, Extraction, Source, SourceCollectionOptions, TargetType, Usage } from '../model';
 import { diagnostic, enabled, isRecord, makeCandidate, type Obj } from './shared';
 
 const sourceId = 'javascript';
@@ -41,6 +41,53 @@ const objectWrite = new Set([
     'chmodObjectAsync',
     'chownObject',
     'chownObjectAsync',
+]);
+const foreignStateRead = new Set([
+    'getForeignState',
+    'getForeignStateAsync',
+    'getForeignStates',
+    'getForeignStatesAsync',
+]);
+const foreignStateWrite = new Set([
+    'setForeignState',
+    'setForeignStateAsync',
+    'setForeignStateChanged',
+    'setForeignStateChangedAsync',
+    'delForeignState',
+    'delForeignStateAsync',
+]);
+const foreignStateSubscribe = new Set([
+    'subscribeForeignStates',
+    'subscribeForeignStatesAsync',
+    'unsubscribeForeignStates',
+    'unsubscribeForeignStatesAsync',
+]);
+const foreignObjectRead = new Set([
+    'getForeignObject',
+    'getForeignObjectAsync',
+    'getForeignObjects',
+    'getForeignObjectsAsync',
+    'foreignObjectExists',
+]);
+const foreignObjectWrite = new Set([
+    'setForeignObject',
+    'setForeignObjectAsync',
+    'delForeignObject',
+    'delForeignObjectAsync',
+]);
+const foreignObjectSubscribe = new Set([
+    'subscribeForeignObjects',
+    'subscribeForeignObjectsAsync',
+    'unsubscribeForeignObjects',
+    'unsubscribeForeignObjectsAsync',
+]);
+const foreignReferenceApis = new Set([
+    ...foreignStateRead,
+    ...foreignStateWrite,
+    ...foreignStateSubscribe,
+    ...foreignObjectRead,
+    ...foreignObjectWrite,
+    ...foreignObjectSubscribe,
 ]);
 const subscribe = new Set(['on', 'subscribe']);
 
@@ -252,6 +299,9 @@ function isShadowed(name: string, node: ts.Node): boolean {
     return false;
 }
 function resolvedId(id: string, api: string, instance: string): string {
+    if (foreignReferenceApis.has(api)) {
+        return id;
+    }
     if (api === 'createState' || api === 'createStateAsync') {
         return /^(?:javascript\.\d+\.|0_userdata\.0\.|alias\.0\.)/u.test(id) ? id : `${instance}.${id}`;
     }
@@ -261,10 +311,16 @@ function resolvedId(id: string, api: string, instance: string): string {
     return id;
 }
 
-function extractJavascript(instanceId: string, objects: Obj[], budget: JavascriptBudget): Extraction {
+function extractJavascript(
+    instanceId: string,
+    objects: Obj[],
+    budget: JavascriptBudget,
+    targetUsage: boolean,
+): Extraction {
     const candidates: Candidate[] = [];
     const diagnostics: Diagnostic[] = [];
     let coverage: Extraction['coverage'] = 'complete';
+    let usageUncertain = false;
     const addDiagnosticOnce = (code: string): void => {
         if (!diagnostics.some(item => item.code === code)) {
             diagnostics.push(diagnostic(code));
@@ -301,12 +357,58 @@ function extractJavascript(instanceId: string, objects: Obj[], budget: Javascrip
         budget.parsedSourceBytes += sourceBytes;
         const isBlockly = obj.common.engineType === 'Blockly';
         const code = isBlockly ? text.replace(/\n\/\/[^\n]*$/, '') : text;
+        const reserveCandidate = (): boolean => {
+            if (budget.candidateCount >= MAX_JAVASCRIPT_CANDIDATES) {
+                budget.candidateLimitReached = true;
+                coverage = 'partial';
+                addDiagnosticOnce('candidate-limit');
+                return false;
+            }
+            budget.candidateCount++;
+            return true;
+        };
+        const apiLiteralPositions = new Set<string>();
+        const addListedTargets = (): void => {
+            if (!targetUsage || budget.candidateLimitReached) {
+                return;
+            }
+            const pattern =
+                /(?<![\p{L}\p{N}_$.-])(?:alias\.0\.|0_userdata\.0\.)[\p{L}\p{N}_$-]+(?:\.[\p{L}\p{N}_$-]+)*(?![\p{L}\p{N}_$-])/gu;
+            let line = 1;
+            let lineStart = 0;
+            let nextNewline = text.indexOf('\n');
+            for (const match of text.matchAll(pattern)) {
+                const index = match.index;
+                while (nextNewline >= 0 && nextNewline < index) {
+                    line++;
+                    lineStart = nextNewline + 1;
+                    nextNewline = text.indexOf('\n', lineStart);
+                }
+                const column = index - lineStart + 1;
+                const isQuoted = ['"', "'", '`'].includes(text[index - 1] ?? '');
+                if (isQuoted && apiLiteralPositions.has(`${match[0]}\u0000${line}\u0000${column}`)) {
+                    continue;
+                }
+                if (!reserveCandidate()) {
+                    break;
+                }
+                candidates.push(
+                    makeCandidate(sourceId, instanceId, match[0], ['state'], 'read', 'javascript-listed-id', {
+                        objectId: obj._id,
+                        line,
+                        column,
+                        label: isBlockly ? 'generated Blockly code' : undefined,
+                    }),
+                );
+            }
+        };
         const sf = ts.createSourceFile(obj._id, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
         const parseDiagnostics =
             (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
         if (parseDiagnostics.length) {
             coverage = 'partial';
             diagnostics.push(diagnostic('script-parse-error', { objectId: obj._id }));
+            addListedTargets();
             continue;
         }
         const createdIds = new Set<string>();
@@ -325,16 +427,6 @@ function extractJavascript(instanceId: string, objects: Obj[], budget: Javascrip
             ts.forEachChild(node, findCreated);
         };
         findCreated(sf);
-        const reserveCandidate = (): boolean => {
-            if (budget.candidateCount >= MAX_JAVASCRIPT_CANDIDATES) {
-                budget.candidateLimitReached = true;
-                coverage = 'partial';
-                addDiagnosticOnce('candidate-limit');
-                return false;
-            }
-            budget.candidateCount++;
-            return true;
-        };
         const add = (
             id: string,
             node: ts.Node,
@@ -351,6 +443,9 @@ function extractJavascript(instanceId: string, objects: Obj[], budget: Javascrip
                 return;
             }
             const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+            if (targetUsage) {
+                apiLiteralPositions.add(`${targetId}\u0000${line + 1}\u0000${character + 2}`);
+            }
             candidates.push(
                 makeCandidate(
                     sourceId,
@@ -402,22 +497,39 @@ function extractJavascript(instanceId: string, objects: Obj[], budget: Javascrip
                     const args = [...n.arguments];
                     const locationExpr = args[0];
                     const isHistory = name === 'getHistory' || name === 'getHistoryAsync';
-                    const isSubscription = name === 'onObject' || name === 'subscribeObject' || subscribe.has(name);
+                    const isForeignSubscription = foreignStateSubscribe.has(name) || foreignObjectSubscribe.has(name);
+                    const isSubscription =
+                        name === 'onObject' ||
+                        name === 'subscribeObject' ||
+                        subscribe.has(name) ||
+                        isForeignSubscription;
                     const isReferenceCall =
                         stateRead.has(name) ||
                         stateWrite.has(name) ||
                         objectRead.has(name) ||
                         objectWrite.has(name) ||
+                        foreignStateRead.has(name) ||
+                        foreignStateWrite.has(name) ||
+                        foreignObjectRead.has(name) ||
+                        foreignObjectWrite.has(name) ||
                         isSubscription;
                     const isObject =
                         objectRead.has(name) ||
                         objectWrite.has(name) ||
+                        foreignObjectRead.has(name) ||
+                        foreignObjectWrite.has(name) ||
+                        foreignObjectSubscribe.has(name) ||
                         name === 'onObject' ||
                         name === 'subscribeObject';
                     const usage: Usage =
-                        stateWrite.has(name) || objectWrite.has(name) || name === 'setState' || name === 'setStateAsync'
+                        stateWrite.has(name) ||
+                        objectWrite.has(name) ||
+                        foreignStateWrite.has(name) ||
+                        foreignObjectWrite.has(name) ||
+                        name === 'setState' ||
+                        name === 'setStateAsync'
                             ? 'write'
-                            : name.startsWith('on') || name === 'subscribe'
+                            : name.startsWith('on') || name === 'subscribe' || isForeignSubscription
                               ? 'trigger'
                               : 'read';
                     const expected: readonly TargetType[] = isObject ? ['object'] : ['state'];
@@ -427,6 +539,7 @@ function extractJavascript(instanceId: string, objects: Obj[], budget: Javascrip
                             addUnconfigured(n, ['state'], 'read');
                         } else if (ts.isObjectLiteralExpression(locationExpr)) {
                             const result = getIds(locationExpr);
+                            usageUncertain ||= result.hasDynamic;
                             for (const item of result.ids) {
                                 add(item.id, item.node, ['state'], 'read', name);
                                 if (budget.candidateLimitReached) {
@@ -442,6 +555,8 @@ function extractJavascript(instanceId: string, objects: Obj[], budget: Javascrip
                             if (!result.ids.length && !result.unconfigured.length && !result.hasDynamic) {
                                 addUnconfigured(locationExpr, ['state'], 'read');
                             }
+                        } else if (!isUnconfiguredId(locationExpr)) {
+                            usageUncertain = true;
                         }
                     } else if (isReferenceCall) {
                         if (!locationExpr) {
@@ -455,12 +570,15 @@ function extractJavascript(instanceId: string, objects: Obj[], budget: Javascrip
                             const id = literal(locationExpr);
                             if (id !== undefined && !/[*?$()]/.test(id)) {
                                 add(id, locationExpr, expected, usage, name);
+                            } else {
+                                usageUncertain = true;
                             }
                         } else if (
                             ts.isArrayLiteralExpression(locationExpr) ||
                             ts.isObjectLiteralExpression(locationExpr)
                         ) {
                             const result = getIds(locationExpr);
+                            usageUncertain ||= result.hasDynamic;
                             for (const item of result.ids) {
                                 add(item.id, item.node, expected, usage, name);
                                 if (budget.candidateLimitReached) {
@@ -481,6 +599,8 @@ function extractJavascript(instanceId: string, objects: Obj[], budget: Javascrip
                             ) {
                                 addUnconfigured(locationExpr, expected, usage);
                             }
+                        } else {
+                            usageUncertain = true;
                         }
                     }
                 }
@@ -490,13 +610,14 @@ function extractJavascript(instanceId: string, objects: Obj[], budget: Javascrip
             }
         };
         visit(sf);
+        addListedTargets();
     }
-    return { instanceId, coverage, candidates, diagnostics };
+    return { instanceId, coverage, candidates, diagnostics, ...(usageUncertain ? { usageUncertain: true } : {}) };
 }
 
 export const javascriptSource: Source = {
     id: sourceId,
-    async *collect(ctx) {
+    async *collect(ctx, options?: SourceCollectionOptions) {
         let instances: Obj[];
         try {
             instances = await ctx.objects('instance', 'system.adapter.javascript.');
@@ -547,7 +668,7 @@ export const javascriptSource: Source = {
                 );
             });
             try {
-                yield extractJavascript(instanceId, eligible, budget);
+                yield extractJavascript(instanceId, eligible, budget, options?.targetUsage === true);
             } catch {
                 yield {
                     instanceId,

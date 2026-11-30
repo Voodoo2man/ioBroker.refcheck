@@ -115,6 +115,237 @@ void test('JavaScript parses literal API references, preserves inactive scripts 
     assert.ok(refs.every(ref => ref.inactive === true));
 });
 
+void test('JavaScript extracts supported foreign State and Object APIs without adding the instance prefix', async () => {
+    const references = [
+        { call: "getForeignState('alias.0.live');", target: 'alias.0.live', expected: 'state', usage: 'read' },
+        { call: "getForeignStateAsync('remoteState');", target: 'remoteState', expected: 'state', usage: 'read' },
+        {
+            call: "setForeignState('remote.0.setState', 1);",
+            target: 'remote.0.setState',
+            expected: 'state',
+            usage: 'write',
+        },
+        {
+            call: "setForeignStateAsync('remote.0.setStateAsync', 1);",
+            target: 'remote.0.setStateAsync',
+            expected: 'state',
+            usage: 'write',
+        },
+        {
+            call: "setForeignStateChanged('remote.0.setStateChanged', 1);",
+            target: 'remote.0.setStateChanged',
+            expected: 'state',
+            usage: 'write',
+        },
+        {
+            call: "setForeignStateChangedAsync('remote.0.setStateChangedAsync', 1);",
+            target: 'remote.0.setStateChangedAsync',
+            expected: 'state',
+            usage: 'write',
+        },
+        {
+            call: "delForeignState('remote.0.delState');",
+            target: 'remote.0.delState',
+            expected: 'state',
+            usage: 'write',
+        },
+        {
+            call: "delForeignStateAsync('remote.0.delStateAsync');",
+            target: 'remote.0.delStateAsync',
+            expected: 'state',
+            usage: 'write',
+        },
+        {
+            call: "getForeignStates('remote.0.getStates');",
+            target: 'remote.0.getStates',
+            expected: 'state',
+            usage: 'read',
+        },
+        {
+            call: "getForeignStatesAsync('remote.0.getStatesAsync');",
+            target: 'remote.0.getStatesAsync',
+            expected: 'state',
+            usage: 'read',
+        },
+        {
+            call: "subscribeForeignStates('remote.0.subscribeStates');",
+            target: 'remote.0.subscribeStates',
+            expected: 'state',
+            usage: 'trigger',
+        },
+        {
+            call: "subscribeForeignStatesAsync('remote.0.subscribeStatesAsync');",
+            target: 'remote.0.subscribeStatesAsync',
+            expected: 'state',
+            usage: 'trigger',
+        },
+        {
+            call: "unsubscribeForeignStates('remote.0.unsubscribeStates');",
+            target: 'remote.0.unsubscribeStates',
+            expected: 'state',
+            usage: 'trigger',
+        },
+        {
+            call: "unsubscribeForeignStatesAsync('remote.0.unsubscribeStatesAsync');",
+            target: 'remote.0.unsubscribeStatesAsync',
+            expected: 'state',
+            usage: 'trigger',
+        },
+        {
+            call: "getForeignObject('remote.0.getObject');",
+            target: 'remote.0.getObject',
+            expected: 'object',
+            usage: 'read',
+        },
+        {
+            call: "getForeignObjectAsync('remote.0.getObjectAsync');",
+            target: 'remote.0.getObjectAsync',
+            expected: 'object',
+            usage: 'read',
+        },
+        {
+            call: "getForeignObjects('remote.0.getObjects');",
+            target: 'remote.0.getObjects',
+            expected: 'object',
+            usage: 'read',
+        },
+        {
+            call: "getForeignObjectsAsync('remote.0.getObjectsAsync');",
+            target: 'remote.0.getObjectsAsync',
+            expected: 'object',
+            usage: 'read',
+        },
+        {
+            call: "foreignObjectExists('remote.0.objectExists');",
+            target: 'remote.0.objectExists',
+            expected: 'object',
+            usage: 'read',
+        },
+        {
+            call: "setForeignObject('remote.0.setObject', {});",
+            target: 'remote.0.setObject',
+            expected: 'object',
+            usage: 'write',
+        },
+        {
+            call: "setForeignObjectAsync('remote.0.setObjectAsync', {});",
+            target: 'remote.0.setObjectAsync',
+            expected: 'object',
+            usage: 'write',
+        },
+        {
+            call: "delForeignObject('remote.0.delObject');",
+            target: 'remote.0.delObject',
+            expected: 'object',
+            usage: 'write',
+        },
+        {
+            call: "delForeignObjectAsync('remote.0.delObjectAsync');",
+            target: 'remote.0.delObjectAsync',
+            expected: 'object',
+            usage: 'write',
+        },
+        {
+            call: "subscribeForeignObjects('remote.0.subscribeObjects');",
+            target: 'remote.0.subscribeObjects',
+            expected: 'object',
+            usage: 'trigger',
+        },
+        {
+            call: "subscribeForeignObjectsAsync('remote.0.subscribeObjectsAsync');",
+            target: 'remote.0.subscribeObjectsAsync',
+            expected: 'object',
+            usage: 'trigger',
+        },
+        {
+            call: "unsubscribeForeignObjects('remote.0.unsubscribeObjects');",
+            target: 'remote.0.unsubscribeObjects',
+            expected: 'object',
+            usage: 'trigger',
+        },
+        {
+            call: "unsubscribeForeignObjectsAsync('remote.0.unsubscribeObjectsAsync');",
+            target: 'remote.0.unsubscribeObjectsAsync',
+            expected: 'object',
+            usage: 'trigger',
+        },
+    ];
+    const script = javascriptScript(
+        'script.js.foreign-apis',
+        'javascript.2',
+        [...references.map(reference => reference.call), "getState('local');"].join('\n'),
+    );
+    const ctx = context({ instances: ['javascript.2'], objects: [script] });
+    const [extraction] = await collect(javascriptSource, ctx);
+
+    assert.deepEqual(
+        extraction.candidates.map(candidate => [candidate.targetId, candidate.expected[0], candidate.usage]),
+        [
+            ...references.map(({ target, expected, usage }) => [target, expected, usage]),
+            ['javascript.2.local', 'state', 'read'],
+        ],
+    );
+    const report = await scan(ctx, [javascriptSource]);
+    assert.equal(report.coverage, 'complete');
+    assert.ok(report.findings.some(finding => finding.targetId === 'alias.0.live'));
+    assert.ok(report.findings.some(finding => finding.targetId === 'remoteState'));
+    assert.ok(report.findings.some(finding => finding.targetId === 'javascript.2.local'));
+});
+
+void test('JavaScript lists custom IDs once per occurrence across scripts and preserves source locations', async () => {
+    const scripts = [
+        javascriptScript(
+            'script.js.first',
+            'javascript.0',
+            ['// first script', "getState('alias.0.shared');", "const copy = 'alias.0.shared';"].join('\n'),
+        ),
+        javascriptScript(
+            'script.js.second',
+            'javascript.0',
+            ['// second script', "getState('alias.0.shared');", "const copy = 'alias.0.shared';"].join('\n'),
+        ),
+    ];
+    const extractions: Extraction[] = [];
+    for await (const extraction of javascriptSource.collect(
+        context({ instances: ['javascript.0'], objects: scripts }),
+        { targetUsage: true },
+    )) {
+        extractions.push(extraction);
+    }
+
+    assert.equal(extractions.length, 1);
+    assert.deepEqual(
+        extractions[0].candidates.map(candidate => [
+            candidate.kind,
+            candidate.location.objectId,
+            candidate.location.line,
+            candidate.location.column,
+        ]),
+        [
+            ['getState', 'script.js.first', 2, 10],
+            ['javascript-listed-id', 'script.js.first', 3, 15],
+            ['getState', 'script.js.second', 2, 10],
+            ['javascript-listed-id', 'script.js.second', 3, 15],
+        ],
+    );
+});
+
+void test('JavaScript marks wildcard foreign API targets usage-uncertain without affecting normal findings', async () => {
+    const script = javascriptScript(
+        'script.js.foreign-patterns',
+        'javascript.0',
+        ["getForeignStates('alias.0.*');", "getForeignObjects('0_userdata.0.*');"].join('\n'),
+    );
+    const ctx = context({ instances: ['javascript.0'], objects: [script] });
+    const [extraction] = await collect(javascriptSource, ctx);
+
+    assert.equal(extraction.usageUncertain, true);
+    assert.deepEqual(extraction.candidates, []);
+    const report = await scan(ctx, [javascriptSource]);
+    assert.deepEqual(report.findings, []);
+    assert.equal(report.coverage, 'complete');
+});
+
 void test('JavaScript skips oversized UTF-8 scripts before parsing and reports sanitized partial coverage', async () => {
     const source = `getState('demo.0.skipped');\n//${'é'.repeat(1024 * 1024)}`;
     assert.ok(source.length < 2 * 1024 * 1024);
@@ -257,6 +488,18 @@ void test('Blockly checks literal IDs in generated concat subscriptions and igno
         report.findings.map(finding => finding.outcome),
         ['missing'],
     );
+});
+
+void test('JavaScript marks concatenated target IDs usage-uncertain without changing findings', async () => {
+    const script = javascriptScript('script.js.dynamic-target', 'javascript.0', "getState('alias.0.' + suffix);");
+    const ctx = context({ instances: ['javascript.0'], objects: [script] });
+    const [extraction] = await collect(javascriptSource, ctx);
+
+    assert.equal(extraction.usageUncertain, true);
+    assert.deepEqual(extraction.candidates, []);
+    const report = await scan(ctx, [javascriptSource]);
+    assert.deepEqual(report.findings, []);
+    assert.equal(report.coverage, 'complete');
 });
 
 void test('JavaScript ignores variable IDs but reports omitted or empty API targets', async () => {
