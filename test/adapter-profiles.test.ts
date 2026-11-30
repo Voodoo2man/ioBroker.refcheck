@@ -42,6 +42,7 @@ async function queriedPrefixes(source: Source): Promise<string[]> {
             prefixes.push(prefix);
             return Promise.resolve([]);
         },
+        allObjects: () => Promise.resolve({ objects: [], complete: true }),
         object: () => Promise.resolve(null),
         state: () => Promise.resolve(null),
         directory: () => Promise.resolve([]),

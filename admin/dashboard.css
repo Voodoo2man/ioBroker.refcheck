@@ -203,6 +203,34 @@ button {
     color: var(--ink);
     border: 1px solid var(--line);
 }
+.button-danger {
+    background: var(--red);
+    color: #fff;
+    border: 1px solid var(--red);
+}
+.finding-action-groups {
+    display: grid;
+    gap: 0;
+    margin: 14px 0;
+}
+.finding-action-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px;
+    padding: 11px 0;
+}
+.finding-action-group + .finding-action-group {
+    border-top: 1px solid var(--line);
+}
+.finding-action-group:first-child {
+    padding-top: 0;
+}
+.finding-action-group:last-child {
+    padding-bottom: 0;
+}
+.finding-action-group.finding-action-group-destructive {
+    border-top: 1px solid var(--red);
+}
 .hero .button {
     min-width: 145px;
 }
@@ -260,6 +288,12 @@ button {
     gap: 10px;
     margin-bottom: 18px;
 }
+.stats.target-usage-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.stats.target-usage-stats .stat:last-child {
+    grid-column: auto;
+}
 .stat {
     min-width: 0;
     padding: 15px;
@@ -295,6 +329,31 @@ button {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+.source-list.target-usage-source-list {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    align-items: start;
+}
+.source.target-usage-source {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: start;
+    gap: 6px 9px;
+}
+.source.target-usage-source .source-name {
+    min-width: 0;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+}
+.source.target-usage-source .finding-instance {
+    grid-column: 1 / -1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.source-list.target-usage-source-list > .empty {
+    grid-column: 1 / -1;
 }
 .badge {
     display: inline-flex;
@@ -340,6 +399,13 @@ button {
 }
 .finding-row:hover {
     border-color: var(--teal);
+}
+.finding-row.target-usage-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content;
+}
+.finding-row.target-usage-row .finding-outcome {
+    white-space: nowrap;
+    overflow-wrap: normal;
 }
 .finding-id {
     display: block;
@@ -404,6 +470,15 @@ button {
     }
     .finding-content {
         grid-column: 1 / -1;
+    }
+    .finding-row.target-usage-row {
+        grid-template-columns: minmax(0, 1fr) max-content;
+    }
+    .finding-row.target-usage-row .finding-source {
+        grid-column: 1;
+    }
+    .finding-row.target-usage-row .finding-outcome {
+        grid-column: 2;
     }
 }
 .toolbar {
@@ -578,6 +653,11 @@ button {
     padding: 22px;
     box-shadow: 0 24px 80px #0004;
 }
+@media (min-width: 861px) {
+    .dialog.finding-dialog {
+        width: min(920px, 100%);
+    }
+}
 .dialog-header {
     display: flex;
     justify-content: space-between;
@@ -609,10 +689,22 @@ button {
     margin: 0;
     overflow-wrap: anywhere;
 }
+.finding-guidance-disclosure {
+    margin: 18px 0;
+}
+.finding-guidance-disclosure > summary {
+    width: fit-content;
+    color: var(--ink);
+    cursor: pointer;
+    font-weight: 700;
+}
+.finding-guidance-disclosure[open] > summary {
+    margin-bottom: 12px;
+}
 .finding-guidance {
     display: grid;
     gap: 14px;
-    margin: 18px 0;
+    margin: 0;
     padding: 15px 17px;
     border: 1px solid var(--line);
     border-inline-start: 4px solid var(--teal);
@@ -793,6 +885,12 @@ button {
 @media (max-width: 420px) {
     .stats {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .stats.target-usage-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .stats.target-usage-stats .stat:last-child {
+        grid-column: 1 / -1;
     }
     .stat:last-child {
         grid-column: 1 / -1;

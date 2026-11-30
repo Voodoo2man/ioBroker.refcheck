@@ -2,13 +2,21 @@ import { AdminConnection, isPermissionError } from '@iobroker/socket-client';
 import { closeAliasTargetPicker, isAliasTargetPickerOpen, openAliasTargetPicker } from './alias-picker';
 import { formatCoverageDiagnostic } from './coverage-presentation';
 import {
+    aliasDeletionId,
+    enumMemberDetails,
+    enumMemberRemovable,
     findingAdminDestination,
     findingId,
     findingSecondaryField,
     opensAdminDestinationInNewTab,
 } from './finding-actions';
-import { findingGuidanceKeys, findingLabelKey } from './finding-presentation';
-import { targetUsageFamilyDiagnostic, targetUsageSourceDiagnostic } from './target-usage-presentation';
+import { findingActionKey, findingGuidanceKeys, findingLabelKey } from './finding-presentation';
+import {
+    targetUsageFamilyDiagnostic,
+    targetUsageFilterMatches,
+    targetUsageSourceDiagnostic,
+    type TargetUsageFilter,
+} from './target-usage-presentation';
 type Coverage = 'complete' | 'partial' | 'not-installed' | 'skipped' | 'error';
 type Outcome = 'missing' | 'type-conflict' | 'dynamic' | 'unresolved' | 'invalid';
 type FindingLocation = {
@@ -100,34 +108,40 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Reference check',
         subtitle: 'Find and follow broken references across your ioBroker setup.',
         dashboard: 'Overview',
-        targetUsage: 'Custom data point configuration',
+        targetUsage: 'Unused custom data points',
         targetUsageIntro:
-            'Check whether exact IDs under alias.0.* and 0_userdata.0.* are listed in scanned JavaScript/Blockly scripts or found in recognized adapter configuration. This reports stored text and configuration, not runtime access. Results are not saved.',
+            'Check exact IDs under alias.0.* and 0_userdata.0.* in stored common/native object values (including enum members), scanned JavaScript/Blockly scripts, and recognized adapter configuration. The default review list distinguishes “No reference found” from “Unknown”: the first means no exact match in inspected data, not confirmed unused; the second marks a possible reference associated with this data point but not resolved. Use the Referenced filter to inspect found matches. Overall partial coverage is shown separately. This checks stored data, not runtime access. Results are not saved.',
         targetUsageCheck: 'Check configuration',
         targetUsageLoading: 'Checking configuration…',
         targetUsageAwaiting:
             'Run a check to see current objects and the configuration locations where their IDs are found.',
         targetUsageIncomplete:
-            'Source coverage is incomplete. Objects without a found exact ID are unknown, not confirmed absent; listed matches may also be incomplete.',
+            'Overall coverage is partial. An item without an exact match is shown as “No reference found,” not as confirmed unused. “Unknown” marks a possible reference associated with that specific data point but not resolved. Partial coverage is shown separately, and listed matches may also be incomplete.',
         targetUsageDynamicTargetUsage:
-            'Some JavaScript/Blockly IDs are built at runtime (for example, getState(prefix + name)). Those fragments do not identify a concrete full ID; unmatched objects stay unknown when source coverage is uncertain.',
+            'Some JavaScript/Blockly IDs are built at runtime (for example, getState(prefix + name)). A targetless dynamic candidate stays unknown because it may point to an ID that cannot be determined; other items without an exact match show “No reference found”.',
         targetUsageSources: 'Source coverage',
-        targetUsageStates: 'State objects',
-        targetUsageUsed: 'Found in configuration',
-        targetUsageNotReferenced: 'Not found in configuration',
-        targetUsageUnknown: 'Unknown',
-        targetUsageStatus: 'Configuration match',
+        targetUsageStates: 'Review items',
+        targetUsageNotReferenced: 'No reference found',
+        targetUsageUsed: 'Referenced (confirmed)',
+        targetUsageUnknown: 'Unknown (review)',
+        targetUsageNotReferencedBadge: 'No match',
+        targetUsageUsedBadge: 'Referenced',
+        targetUsageUnknownBadge: 'Unclear',
+        targetUsageStatus: 'Reference status',
         targetUsageSearch: 'Search state ID or location…',
-        targetUsageAll: 'All statuses',
+        targetUsageReview: 'Review candidates',
         targetUsagePrevious: 'Previous',
         targetUsageNext: 'Next',
         targetUsagePage: 'Page',
         targetUsageNoStates: 'No state objects are available in the returned result.',
+        targetUsageNoMatches: 'No data points match the selected filter.',
         targetUsageScanRunning: 'Wait for the missing-reference scan to finish before checking configuration.',
         targetUsageFailure: 'The configuration listing check could not be completed.',
         targetUsageMoreLocations: 'more matches',
         targetUsageReferenceDetails: 'Configuration matches for data point',
         targetUsageReferenceCount: 'Known configuration matches',
+        targetUsageObjectConfiguration: 'Object configuration',
+        targetUsageObjectScanIncomplete: 'Object configuration scan is incomplete; some matches may be missing.',
         targetUsageNoReferences: 'No matching IDs were found in the inspected configuration.',
         targetUsageStateListLimit: 'The state list was limited to 2,000 items; counts include only returned items.',
         findings: 'Findings',
@@ -180,6 +194,32 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID copied to clipboard.',
         copyFailed: 'Could not copy the ID. Select and copy it manually from the details above.',
         repairAlias: 'Repair alias target',
+        findingPrimaryActions: 'Fix or open',
+        findingOtherActions: 'Other actions',
+        findingIgnoreActions: 'Ignore',
+        findingDestructiveActions: 'Destructive actions',
+        removeAliasObject: 'Delete alias object',
+        confirmRemoveAliasObject: 'Delete this entire alias object? This cannot be undone.',
+        aliasObjectRemoving: 'Deleting alias object…',
+        aliasObjectSuccess: 'Alias object deleted. A new scan has started.',
+        aliasObjectStale: 'The alias or report changed. Refresh the finding and try again.',
+        aliasObjectFailure: 'Could not delete the alias object. It may have changed; refresh the finding and retry.',
+        aliasObjectForbidden: 'Admin denied the deletion. Sign in with an administrator account and retry.',
+        aliasObjectOffline:
+            'The Admin connection or Refcheck instance is unavailable. Refresh Admin and confirm Refcheck is running.',
+        enumSource: 'Enum',
+        enumMemberError: 'Enum error',
+        enumMember: 'Enum member',
+        meaningEnumMemberMissing:
+            'The IoT enum references a target that no longer exists. The error is on this enum member, not on an IoT device.',
+        actionEnumMemberMissing:
+            'Check the enum ID and member value. If this stale entry is no longer needed, remove only this member below; Refcheck asks for confirmation and rescans.',
+        removeEnumMember: 'Remove stale enum member',
+        confirmRemoveEnumMember: 'Remove this exact member from the enum? This cannot be undone.',
+        enumMemberRemoving: 'Removing enum member…',
+        enumMemberSuccess: 'Stale enum member removed. A new scan has started.',
+        enumMemberStale: 'The report or enum member changed. Refresh the finding and try again.',
+        enumMemberFailure: 'Could not remove this enum member. It may have changed; refresh the finding and retry.',
         aliasPickerTitle: 'Select alias target',
         aliasRepairLoading: 'Loading data points…',
         aliasRepairSaving: 'Updating alias target…',
@@ -238,6 +278,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Usage',
         expected: 'Expected',
         actualType: 'Found type',
+        guidanceToggle: 'Show guidance',
         meaningTitle: 'What does this mean?',
         actionTitle: 'What can I do?',
         meaningMissing:
@@ -308,33 +349,40 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Referenzprüfung',
         subtitle: 'Finde und verfolge fehlerhafte Referenzen in deinem ioBroker-System.',
         dashboard: 'Übersicht',
-        targetUsage: 'Custom-Datenpunkte in Konfiguration',
+        targetUsage: 'Unbenutzte Custom-Datenpunkte',
         targetUsageIntro:
-            'Prüfe, ob exakte IDs unter alias.0.* und 0_userdata.0.* in gescannten JavaScript-/Blockly-Skripten aufgeführt oder in erkannten Adapterkonfigurationen gefunden werden. Das zeigt gespeicherten Text und Konfiguration, nicht die Laufzeitnutzung. Ergebnisse werden nicht gespeichert.',
+            'Prüfe exakte IDs unter alias.0.* und 0_userdata.0.* in gespeicherten common-/native-Werten aller Objekte (einschließlich Enum-Mitgliedern), gescannten JavaScript-/Blockly-Skripten und erkannten Adapterkonfigurationen. Die Standardansicht unterscheidet „Keine Referenz/Verbindung gefunden“ von „Unbekannt“: Ersteres bedeutet, dass in den geprüften Daten kein exakter Treffer vorliegt, nicht dass der Datenpunkt bestätigt unbenutzt ist; Letzteres steht für eine diesem Datenpunkt zugeordnete, aber nicht verifizierte mögliche Referenz. Bestätigte Treffer findest du über den Filter „Verwendet“. Eine teilweise Gesamtabdeckung wird separat angezeigt. Geprüft werden gespeicherte Daten, nicht die Laufzeitnutzung. Ergebnisse werden nicht gespeichert.',
         targetUsageCheck: 'Referenzen prüfen',
         targetUsageLoading: 'Referenzen werden geprüft…',
         targetUsageAwaiting: 'Starte eine Prüfung, um aktuelle Objekte und Fundorte der Referenzen anzuzeigen.',
         targetUsageIncomplete:
-            'Die Quellenabdeckung ist unvollständig. Nicht zugeordnete Objekte sind unbekannt und nicht als ungenutzt bestätigt; auch die angezeigten Referenzen können unvollständig sein.',
+            'Die Gesamtabdeckung ist teilweise. Ohne exakten Treffer wird „Keine Referenz/Verbindung gefunden“ angezeigt, nicht „bestätigt unbenutzt“. „Unbekannt“ kennzeichnet eine diesem Datenpunkt zugeordnete, aber nicht verifizierte mögliche Referenz. Die Teilabdeckung wird separat angezeigt; auch angezeigte Treffer können unvollständig sein.',
         targetUsageDynamicTargetUsage:
-            'Einige JavaScript-/Blockly-Ziel-IDs werden zur Laufzeit zusammengesetzt (z. B. getState(prefix + name)). Prüfe diese Skripte; mögliche Treffer bleiben unbekannt, solange Refcheck keine feste ID ermitteln kann.',
+            'Einige JavaScript-/Blockly-Ziel-IDs werden zur Laufzeit zusammengesetzt (z. B. getState(prefix + name)). Eine dynamische Referenz ohne konkretes Ziel bleibt unbekannt, weil die tatsächliche ID nicht ermittelt werden kann; bei anderen Datenpunkten ohne exakten Treffer wird „Keine Referenz/Verbindung gefunden“ angezeigt.',
         targetUsageSources: 'Quellenabdeckung',
-        targetUsageStates: 'Datenpunkte',
-        targetUsageUsed: 'In Konfiguration gefunden',
-        targetUsageNotReferenced: 'Nicht in Konfiguration gefunden',
-        targetUsageUnknown: 'Unbekannt',
-        targetUsageStatus: 'Konfigurationsfund',
+        targetUsageStates: 'Prüffälle',
+        targetUsageNotReferenced: 'Keine Referenz/Verbindung gefunden',
+        targetUsageUsed: 'Verwendet (bestätigt)',
+        targetUsageUnknown: 'Unbekannt (prüfen)',
+        targetUsageNotReferencedBadge: 'Kein Treffer',
+        targetUsageUsedBadge: 'Verwendet',
+        targetUsageUnknownBadge: 'Unklar',
+        targetUsageStatus: 'Referenzstatus',
         targetUsageSearch: 'Datenpunkt-ID oder Fundort suchen…',
-        targetUsageAll: 'Alle Status',
+        targetUsageReview: 'Prüffälle',
         targetUsagePrevious: 'Zurück',
         targetUsageNext: 'Weiter',
         targetUsagePage: 'Seite',
         targetUsageNoStates: 'Im zurückgegebenen Ergebnis sind keine Datenpunkte vorhanden.',
+        targetUsageNoMatches: 'Keine Datenpunkte entsprechen dem gewählten Filter.',
         targetUsageScanRunning: 'Warte, bis der Scan fehlender Referenzen abgeschlossen ist.',
         targetUsageFailure: 'Die Prüfung der Zielreferenzen konnte nicht abgeschlossen werden.',
         targetUsageMoreLocations: 'weitere Referenzen',
         targetUsageReferenceDetails: 'Referenzen für Datenpunkt',
         targetUsageReferenceCount: 'Bekannte Anzahl der Referenzen',
+        targetUsageObjectConfiguration: 'Objektkonfiguration',
+        targetUsageObjectScanIncomplete:
+            'Die Prüfung der Objektkonfiguration ist unvollständig; einige Treffer können fehlen.',
         targetUsageNoReferences: 'In den geprüften Quellen wurden keine Referenzen gefunden.',
         targetUsageStateListLimit:
             'Die Objektliste wurde auf 2.000 Einträge begrenzt; die Zählung umfasst nur zurückgegebene Einträge.',
@@ -388,6 +436,39 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID wurde in die Zwischenablage kopiert.',
         copyFailed: 'ID konnte nicht kopiert werden. Bitte oben in den Details manuell markieren und kopieren.',
         repairAlias: 'Alias-Ziel korrigieren',
+        findingPrimaryActions: 'Reparatur und Navigation',
+        findingOtherActions: 'Weitere Aktionen',
+        findingIgnoreActions: 'Ignorieren',
+        findingDestructiveActions: 'Löschen',
+        removeAliasObject: 'Alias-Objekt löschen',
+        confirmRemoveAliasObject:
+            'Dieses vollständige Alias-Objekt löschen? Dieser Schritt kann nicht rückgängig gemacht werden.',
+        aliasObjectRemoving: 'Alias-Objekt wird gelöscht…',
+        aliasObjectSuccess: 'Alias-Objekt gelöscht. Ein neuer Scan wurde gestartet.',
+        aliasObjectStale:
+            'Das Alias oder der Bericht hat sich geändert. Aktualisiere den Befund und versuche es erneut.',
+        aliasObjectFailure:
+            'Das Alias-Objekt konnte nicht gelöscht werden. Es wurde möglicherweise geändert; aktualisiere den Befund und versuche es erneut.',
+        aliasObjectForbidden:
+            'Admin hat das Löschen verweigert. Melde dich mit einem Administratorkonto an und versuche es erneut.',
+        aliasObjectOffline:
+            'Die Admin-Verbindung oder die Refcheck-Instanz ist nicht verfügbar. Aktualisiere Admin und prüfe, ob Refcheck läuft.',
+        enumSource: 'Enum',
+        enumMemberError: 'Enum-Fehler',
+        enumMember: 'Enum-Mitglied',
+        meaningEnumMemberMissing:
+            'Das IoT-Enum verweist auf ein Ziel, das nicht mehr existiert. Der Fehler betrifft diesen Enum-Eintrag, nicht ein IoT-Gerät.',
+        actionEnumMemberMissing:
+            'Prüfe Enum-ID und Mitgliedswert. Wenn der veraltete Eintrag nicht mehr benötigt wird, entferne unten genau dieses Mitglied; Refcheck fragt nach Bestätigung und startet einen neuen Scan.',
+        removeEnumMember: 'Veraltetes Enum-Mitglied entfernen',
+        confirmRemoveEnumMember:
+            'Dieses genaue Mitglied aus dem Enum entfernen? Dieser Schritt kann nicht rückgängig gemacht werden.',
+        enumMemberRemoving: 'Enum-Mitglied wird entfernt…',
+        enumMemberSuccess: 'Veraltetes Enum-Mitglied entfernt. Ein neuer Scan wurde gestartet.',
+        enumMemberStale:
+            'Der Bericht oder das Enum-Mitglied wurde geändert. Aktualisiere den Befund und versuche es erneut.',
+        enumMemberFailure:
+            'Enum-Mitglied konnte nicht entfernt werden. Möglicherweise wurde es geändert; aktualisiere den Befund und versuche es erneut.',
         aliasPickerTitle: 'Alias-Ziel auswählen',
         aliasRepairLoading: 'Datenpunkte werden geladen…',
         aliasRepairSaving: 'Alias-Ziel wird angepasst…',
@@ -448,6 +529,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Verwendung',
         expected: 'Erwartet',
         actualType: 'Gefundener Typ',
+        guidanceToggle: 'Hinweise anzeigen',
         meaningTitle: 'Was bedeutet das?',
         actionTitle: 'Was kann ich tun?',
         meaningMissing:
@@ -519,33 +601,40 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Проверка ссылок',
         subtitle: 'Найдите и отслеживайте повреждённые ссылки в вашей системе ioBroker.',
         dashboard: 'Обзор',
-        targetUsage: 'Пользовательские точки данных в конфигурации',
+        targetUsage: 'Неиспользуемые пользовательские точки данных',
         targetUsageIntro:
-            'Проверьте, указаны ли точные ID из alias.0.* и 0_userdata.0.* в проверяемых скриптах JavaScript/Blockly или найдены ли они в распознанной конфигурации адаптера. Это показывает наличие текста и конфигурации, а не использование во время выполнения. Результаты не сохраняются.',
+            'Проверьте точные ID из alias.0.* и 0_userdata.0.* в значениях common/native объектов (включая элементы enum), скриптах JavaScript/Blockly и распознанной конфигурации адаптеров. Список проверки различает «Ссылка не найдена» и «Неизвестно»: первое означает, что в проверенных данных нет точного совпадения, а не подтверждённое отсутствие использования; второе обозначает возможную ссылку на этот объект, которую не удалось проверить. Фильтр «Используется» показывает найденные совпадения. Частичное общее покрытие показывается отдельно. Проверяются сохранённые данные, а не выполнение во время работы. Результаты не сохраняются.',
         targetUsageCheck: 'Проверить ссылки',
         targetUsageLoading: 'Проверка ссылок…',
         targetUsageAwaiting: 'Запустите проверку, чтобы увидеть текущие объекты и места ссылок.',
         targetUsageIncomplete:
-            'Покрытие источников неполное. Для объектов без совпадений статус неизвестен, а не «не используется»; список ссылок также может быть неполным.',
+            'Общее покрытие частичное. Для элемента без точного совпадения отображается «Ссылка не найдена», а не подтверждённое отсутствие использования. Статус «Неизвестно» обозначает возможную ссылку, относящуюся к этому объекту, которую не удалось проверить. Частичное покрытие показано отдельно; список найденных ссылок тоже может быть неполным.',
         targetUsageDynamicTargetUsage:
-            'Некоторые ID JavaScript/Blockly формируются во время выполнения (например, getState(prefix + name)). Проверьте такие скрипты; возможные совпадения останутся неизвестными, если Refcheck не сможет определить буквальный ID.',
+            'Некоторые ID JavaScript/Blockly формируются во время выполнения (например, getState(prefix + name)). Динамический кандидат без конкретной цели остаётся неизвестным, поскольку фактический ID определить нельзя; для остальных элементов без точного совпадения отображается «Ссылка не найдена».',
         targetUsageSources: 'Покрытие источников',
         targetUsageStates: 'Объекты состояний',
-        targetUsageUsed: 'Найдено в конфигурации',
-        targetUsageNotReferenced: 'Не найдено в конфигурации',
+        targetUsageNotReferenced: 'Ссылка не найдена',
+        targetUsageUsed: 'Используется (подтверждено)',
         targetUsageUnknown: 'Неизвестно',
-        targetUsageStatus: 'Совпадение в конфигурации',
+        targetUsageNotReferencedBadge: 'Нет совпадения',
+        targetUsageUsedBadge: 'Используется',
+        targetUsageUnknownBadge: 'Неясно',
+        targetUsageStatus: 'Статус ссылки',
         targetUsageSearch: 'Поиск по ID состояния или месту…',
-        targetUsageAll: 'Все статусы',
+        targetUsageReview: 'Кандидаты для проверки',
         targetUsagePrevious: 'Назад',
         targetUsageNext: 'Далее',
         targetUsagePage: 'Страница',
         targetUsageNoStates: 'В полученном результате нет объектов состояний.',
+        targetUsageNoMatches: 'Нет точек данных, соответствующих выбранному фильтру.',
         targetUsageScanRunning: 'Дождитесь завершения проверки отсутствующих ссылок.',
         targetUsageFailure: 'Не удалось завершить проверку ссылок на объекты.',
         targetUsageMoreLocations: 'других ссылок',
         targetUsageReferenceDetails: 'Ссылки на точку данных',
         targetUsageReferenceCount: 'Количество найденных ссылок',
+        targetUsageObjectConfiguration: 'Конфигурация объектов',
+        targetUsageObjectScanIncomplete:
+            'Проверка конфигурации объектов не завершена; некоторые совпадения могут отсутствовать.',
         targetUsageNoReferences: 'В проверенных источниках ссылки не найдены.',
         targetUsageStateListLimit:
             'Список состояний ограничен 2 000 элементами; подсчёты включают только возвращённые элементы.',
@@ -599,6 +688,35 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID скопирован в буфер обмена.',
         copyFailed: 'Не удалось скопировать ID. Выделите и скопируйте его вручную из сведений выше.',
         repairAlias: 'Исправить цель псевдонима',
+        findingPrimaryActions: 'Исправление и переход',
+        findingOtherActions: 'Другие действия',
+        findingIgnoreActions: 'Игнорировать',
+        findingDestructiveActions: 'Удаление',
+        removeAliasObject: 'Удалить объект псевдонима',
+        confirmRemoveAliasObject: 'Удалить весь этот объект псевдонима? Это действие нельзя отменить.',
+        aliasObjectRemoving: 'Удаление объекта псевдонима…',
+        aliasObjectSuccess: 'Объект псевдонима удалён. Запущено новое сканирование.',
+        aliasObjectStale: 'Псевдоним или отчёт изменился. Обновите результат и повторите попытку.',
+        aliasObjectFailure:
+            'Не удалось удалить объект псевдонима. Возможно, он изменился. Обновите результат и повторите попытку.',
+        aliasObjectForbidden:
+            'Admin запретил удаление. Войдите под учётной записью администратора и повторите попытку.',
+        aliasObjectOffline:
+            'Нет связи с Admin или экземпляр Refcheck недоступен. Обновите Admin и проверьте, запущен ли Refcheck.',
+        enumSource: 'Перечисление',
+        enumMemberError: 'Ошибка перечисления',
+        enumMember: 'Элемент перечисления',
+        meaningEnumMemberMissing:
+            'Перечисление IoT ссылается на цель, которая больше не существует. Ошибка относится к этому элементу перечисления, а не к устройству IoT.',
+        actionEnumMemberMissing:
+            'Проверьте ID перечисления и значение элемента. Если устаревшая запись больше не нужна, удалите только этот элемент ниже; Refcheck запросит подтверждение и повторит сканирование.',
+        removeEnumMember: 'Удалить устаревший элемент перечисления',
+        confirmRemoveEnumMember: 'Удалить именно этот элемент из перечисления? Это действие нельзя отменить.',
+        enumMemberRemoving: 'Удаление элемента перечисления…',
+        enumMemberSuccess: 'Устаревший элемент перечисления удалён. Запущено новое сканирование.',
+        enumMemberStale: 'Отчёт или элемент перечисления изменился. Обновите результат и повторите попытку.',
+        enumMemberFailure:
+            'Не удалось удалить элемент перечисления. Возможно, он изменился; обновите результат и повторите попытку.',
         aliasPickerTitle: 'Выберите цель псевдонима',
         aliasRepairLoading: 'Загрузка точек данных…',
         aliasRepairSaving: 'Обновление цели псевдонима…',
@@ -658,6 +776,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Использование',
         expected: 'Ожидается',
         actualType: 'Найденный тип',
+        guidanceToggle: 'Показать пояснения',
         meaningTitle: 'Что это означает?',
         actionTitle: 'Что можно сделать?',
         meaningMissing:
@@ -728,33 +847,40 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Verificação de referências',
         subtitle: 'Encontre e acompanhe referências quebradas em todo o seu sistema ioBroker.',
         dashboard: 'Visão geral',
-        targetUsage: 'Pontos de dados na configuração',
+        targetUsage: 'Pontos de dados personalizados não utilizados',
         targetUsageIntro:
-            'Verifique se IDs exatos em alias.0.* e 0_userdata.0.* estão listados nos scripts JavaScript/Blockly analisados ou são encontrados em configurações reconhecidas de adaptadores. Isto indica a presença no texto e na configuração guardados, não o uso em tempo de execução. Os resultados não são guardados.',
+            'Verifique IDs exatos de alias.0.* e 0_userdata.0.* nos valores common/native guardados dos objetos (incluindo membros enum), nos scripts JavaScript/Blockly analisados e nas configurações reconhecidas dos adaptadores. A lista de revisão distingue “Nenhuma referência encontrada” de “Desconhecido”: o primeiro significa que não há correspondência exata nos dados verificados, não que o ponto esteja confirmado como não utilizado; o segundo indica uma possível referência associada a este ponto de dados, mas não verificada. Use o filtro Referenciado para ver as correspondências encontradas. A cobertura parcial geral é mostrada separadamente. Verifica dados guardados, não o acesso em tempo de execução. Os resultados não são guardados.',
         targetUsageCheck: 'Verificar referências',
         targetUsageLoading: 'A verificar referências…',
         targetUsageAwaiting: 'Execute uma verificação para ver os objetos atuais e a localização das referências.',
         targetUsageIncomplete:
-            'A cobertura das fontes está incompleta. Os objetos sem correspondência são desconhecidos, não sem uso, e as referências listadas também podem estar incompletas.',
+            'A cobertura geral é parcial. Sem correspondência exata, o item é mostrado como “Nenhuma referência encontrada”, não como confirmado sem uso. “Desconhecido” indica uma possível referência associada a este ponto de dados, mas não verificada. A cobertura parcial é mostrada separadamente; as referências listadas também podem estar incompletas.',
         targetUsageDynamicTargetUsage:
-            'Alguns IDs JavaScript/Blockly são construídos durante a execução (por exemplo, getState(prefix + name)). Inspecione esses scripts; possíveis correspondências permanecem desconhecidas se o Refcheck não conseguir determinar um ID literal.',
+            'Alguns IDs JavaScript/Blockly são construídos durante a execução (por exemplo, getState(prefix + name)). Um candidato dinâmico sem destino concreto permanece desconhecido, pois o ID real não pode ser determinado; para os outros itens sem correspondência exata, aparece “Nenhuma referência encontrada”.',
         targetUsageSources: 'Cobertura das fontes',
         targetUsageStates: 'Estados',
-        targetUsageUsed: 'Encontrado na configuração',
-        targetUsageNotReferenced: 'Não encontrado na configuração',
+        targetUsageNotReferenced: 'Nenhuma referência encontrada',
+        targetUsageUsed: 'Referenciado (confirmado)',
         targetUsageUnknown: 'Desconhecido',
-        targetUsageStatus: 'Correspondência na configuração',
+        targetUsageNotReferencedBadge: 'Sem correspondência',
+        targetUsageUsedBadge: 'Usado',
+        targetUsageUnknownBadge: 'Incerto',
+        targetUsageStatus: 'Estado da referência',
         targetUsageSearch: 'Pesquisar ID do estado ou localização…',
-        targetUsageAll: 'Todos os estados',
+        targetUsageReview: 'Casos para revisão',
         targetUsagePrevious: 'Anterior',
         targetUsageNext: 'Seguinte',
         targetUsagePage: 'Página',
         targetUsageNoStates: 'Não existem estados no resultado devolvido.',
+        targetUsageNoMatches: 'Nenhum ponto de dados corresponde ao filtro selecionado.',
         targetUsageScanRunning: 'Aguarde que a verificação de referências em falta termine.',
         targetUsageFailure: 'Não foi possível concluir a verificação de referências.',
         targetUsageMoreLocations: 'mais referências',
         targetUsageReferenceDetails: 'Referências do ponto de dados',
         targetUsageReferenceCount: 'Número de referências encontradas',
+        targetUsageObjectConfiguration: 'Configuração de objetos',
+        targetUsageObjectScanIncomplete:
+            'A verificação da configuração dos objetos está incompleta; podem faltar correspondências.',
         targetUsageNoReferences: 'Não foram encontradas referências nas fontes verificadas.',
         targetUsageStateListLimit:
             'A lista de estados foi limitada a 2.000 itens; as contagens incluem apenas os itens devolvidos.',
@@ -809,6 +935,35 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID copiado para a área de transferência.',
         copyFailed: 'Não foi possível copiar o ID. Selecione-o e copie-o manualmente nos detalhes acima.',
         repairAlias: 'Corrigir destino do alias',
+        findingPrimaryActions: 'Corrigir ou abrir',
+        findingOtherActions: 'Outras ações',
+        findingIgnoreActions: 'Ignorar',
+        findingDestructiveActions: 'Ações destrutivas',
+        removeAliasObject: 'Eliminar objeto de alias',
+        confirmRemoveAliasObject: 'Eliminar todo este objeto de alias? Esta ação não pode ser anulada.',
+        aliasObjectRemoving: 'A eliminar objeto de alias…',
+        aliasObjectSuccess: 'Objeto de alias eliminado. Foi iniciada uma nova análise.',
+        aliasObjectStale: 'O alias ou o relatório foi alterado. Atualize o resultado e tente novamente.',
+        aliasObjectFailure:
+            'Não foi possível eliminar o objeto de alias. Pode ter sido alterado; atualize o resultado e tente novamente.',
+        aliasObjectForbidden:
+            'O Admin recusou a eliminação. Inicie sessão com uma conta de administrador e tente novamente.',
+        aliasObjectOffline:
+            'A ligação ao Admin ou a instância Refcheck não está disponível. Atualize o Admin e confirme que o Refcheck está em execução.',
+        enumSource: 'Enumeração',
+        enumMemberError: 'Erro de enumeração',
+        enumMember: 'Membro da enumeração',
+        meaningEnumMemberMissing:
+            'A enumeração do IoT referencia um destino que já não existe. O erro está neste membro da enumeração, não num dispositivo IoT.',
+        actionEnumMemberMissing:
+            'Verifique o ID da enumeração e o valor do membro. Se esta entrada obsoleta já não for necessária, remova apenas este membro abaixo; o Refcheck pedirá confirmação e fará uma nova análise.',
+        removeEnumMember: 'Remover membro obsoleto da enumeração',
+        confirmRemoveEnumMember: 'Remover exatamente este membro da enumeração? Esta ação não pode ser anulada.',
+        enumMemberRemoving: 'A remover membro da enumeração…',
+        enumMemberSuccess: 'Membro obsoleto removido. Foi iniciada uma nova análise.',
+        enumMemberStale: 'O relatório ou o membro da enumeração foi alterado. Atualize o resultado e tente novamente.',
+        enumMemberFailure:
+            'Não foi possível remover este membro da enumeração. Pode ter sido alterado; atualize o resultado e tente novamente.',
         aliasPickerTitle: 'Selecionar destino do alias',
         aliasRepairLoading: 'A carregar pontos de dados…',
         aliasRepairSaving: 'A atualizar destino do alias…',
@@ -869,6 +1024,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Utilização',
         expected: 'Esperado',
         actualType: 'Tipo encontrado',
+        guidanceToggle: 'Mostrar orientações',
         meaningTitle: 'O que significa isto?',
         actionTitle: 'O que posso fazer?',
         meaningMissing:
@@ -940,33 +1096,40 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Referentiecontrole',
         subtitle: 'Vind en volg defecte verwijzingen in uw ioBroker-systeem.',
         dashboard: 'Overzicht',
-        targetUsage: 'Aangepaste gegevenspunten in configuraties',
+        targetUsage: 'Ongebruikte aangepaste gegevenspunten',
         targetUsageIntro:
-            'Controleer of exacte ID’s onder alias.0.* en 0_userdata.0.* voorkomen in gescande JavaScript-/Blockly-scripts of worden gevonden in herkende adapterconfiguraties. Dit toont aanwezigheid in opgeslagen tekst en configuratie, niet runtimegebruik. Resultaten worden niet opgeslagen.',
+            'Controleer exacte ID’s onder alias.0.* en 0_userdata.0.* in opgeslagen common-/native-waarden van objecten (inclusief enumleden), gescande JavaScript-/Blockly-scripts en herkende adapterconfiguraties. De standaardlijst onderscheidt “Geen verwijzing gevonden” van “Onbekend”: het eerste betekent dat er geen exacte overeenkomst in de gecontroleerde gegevens is, niet dat het datapunt bevestigd ongebruikt is; het tweede duidt op een mogelijke verwijzing naar dit datapunt die niet kon worden bevestigd. Gebruik de filter Gevonden om treffers te bekijken. De totale gedeeltelijke dekking wordt apart getoond. Dit controleert opgeslagen gegevens, geen runtimegebruik. Resultaten worden niet opgeslagen.',
         targetUsageCheck: 'Referenties controleren',
         targetUsageLoading: 'Referenties controleren…',
         targetUsageAwaiting: 'Start een controle om de huidige objecten en locaties van verwijzingen te bekijken.',
         targetUsageIncomplete:
-            'De brondekking is onvolledig. Niet-gematchte objecten zijn onbekend, niet ongebruikt; ook de getoonde verwijzingen kunnen onvolledig zijn.',
+            'De totale dekking is gedeeltelijk. Zonder exacte overeenkomst wordt “Geen verwijzing gevonden” getoond, niet bevestigd ongebruikt. “Onbekend” duidt op een mogelijke verwijzing naar dit datapunt die niet kon worden bevestigd. Gedeeltelijke dekking wordt apart getoond; ook de getoonde verwijzingen kunnen onvolledig zijn.',
         targetUsageDynamicTargetUsage:
-            'Sommige JavaScript-/Blockly-ID’s worden tijdens runtime samengesteld (bijvoorbeeld getState(prefix + name)). Controleer die scripts; mogelijke overeenkomsten blijven onbekend zolang Refcheck geen letterlijk ID kan bepalen.',
+            'Sommige JavaScript-/Blockly-ID’s worden tijdens runtime samengesteld (bijvoorbeeld getState(prefix + name)). Een dynamische kandidaat zonder concreet doel blijft onbekend omdat de werkelijke ID niet kan worden bepaald; bij andere items zonder exacte overeenkomst wordt “Geen verwijzing gevonden” getoond.',
         targetUsageSources: 'Brondekking',
         targetUsageStates: 'Statusobjecten',
-        targetUsageUsed: 'Gevonden in configuratie',
-        targetUsageNotReferenced: 'Niet gevonden in configuratie',
+        targetUsageNotReferenced: 'Geen verwijzing gevonden',
+        targetUsageUsed: 'Gevonden (bevestigd)',
         targetUsageUnknown: 'Onbekend',
-        targetUsageStatus: 'Configuratiematch',
+        targetUsageNotReferencedBadge: 'Geen treffer',
+        targetUsageUsedBadge: 'Gebruikt',
+        targetUsageUnknownBadge: 'Onzeker',
+        targetUsageStatus: 'Referentiestatus',
         targetUsageSearch: 'Zoek status-ID of locatie…',
-        targetUsageAll: 'Alle statussen',
+        targetUsageReview: 'Te beoordelen gevallen',
         targetUsagePrevious: 'Vorige',
         targetUsageNext: 'Volgende',
         targetUsagePage: 'Pagina',
         targetUsageNoStates: 'Er zijn geen statusobjecten in het resultaat.',
+        targetUsageNoMatches: 'Geen gegevenspunten voldoen aan het geselecteerde filter.',
         targetUsageScanRunning: 'Wacht tot de controle op ontbrekende verwijzingen is voltooid.',
         targetUsageFailure: 'De controle van doelverwijzingen kon niet worden voltooid.',
         targetUsageMoreLocations: 'meer verwijzingen',
         targetUsageReferenceDetails: 'Verwijzingen naar gegevenspunt',
         targetUsageReferenceCount: 'Aantal gevonden verwijzingen',
+        targetUsageObjectConfiguration: 'Objectconfiguratie',
+        targetUsageObjectScanIncomplete:
+            'De controle van objectconfiguratie is onvolledig; sommige treffers kunnen ontbreken.',
         targetUsageNoReferences: 'Er zijn geen verwijzingen gevonden in de gecontroleerde bronnen.',
         targetUsageStateListLimit:
             'De lijst met statusobjecten is beperkt tot 2.000 items; de telling omvat alleen geretourneerde items.',
@@ -1023,6 +1186,35 @@ const TEXT: Record<string, Record<string, string>> = {
         copyFailed:
             'Het ID kon niet worden gekopieerd. Selecteer en kopieer het handmatig uit de bovenstaande details.',
         repairAlias: 'Aliasdoel herstellen',
+        findingPrimaryActions: 'Herstellen of openen',
+        findingOtherActions: 'Overige acties',
+        findingIgnoreActions: 'Negeren',
+        findingDestructiveActions: 'Verwijderen',
+        removeAliasObject: 'Aliasobject verwijderen',
+        confirmRemoveAliasObject: 'Dit volledige aliasobject verwijderen? Dit kan niet ongedaan worden gemaakt.',
+        aliasObjectRemoving: 'Aliasobject verwijderen…',
+        aliasObjectSuccess: 'Aliasobject verwijderd. Er is een nieuwe scan gestart.',
+        aliasObjectStale: 'Het alias of rapport is gewijzigd. Vernieuw de bevinding en probeer het opnieuw.',
+        aliasObjectFailure:
+            'Het aliasobject kan niet worden verwijderd. Het is mogelijk gewijzigd; vernieuw de bevinding en probeer het opnieuw.',
+        aliasObjectForbidden:
+            'Admin heeft de verwijdering geweigerd. Meld u aan met een beheerdersaccount en probeer het opnieuw.',
+        aliasObjectOffline:
+            'De Admin-verbinding of de Refcheck-instantie is niet beschikbaar. Vernieuw Admin en controleer of Refcheck actief is.',
+        enumSource: 'Enum',
+        enumMemberError: 'Enum-fout',
+        enumMember: 'Enum-lid',
+        meaningEnumMemberMissing:
+            'De IoT-enum verwijst naar een doel dat niet meer bestaat. De fout zit in dit enum-lid, niet in een IoT-apparaat.',
+        actionEnumMemberMissing:
+            'Controleer de enum-ID en de waarde van het lid. Is deze verouderde vermelding niet meer nodig, verwijder dan hieronder alleen dit lid; Refcheck vraagt om bevestiging en scant opnieuw.',
+        removeEnumMember: 'Verouderd enum-lid verwijderen',
+        confirmRemoveEnumMember: 'Precies dit lid uit de enum verwijderen? Dit kan niet ongedaan worden gemaakt.',
+        enumMemberRemoving: 'Enum-lid verwijderen…',
+        enumMemberSuccess: 'Verouderd enum-lid verwijderd. Er is een nieuwe scan gestart.',
+        enumMemberStale: 'Het rapport of enum-lid is gewijzigd. Vernieuw de bevinding en probeer het opnieuw.',
+        enumMemberFailure:
+            'Dit enum-lid kan niet worden verwijderd. Het is mogelijk gewijzigd; vernieuw de bevinding en probeer het opnieuw.',
         aliasPickerTitle: 'Aliasdoel selecteren',
         aliasRepairLoading: 'Gegevenspunten laden…',
         aliasRepairSaving: 'Aliasdoel bijwerken…',
@@ -1082,6 +1274,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Gebruik',
         expected: 'Verwacht',
         actualType: 'Gevonden type',
+        guidanceToggle: 'Toelichting tonen',
         meaningTitle: 'Wat betekent dit?',
         actionTitle: 'Wat kan ik doen?',
         meaningMissing:
@@ -1153,34 +1346,41 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Vérification des références',
         subtitle: 'Repérez et suivez les références rompues dans votre installation ioBroker.',
         dashboard: 'Vue d’ensemble',
-        targetUsage: 'Points de données dans la configuration',
+        targetUsage: 'Points de données personnalisés inutilisés',
         targetUsageIntro:
-            'Vérifiez si les ID exacts sous alias.0.* et 0_userdata.0.* figurent dans les scripts JavaScript/Blockly analysés ou sont trouvés dans une configuration d’adaptateur reconnue. Cela indique leur présence dans le texte et la configuration enregistrés, pas leur utilisation à l’exécution. Les résultats ne sont pas sauvegardés.',
+            'Vérifiez les ID exacts sous alias.0.* et 0_userdata.0.* dans les valeurs common/native des objets enregistrés (y compris les membres enum), les scripts JavaScript/Blockly analysés et les configurations reconnues des adaptateurs. La liste distingue « Aucune référence trouvée » de « Inconnu » : le premier signifie qu’aucune correspondance exacte n’a été trouvée dans les données inspectées, pas que le point est confirmé inutilisé ; le second indique une référence possible associée à ce point de données, mais non vérifiée. Utilisez le filtre Référencé pour voir les correspondances trouvées. La couverture globale partielle est indiquée séparément. Les données enregistrées sont vérifiées, pas l’accès à l’exécution. Les résultats ne sont pas sauvegardés.',
         targetUsageCheck: 'Vérifier les références',
         targetUsageLoading: 'Vérification des références…',
         targetUsageAwaiting:
             'Lancez une vérification pour afficher les objets actuels et les emplacements des références.',
         targetUsageIncomplete:
-            'La couverture des sources est incomplète. Les objets sans correspondance sont inconnus, pas inutilisés, et les références affichées peuvent aussi être incomplètes.',
+            'La couverture globale est partielle. Sans correspondance exacte, l’élément est affiché comme « Aucune référence trouvée », et non comme confirmé inutilisé. « Inconnu » indique une référence possible associée à ce point de données, mais non vérifiée. La couverture partielle est indiquée séparément ; les correspondances affichées peuvent aussi être incomplètes.',
         targetUsageDynamicTargetUsage:
-            'Certaines cibles JavaScript/Blockly sont construites à l’exécution (par exemple getState(prefix + name)). Examinez ces scripts ; les correspondances possibles restent inconnues si Refcheck ne peut pas déterminer un ID littéral.',
+            'Certaines cibles JavaScript/Blockly sont construites à l’exécution (par exemple getState(prefix + name)). Un candidat dynamique sans cible concrète reste inconnu, car son ID réel ne peut pas être déterminé ; les autres éléments sans correspondance exacte affichent « Aucune référence trouvée ».',
         targetUsageSources: 'Couverture des sources',
         targetUsageStates: 'Objets d’état',
-        targetUsageUsed: 'Trouvé dans la configuration',
-        targetUsageNotReferenced: 'Introuvable dans la configuration',
+        targetUsageNotReferenced: 'Aucune référence trouvée',
+        targetUsageUsed: 'Référencé (confirmé)',
         targetUsageUnknown: 'Inconnu',
-        targetUsageStatus: 'Correspondance de configuration',
+        targetUsageNotReferencedBadge: 'Aucun résultat',
+        targetUsageUsedBadge: 'Référencé',
+        targetUsageUnknownBadge: 'Incertain',
+        targetUsageStatus: 'État de la référence',
         targetUsageSearch: 'Rechercher un ID d’état ou un emplacement…',
-        targetUsageAll: 'Tous les états',
+        targetUsageReview: 'Éléments à vérifier',
         targetUsagePrevious: 'Précédent',
         targetUsageNext: 'Suivant',
         targetUsagePage: 'Page',
         targetUsageNoStates: 'Aucun objet d’état dans le résultat retourné.',
+        targetUsageNoMatches: 'Aucun point de données ne correspond au filtre sélectionné.',
         targetUsageScanRunning: 'Attendez la fin de l’analyse des références manquantes.',
         targetUsageFailure: 'La vérification des références de cible a échoué.',
         targetUsageMoreLocations: 'autres références',
         targetUsageReferenceDetails: 'Références du point de données',
         targetUsageReferenceCount: 'Nombre de références trouvées',
+        targetUsageObjectConfiguration: 'Configuration d’objet',
+        targetUsageObjectScanIncomplete:
+            'La vérification de la configuration des objets est incomplète ; certaines correspondances peuvent manquer.',
         targetUsageNoReferences: 'Aucune référence n’a été trouvée dans les sources vérifiées.',
         targetUsageStateListLimit:
             'La liste des états a été limitée à 2 000 éléments ; les décomptes ne portent que sur les éléments renvoyés.',
@@ -1236,6 +1436,35 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID copié dans le presse-papiers.',
         copyFailed: 'Impossible de copier l’ID. Sélectionnez-le et copiez-le manuellement dans les détails ci-dessus.',
         repairAlias: 'Corriger la cible de l’alias',
+        findingPrimaryActions: 'Réparer ou ouvrir',
+        findingOtherActions: 'Autres actions',
+        findingIgnoreActions: 'Ignorer',
+        findingDestructiveActions: 'Suppression',
+        removeAliasObject: 'Supprimer l’objet alias',
+        confirmRemoveAliasObject: 'Supprimer cet objet alias dans son intégralité ? Cette action est irréversible.',
+        aliasObjectRemoving: 'Suppression de l’objet alias…',
+        aliasObjectSuccess: 'Objet alias supprimé. Une nouvelle analyse a démarré.',
+        aliasObjectStale: 'L’alias ou le rapport a changé. Actualisez le constat et réessayez.',
+        aliasObjectFailure:
+            'Impossible de supprimer l’objet alias. Il a peut-être changé ; actualisez le constat et réessayez.',
+        aliasObjectForbidden:
+            'Admin a refusé la suppression. Connectez-vous avec un compte administrateur et réessayez.',
+        aliasObjectOffline:
+            'La connexion Admin ou l’instance Refcheck est indisponible. Actualisez Admin et vérifiez que Refcheck est actif.',
+        enumSource: 'Énumération',
+        enumMemberError: 'Erreur d’énumération',
+        enumMember: 'Membre de l’énumération',
+        meaningEnumMemberMissing:
+            'L’énumération IoT référence une cible qui n’existe plus. L’erreur concerne ce membre de l’énumération, pas un appareil IoT.',
+        actionEnumMemberMissing:
+            'Vérifiez l’ID de l’énumération et la valeur du membre. Si cette entrée obsolète n’est plus nécessaire, supprimez uniquement ce membre ci-dessous ; Refcheck demandera confirmation puis relancera l’analyse.',
+        removeEnumMember: 'Supprimer le membre obsolète',
+        confirmRemoveEnumMember: 'Supprimer exactement ce membre de l’énumération ? Cette action est irréversible.',
+        enumMemberRemoving: 'Suppression du membre…',
+        enumMemberSuccess: 'Membre obsolète supprimé. Une nouvelle analyse a démarré.',
+        enumMemberStale: 'Le rapport ou le membre de l’énumération a changé. Actualisez le résultat et réessayez.',
+        enumMemberFailure:
+            'Impossible de supprimer ce membre. Il a peut-être changé ; actualisez le résultat et réessayez.',
         aliasPickerTitle: 'Sélectionner la cible de l’alias',
         aliasRepairLoading: 'Chargement des points de données…',
         aliasRepairSaving: 'Mise à jour de la cible de l’alias…',
@@ -1296,6 +1525,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Utilisation',
         expected: 'Attendu',
         actualType: 'Type trouvé',
+        guidanceToggle: 'Afficher les explications',
         meaningTitle: 'Qu’est-ce que cela signifie ?',
         actionTitle: 'Que puis-je faire ?',
         meaningMissing:
@@ -1367,33 +1597,40 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Controllo dei riferimenti',
         subtitle: 'Trova e segui i riferimenti interrotti nel tuo sistema ioBroker.',
         dashboard: 'Panoramica',
-        targetUsage: 'Punti dati nella configurazione',
+        targetUsage: 'Punti dati personalizzati non utilizzati',
         targetUsageIntro:
-            'Verifica se gli ID esatti in alias.0.* e 0_userdata.0.* sono elencati negli script JavaScript/Blockly analizzati o trovati nelle configurazioni riconosciute degli adattatori. Questo indica la presenza nel testo e nella configurazione salvati, non l’uso durante l’esecuzione. I risultati non vengono salvati.',
+            'Verifica gli ID esatti in alias.0.* e 0_userdata.0.* nei valori common/native salvati degli oggetti (inclusi i membri enum), negli script JavaScript/Blockly analizzati e nelle configurazioni riconosciute degli adattatori. L’elenco distingue “Nessun riferimento trovato” da “Sconosciuto”: il primo indica che non è stata trovata una corrispondenza esatta nei dati controllati, non che il punto sia confermato come inutilizzato; il secondo indica un possibile riferimento associato a questo punto dati, ma non verificato. Usa il filtro Referenziato per visualizzare le corrispondenze trovate. La copertura parziale complessiva è mostrata separatamente. Vengono controllati i dati salvati, non l’accesso in esecuzione. I risultati non vengono salvati.',
         targetUsageCheck: 'Verifica i riferimenti',
         targetUsageLoading: 'Verifica dei riferimenti…',
         targetUsageAwaiting: 'Avvia una verifica per vedere gli oggetti correnti e le posizioni dei riferimenti.',
         targetUsageIncomplete:
-            'La copertura delle fonti è incompleta. Gli oggetti senza corrispondenza sono sconosciuti, non inutilizzati; anche i riferimenti elencati potrebbero essere incompleti.',
+            'La copertura complessiva è parziale. Senza una corrispondenza esatta, l’elemento è mostrato come “Nessun riferimento trovato”, non come confermato inutilizzato. “Sconosciuto” indica un possibile riferimento associato a questo punto dati, ma non verificato. La copertura parziale è mostrata separatamente; anche i riferimenti elencati potrebbero essere incompleti.',
         targetUsageDynamicTargetUsage:
-            'Alcuni ID JavaScript/Blockly sono composti durante l’esecuzione (ad esempio getState(prefix + name)). Controlla questi script; le possibili corrispondenze restano sconosciute se Refcheck non può determinare un ID letterale.',
+            'Alcuni ID JavaScript/Blockly sono composti durante l’esecuzione (ad esempio getState(prefix + name)). Un candidato dinamico senza destinazione concreta resta sconosciuto, perché non è possibile determinare l’ID effettivo; per gli altri elementi senza corrispondenza esatta viene mostrato “Nessun riferimento trovato”.',
         targetUsageSources: 'Copertura delle fonti',
         targetUsageStates: 'Oggetti di stato',
-        targetUsageUsed: 'Trovato nella configurazione',
-        targetUsageNotReferenced: 'Non trovato nella configurazione',
+        targetUsageNotReferenced: 'Nessun riferimento trovato',
+        targetUsageUsed: 'Referenziato (confermato)',
         targetUsageUnknown: 'Sconosciuto',
-        targetUsageStatus: 'Corrispondenza nella configurazione',
+        targetUsageNotReferencedBadge: 'Nessun riscontro',
+        targetUsageUsedBadge: 'Usato',
+        targetUsageUnknownBadge: 'Incerto',
+        targetUsageStatus: 'Stato del riferimento',
         targetUsageSearch: 'Cerca ID dello stato o posizione…',
-        targetUsageAll: 'Tutti gli stati',
+        targetUsageReview: 'Casi da verificare',
         targetUsagePrevious: 'Precedente',
         targetUsageNext: 'Successivo',
         targetUsagePage: 'Pagina',
         targetUsageNoStates: 'Nessun oggetto di stato nel risultato restituito.',
+        targetUsageNoMatches: 'Nessun punto dati corrisponde al filtro selezionato.',
         targetUsageScanRunning: 'Attendi il completamento della scansione dei riferimenti mancanti.',
         targetUsageFailure: 'Impossibile completare la verifica dei riferimenti di destinazione.',
         targetUsageMoreLocations: 'altri riferimenti',
         targetUsageReferenceDetails: 'Riferimenti al punto dati',
         targetUsageReferenceCount: 'Numero di riferimenti trovati',
+        targetUsageObjectConfiguration: 'Configurazione oggetto',
+        targetUsageObjectScanIncomplete:
+            'La verifica della configurazione degli oggetti è incompleta; potrebbero mancare alcune corrispondenze.',
         targetUsageNoReferences: 'Nessun riferimento trovato nelle fonti controllate.',
         targetUsageStateListLimit:
             'L’elenco degli stati è limitato a 2.000 elementi; i conteggi includono solo gli elementi restituiti.',
@@ -1448,6 +1685,35 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID copiato negli appunti.',
         copyFailed: 'Impossibile copiare l’ID. Selezionalo e copialo manualmente dai dettagli qui sopra.',
         repairAlias: 'Correggi destinazione alias',
+        findingPrimaryActions: 'Correggi o apri',
+        findingOtherActions: 'Altre azioni',
+        findingIgnoreActions: 'Ignora',
+        findingDestructiveActions: 'Eliminazione',
+        removeAliasObject: 'Elimina oggetto alias',
+        confirmRemoveAliasObject: 'Eliminare l’intero oggetto alias? Questa operazione non può essere annullata.',
+        aliasObjectRemoving: 'Eliminazione dell’oggetto alias…',
+        aliasObjectSuccess: 'Oggetto alias eliminato. È stata avviata una nuova scansione.',
+        aliasObjectStale: 'L’alias o il rapporto è cambiato. Aggiorna il rilievo e riprova.',
+        aliasObjectFailure:
+            'Impossibile eliminare l’oggetto alias. Potrebbe essere cambiato; aggiorna il rilievo e riprova.',
+        aliasObjectForbidden: 'Admin ha rifiutato l’eliminazione. Accedi con un account amministratore e riprova.',
+        aliasObjectOffline:
+            'La connessione Admin o l’istanza Refcheck non è disponibile. Aggiorna Admin e verifica che Refcheck sia in esecuzione.',
+        enumSource: 'Enum',
+        enumMemberError: 'Errore enum',
+        enumMember: 'Membro enum',
+        meaningEnumMemberMissing:
+            'L’enum IoT fa riferimento a una destinazione che non esiste più. L’errore riguarda questo membro dell’enum, non un dispositivo IoT.',
+        actionEnumMemberMissing:
+            'Controlla l’ID dell’enum e il valore del membro. Se questa voce obsoleta non serve più, rimuovi solo questo membro qui sotto; Refcheck chiederà conferma e avvierà una nuova scansione.',
+        removeEnumMember: 'Rimuovi membro enum obsoleto',
+        confirmRemoveEnumMember:
+            'Rimuovere esattamente questo membro dall’enum? L’operazione non può essere annullata.',
+        enumMemberRemoving: 'Rimozione del membro enum…',
+        enumMemberSuccess: 'Membro enum obsoleto rimosso. È stata avviata una nuova scansione.',
+        enumMemberStale: 'Il report o il membro enum è cambiato. Aggiorna il risultato e riprova.',
+        enumMemberFailure:
+            'Impossibile rimuovere questo membro enum. Potrebbe essere cambiato; aggiorna il risultato e riprova.',
         aliasPickerTitle: 'Seleziona destinazione alias',
         aliasRepairLoading: 'Caricamento dei punti dati…',
         aliasRepairSaving: 'Aggiornamento della destinazione alias…',
@@ -1506,6 +1772,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Utilizzo',
         expected: 'Previsto',
         actualType: 'Tipo trovato',
+        guidanceToggle: 'Mostra le spiegazioni',
         meaningTitle: 'Che cosa significa?',
         actionTitle: 'Che cosa posso fare?',
         meaningMissing:
@@ -1577,34 +1844,41 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Comprobación de referencias',
         subtitle: 'Encuentra y sigue las referencias rotas en todo tu sistema ioBroker.',
         dashboard: 'Resumen',
-        targetUsage: 'Puntos de datos en la configuración',
+        targetUsage: 'Puntos de datos personalizados sin usar',
         targetUsageIntro:
-            'Comprueba si los ID exactos de alias.0.* y 0_userdata.0.* aparecen en scripts JavaScript/Blockly analizados o se encuentran en configuraciones reconocidas de adaptadores. Esto indica su presencia en el texto y la configuración almacenados, no su uso en tiempo de ejecución. Los resultados no se guardan.',
+            'Comprueba los ID exactos de alias.0.* y 0_userdata.0.* en los valores common/native guardados de los objetos (incluidos los miembros enum), en scripts JavaScript/Blockly analizados y en configuraciones reconocidas de adaptadores. La lista distingue «No se encontró ninguna referencia» de «Desconocido»: lo primero significa que no hay una coincidencia exacta en los datos revisados, no que se confirme que el punto no se usa; lo segundo indica una posible referencia asociada a este punto de datos, pero no verificada. Usa el filtro Referenciado para ver las coincidencias encontradas. La cobertura parcial general se muestra por separado. Se comprueban datos guardados, no el acceso en tiempo de ejecución. Los resultados no se guardan.',
         targetUsageCheck: 'Comprobar referencias',
         targetUsageLoading: 'Comprobando referencias…',
         targetUsageAwaiting:
             'Ejecuta una comprobación para ver los objetos actuales y las ubicaciones de las referencias.',
         targetUsageIncomplete:
-            'La cobertura de fuentes es incompleta. Los objetos sin coincidencia son desconocidos, no se consideran sin uso, y las referencias mostradas también pueden estar incompletas.',
+            'La cobertura general es parcial. Si no hay una coincidencia exacta, se muestra «No se encontró ninguna referencia», no como confirmado sin uso. «Desconocido» indica una posible referencia asociada a este punto de datos, pero no verificada. La cobertura parcial se muestra por separado; las referencias mostradas también pueden estar incompletas.',
         targetUsageDynamicTargetUsage:
-            'Algunos ID de JavaScript/Blockly se construyen durante la ejecución (por ejemplo, getState(prefix + name)). Revisa esos scripts; las posibles coincidencias seguirán siendo desconocidas si Refcheck no puede determinar un ID literal.',
+            'Algunos ID de JavaScript/Blockly se construyen durante la ejecución (por ejemplo, getState(prefix + name)). Un candidato dinámico sin destino concreto sigue siendo desconocido porque no se puede determinar el ID real; para los demás elementos sin coincidencia exacta se muestra «No se encontró ninguna referencia».',
         targetUsageSources: 'Cobertura de fuentes',
         targetUsageStates: 'Objetos de estado',
-        targetUsageUsed: 'Encontrado en la configuración',
-        targetUsageNotReferenced: 'No encontrado en la configuración',
+        targetUsageNotReferenced: 'No se encontró ninguna referencia',
+        targetUsageUsed: 'Referenciado (confirmado)',
         targetUsageUnknown: 'Desconocido',
-        targetUsageStatus: 'Coincidencia en la configuración',
+        targetUsageNotReferencedBadge: 'Sin coincidencia',
+        targetUsageUsedBadge: 'Referenciado',
+        targetUsageUnknownBadge: 'Incierto',
+        targetUsageStatus: 'Estado de referencia',
         targetUsageSearch: 'Buscar ID de estado o ubicación…',
-        targetUsageAll: 'Todos los estados',
+        targetUsageReview: 'Casos por revisar',
         targetUsagePrevious: 'Anterior',
         targetUsageNext: 'Siguiente',
         targetUsagePage: 'Página',
         targetUsageNoStates: 'No hay objetos de estado en el resultado devuelto.',
+        targetUsageNoMatches: 'Ningún punto de datos coincide con el filtro seleccionado.',
         targetUsageScanRunning: 'Espera a que termine el análisis de referencias ausentes.',
         targetUsageFailure: 'No se pudo completar la comprobación de referencias de destino.',
         targetUsageMoreLocations: 'más referencias',
         targetUsageReferenceDetails: 'Referencias del punto de datos',
         targetUsageReferenceCount: 'Número de referencias encontradas',
+        targetUsageObjectConfiguration: 'Configuración de objeto',
+        targetUsageObjectScanIncomplete:
+            'La comprobación de la configuración de objetos está incompleta; podrían faltar coincidencias.',
         targetUsageNoReferences: 'No se encontraron referencias en las fuentes revisadas.',
         targetUsageStateListLimit:
             'La lista de estados se limitó a 2.000 elementos; los recuentos incluyen solo los elementos devueltos.',
@@ -1660,6 +1934,37 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID copiado al portapapeles.',
         copyFailed: 'No se pudo copiar el ID. Selecciónalo y cópialo manualmente desde los detalles anteriores.',
         repairAlias: 'Reparar destino del alias',
+        findingPrimaryActions: 'Corregir o abrir',
+        findingOtherActions: 'Otras acciones',
+        findingIgnoreActions: 'Ignorar',
+        findingDestructiveActions: 'Eliminación',
+        removeAliasObject: 'Eliminar objeto de alias',
+        confirmRemoveAliasObject: '¿Eliminar todo este objeto de alias? Esta acción no se puede deshacer.',
+        aliasObjectRemoving: 'Eliminando objeto de alias…',
+        aliasObjectSuccess: 'Objeto de alias eliminado. Se ha iniciado un nuevo análisis.',
+        aliasObjectStale: 'El alias o el informe ha cambiado. Actualiza el hallazgo e inténtalo de nuevo.',
+        aliasObjectFailure:
+            'No se pudo eliminar el objeto de alias. Puede haber cambiado; actualiza el hallazgo e inténtalo de nuevo.',
+        aliasObjectForbidden:
+            'Admin ha rechazado la eliminación. Inicia sesión con una cuenta de administrador e inténtalo de nuevo.',
+        aliasObjectOffline:
+            'La conexión con Admin o la instancia de Refcheck no está disponible. Actualiza Admin y confirma que Refcheck está en ejecución.',
+        enumSource: 'Enumeración',
+        enumMemberError: 'Error de enumeración',
+        enumMember: 'Miembro de la enumeración',
+        meaningEnumMemberMissing:
+            'La enumeración IoT hace referencia a un destino que ya no existe. El error está en este miembro de la enumeración, no en un dispositivo IoT.',
+        actionEnumMemberMissing:
+            'Comprueba el ID de la enumeración y el valor del miembro. Si esta entrada obsoleta ya no es necesaria, elimina solo este miembro abajo; Refcheck pedirá confirmación y volverá a escanear.',
+        removeEnumMember: 'Eliminar miembro obsoleto',
+        confirmRemoveEnumMember:
+            '¿Eliminar exactamente este miembro de la enumeración? Esta acción no se puede deshacer.',
+        enumMemberRemoving: 'Eliminando miembro de la enumeración…',
+        enumMemberSuccess: 'Miembro obsoleto eliminado. Se ha iniciado un nuevo análisis.',
+        enumMemberStale:
+            'El informe o el miembro de la enumeración ha cambiado. Actualiza el resultado e inténtalo de nuevo.',
+        enumMemberFailure:
+            'No se pudo eliminar este miembro. Puede haber cambiado; actualiza el resultado e inténtalo de nuevo.',
         aliasPickerTitle: 'Seleccionar destino del alias',
         aliasRepairLoading: 'Cargando puntos de datos…',
         aliasRepairSaving: 'Actualizando destino del alias…',
@@ -1719,6 +2024,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Uso',
         expected: 'Esperado',
         actualType: 'Tipo encontrado',
+        guidanceToggle: 'Mostrar orientación',
         meaningTitle: '¿Qué significa esto?',
         actionTitle: '¿Qué puedo hacer?',
         meaningMissing:
@@ -1790,33 +2096,40 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Kontrola odwołań',
         subtitle: 'Znajdź i śledź błędne odwołania w całym systemie ioBroker.',
         dashboard: 'Przegląd',
-        targetUsage: 'Niestandardowe punkty danych w konfiguracji',
+        targetUsage: 'Nieużywane niestandardowe punkty danych',
         targetUsageIntro:
-            'Sprawdź, czy dokładne identyfikatory z alias.0.* i 0_userdata.0.* są wymienione w skanowanych skryptach JavaScript/Blockly lub znalezione w rozpoznanych konfiguracjach adapterów. Informuje to o obecności w zapisanym tekście i konfiguracji, a nie o użyciu w czasie działania. Wyniki nie są zapisywane.',
+            'Sprawdź dokładne identyfikatory z alias.0.* i 0_userdata.0.* w zapisanych wartościach common/native obiektów (w tym członkach enum), skanowanych skryptach JavaScript/Blockly oraz rozpoznanych konfiguracjach adapterów. Lista rozróżnia „Nie znaleziono odwołania” i „Nieznany”: pierwsze oznacza brak dokładnego dopasowania w sprawdzonych danych, a nie potwierdzenie, że punkt jest nieużywany; drugie oznacza możliwe odwołanie powiązane z tym punktem danych, którego nie udało się potwierdzić. Filtr Używane pokazuje znalezione odwołania. Ogólne częściowe pokrycie jest pokazywane osobno. Sprawdzane są zapisane dane, nie dostęp w czasie działania. Wyniki nie są zapisywane.',
         targetUsageCheck: 'Sprawdź odwołania',
         targetUsageLoading: 'Sprawdzanie odwołań…',
         targetUsageAwaiting: 'Uruchom sprawdzanie, aby zobaczyć bieżące obiekty i lokalizacje odwołań.',
         targetUsageIncomplete:
-            'Zakres źródeł jest niepełny. Obiekty bez dopasowania mają nieznany status, a nie są uznane za nieużywane; lista odwołań również może być niepełna.',
+            'Ogólne pokrycie jest częściowe. Bez dokładnego dopasowania wyświetlany jest komunikat „Nie znaleziono odwołania”, a nie potwierdzenie braku użycia. Status „Nieznany” oznacza możliwe odwołanie powiązane z tym punktem danych, którego nie udało się potwierdzić. Częściowe pokrycie jest pokazywane osobno; lista znalezionych odwołań też może być niepełna.',
         targetUsageDynamicTargetUsage:
-            'Niektóre identyfikatory JavaScript/Blockly są składane w czasie działania (np. getState(prefix + name)). Sprawdź te skrypty; możliwe dopasowania pozostaną nieznane, jeśli Refcheck nie może ustalić dosłownego identyfikatora.',
+            'Niektóre identyfikatory JavaScript/Blockly są składane w czasie działania (np. getState(prefix + name)). Dynamiczny kandydat bez konkretnego celu pozostaje nieznany, ponieważ nie można ustalić rzeczywistego ID; dla pozostałych elementów bez dokładnego dopasowania wyświetlany jest komunikat „Nie znaleziono odwołania”.',
         targetUsageSources: 'Zakres źródeł',
         targetUsageStates: 'Obiekty stanów',
-        targetUsageUsed: 'Znaleziony w konfiguracji',
-        targetUsageNotReferenced: 'Nie znaleziono w konfiguracji',
+        targetUsageNotReferenced: 'Nie znaleziono odwołania',
+        targetUsageUsed: 'Znaleziono odwołanie (potwierdzone)',
         targetUsageUnknown: 'Nieznany',
-        targetUsageStatus: 'Dopasowanie konfiguracji',
+        targetUsageNotReferencedBadge: 'Brak trafienia',
+        targetUsageUsedBadge: 'Używany',
+        targetUsageUnknownBadge: 'Niejasny',
+        targetUsageStatus: 'Stan odwołania',
         targetUsageSearch: 'Szukaj ID stanu lub lokalizacji…',
-        targetUsageAll: 'Wszystkie stany',
+        targetUsageReview: 'Pozycje do sprawdzenia',
         targetUsagePrevious: 'Poprzednia',
         targetUsageNext: 'Następna',
         targetUsagePage: 'Strona',
         targetUsageNoStates: 'W zwróconym wyniku nie ma obiektów stanów.',
+        targetUsageNoMatches: 'Żaden punkt danych nie pasuje do wybranego filtra.',
         targetUsageScanRunning: 'Poczekaj na zakończenie skanowania brakujących odwołań.',
         targetUsageFailure: 'Nie udało się zakończyć sprawdzania odwołań do obiektów.',
         targetUsageMoreLocations: 'więcej odwołań',
         targetUsageReferenceDetails: 'Odwołania do punktu danych',
         targetUsageReferenceCount: 'Liczba znalezionych odwołań',
+        targetUsageObjectConfiguration: 'Konfiguracja obiektu',
+        targetUsageObjectScanIncomplete:
+            'Sprawdzanie konfiguracji obiektów jest niepełne; niektóre odwołania mogą brakować.',
         targetUsageNoReferences: 'Nie znaleziono odwołań w sprawdzonych źródłach.',
         targetUsageStateListLimit:
             'Lista stanów została ograniczona do 2 000 pozycji; zliczenia obejmują tylko zwrócone pozycje.',
@@ -1871,6 +2184,33 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID skopiowano do schowka.',
         copyFailed: 'Nie udało się skopiować ID. Zaznacz je i skopiuj ręcznie z powyższych szczegółów.',
         repairAlias: 'Napraw cel aliasu',
+        findingPrimaryActions: 'Napraw lub otwórz',
+        findingOtherActions: 'Pozostałe działania',
+        findingIgnoreActions: 'Ignoruj',
+        findingDestructiveActions: 'Usuwanie',
+        removeAliasObject: 'Usuń obiekt aliasu',
+        confirmRemoveAliasObject: 'Usunąć cały ten obiekt aliasu? Tej operacji nie można cofnąć.',
+        aliasObjectRemoving: 'Usuwanie obiektu aliasu…',
+        aliasObjectSuccess: 'Obiekt aliasu został usunięty. Rozpoczęto nowe skanowanie.',
+        aliasObjectStale: 'Alias lub raport uległ zmianie. Odśwież wynik i spróbuj ponownie.',
+        aliasObjectFailure: 'Nie udało się usunąć obiektu aliasu. Mógł ulec zmianie; odśwież wynik i spróbuj ponownie.',
+        aliasObjectForbidden: 'Admin odmówił usunięcia. Zaloguj się na konto administratora i spróbuj ponownie.',
+        aliasObjectOffline:
+            'Połączenie z Admin lub instancja Refcheck są niedostępne. Odśwież Admin i sprawdź, czy Refcheck działa.',
+        enumSource: 'Enum',
+        enumMemberError: 'Błąd enuma',
+        enumMember: 'Element enuma',
+        meaningEnumMemberMissing:
+            'Enum IoT wskazuje cel, który już nie istnieje. Błąd dotyczy tego elementu enuma, a nie urządzenia IoT.',
+        actionEnumMemberMissing:
+            'Sprawdź identyfikator enuma i wartość elementu. Jeśli ten nieaktualny wpis nie jest już potrzebny, usuń poniżej tylko ten element; Refcheck poprosi o potwierdzenie i ponowi skanowanie.',
+        removeEnumMember: 'Usuń nieaktualny element enuma',
+        confirmRemoveEnumMember: 'Usunąć dokładnie ten element z enuma? Tej operacji nie można cofnąć.',
+        enumMemberRemoving: 'Usuwanie elementu enuma…',
+        enumMemberSuccess: 'Nieaktualny element enuma usunięto. Rozpoczęto nowe skanowanie.',
+        enumMemberStale: 'Raport lub element enuma uległ zmianie. Odśwież wynik i spróbuj ponownie.',
+        enumMemberFailure:
+            'Nie udało się usunąć tego elementu enuma. Mógł ulec zmianie; odśwież wynik i spróbuj ponownie.',
         aliasPickerTitle: 'Wybierz cel aliasu',
         aliasRepairLoading: 'Ładowanie punktów danych…',
         aliasRepairSaving: 'Aktualizowanie celu aliasu…',
@@ -1929,6 +2269,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Użycie',
         expected: 'Oczekiwany',
         actualType: 'Znaleziony typ',
+        guidanceToggle: 'Pokaż objaśnienia',
         meaningTitle: 'Co to oznacza?',
         actionTitle: 'Co mogę zrobić?',
         meaningMissing:
@@ -2000,33 +2341,39 @@ const TEXT: Record<string, Record<string, string>> = {
         title: 'Перевірка посилань',
         subtitle: 'Знаходьте й відстежуйте пошкоджені посилання у вашій системі ioBroker.',
         dashboard: 'Огляд',
-        targetUsage: 'Користувацькі точки даних у конфігурації',
+        targetUsage: 'Невикористовувані користувацькі точки даних',
         targetUsageIntro:
-            'Перевірте, чи точні ID з alias.0.* і 0_userdata.0.* перелічені у сканованих скриптах JavaScript/Blockly або знайдені в розпізнаних конфігураціях адаптерів. Це показує наявність у збереженому тексті й конфігурації, а не використання під час виконання. Результати не зберігаються.',
+            'Перевірте точні ID з alias.0.* і 0_userdata.0.* у збережених значеннях common/native об’єктів (зокрема членах enum), сканованих скриптах JavaScript/Blockly та розпізнаних конфігураціях адаптерів. Список розрізняє «Посилання не знайдено» та «Невідомо»: перше означає, що в перевірених даних немає точного збігу, а не підтверджену відсутність використання; друге позначає можливе посилання на цей об’єкт, яке не вдалося перевірити. Фільтр «Використовується» показує знайдені посилання. Загальне часткове охоплення показується окремо. Перевіряються збережені дані, а не доступ під час виконання. Результати не зберігаються.',
         targetUsageCheck: 'Перевірити посилання',
         targetUsageLoading: 'Перевірка посилань…',
         targetUsageAwaiting: 'Запустіть перевірку, щоб переглянути поточні об’єкти та розташування посилань.',
         targetUsageIncomplete:
-            'Охоплення джерел неповне. Статус об’єктів без збігів невідомий, а не «не використовується»; список посилань також може бути неповним.',
+            'Загальне охоплення часткове. За відсутності точного збігу показується «Посилання не знайдено», а не підтвердження, що об’єкт не використовується. «Невідомо» позначає можливе посилання на цей об’єкт, яке не вдалося перевірити. Часткове охоплення показується окремо; список знайдених посилань також може бути неповним.',
         targetUsageDynamicTargetUsage:
-            'Деякі ID JavaScript/Blockly формуються під час виконання (наприклад, getState(prefix + name)). Перевірте ці скрипти; можливі збіги залишаться невідомими, якщо Refcheck не може визначити буквальний ID.',
+            'Деякі ID JavaScript/Blockly формуються під час виконання (наприклад, getState(prefix + name)). Динамічний кандидат без конкретної цілі залишається невідомим, оскільки фактичний ID визначити неможливо; для інших об’єктів без точного збігу показується «Посилання не знайдено».',
         targetUsageSources: 'Охоплення джерел',
         targetUsageStates: 'Об’єкти станів',
-        targetUsageUsed: 'Знайдено в конфігурації',
-        targetUsageNotReferenced: 'Не знайдено в конфігурації',
+        targetUsageNotReferenced: 'Посилання не знайдено',
+        targetUsageUsed: 'Використовується (підтверджено)',
         targetUsageUnknown: 'Невідомо',
-        targetUsageStatus: 'Збіг у конфігурації',
+        targetUsageNotReferencedBadge: 'Немає збігу',
+        targetUsageUsedBadge: 'Використовується',
+        targetUsageUnknownBadge: 'Неясно',
+        targetUsageStatus: 'Стан посилання',
         targetUsageSearch: 'Пошук за ID стану або розташуванням…',
-        targetUsageAll: 'Усі статуси',
+        targetUsageReview: 'Кандидати для перевірки',
         targetUsagePrevious: 'Назад',
         targetUsageNext: 'Далі',
         targetUsagePage: 'Сторінка',
         targetUsageNoStates: 'У повернутому результаті немає об’єктів станів.',
+        targetUsageNoMatches: 'Жодна точка даних не відповідає вибраному фільтру.',
         targetUsageScanRunning: 'Дочекайтеся завершення сканування відсутніх посилань.',
         targetUsageFailure: 'Не вдалося завершити перевірку посилань на об’єкти.',
         targetUsageMoreLocations: 'інші посилання',
         targetUsageReferenceDetails: 'Посилання на точку даних',
         targetUsageReferenceCount: 'Кількість знайдених посилань',
+        targetUsageObjectConfiguration: 'Конфігурація об’єкта',
+        targetUsageObjectScanIncomplete: 'Перевірка конфігурації об’єктів неповна; деякі збіги можуть бути відсутні.',
         targetUsageNoReferences: 'У перевірених джерелах посилань не знайдено.',
         targetUsageStateListLimit:
             'Список станів обмежено 2 000 елементами; підрахунки охоплюють лише повернуті елементи.',
@@ -2080,6 +2427,34 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID скопійовано до буфера обміну.',
         copyFailed: 'Не вдалося скопіювати ID. Виділіть і скопіюйте його вручну з наведених вище відомостей.',
         repairAlias: 'Виправити ціль псевдоніма',
+        findingPrimaryActions: 'Виправити або відкрити',
+        findingOtherActions: 'Інші дії',
+        findingIgnoreActions: 'Ігнорувати',
+        findingDestructiveActions: 'Видалення',
+        removeAliasObject: 'Видалити об’єкт псевдоніма',
+        confirmRemoveAliasObject: 'Видалити весь цей об’єкт псевдоніма? Цю дію неможливо скасувати.',
+        aliasObjectRemoving: 'Видалення об’єкта псевдоніма…',
+        aliasObjectSuccess: 'Об’єкт псевдоніма видалено. Запущено нове сканування.',
+        aliasObjectStale: 'Псевдонім або звіт змінився. Оновіть результат і спробуйте ще раз.',
+        aliasObjectFailure:
+            'Не вдалося видалити об’єкт псевдоніма. Можливо, він змінився; оновіть результат і спробуйте ще раз.',
+        aliasObjectForbidden: 'Admin відмовив у видаленні. Увійдіть як адміністратор і спробуйте ще раз.',
+        aliasObjectOffline:
+            'З’єднання з Admin або екземпляр Refcheck недоступні. Оновіть Admin і перевірте, чи запущений Refcheck.',
+        enumSource: 'Перелік',
+        enumMemberError: 'Помилка переліку',
+        enumMember: 'Елемент переліку',
+        meaningEnumMemberMissing:
+            'Перелік IoT посилається на ціль, якої більше не існує. Помилка стосується цього елемента переліку, а не пристрою IoT.',
+        actionEnumMemberMissing:
+            'Перевірте ID переліку та значення елемента. Якщо цей застарілий запис більше не потрібен, видаліть нижче лише цей елемент; Refcheck попросить підтвердження та запустить повторне сканування.',
+        removeEnumMember: 'Видалити застарілий елемент переліку',
+        confirmRemoveEnumMember: 'Видалити саме цей елемент із переліку? Цю дію не можна скасувати.',
+        enumMemberRemoving: 'Видалення елемента переліку…',
+        enumMemberSuccess: 'Застарілий елемент переліку видалено. Запущено нове сканування.',
+        enumMemberStale: 'Звіт або елемент переліку змінився. Оновіть результат і повторіть спробу.',
+        enumMemberFailure:
+            'Не вдалося видалити цей елемент. Можливо, він змінився; оновіть результат і повторіть спробу.',
         aliasPickerTitle: 'Виберіть ціль псевдоніма',
         aliasRepairLoading: 'Завантаження точок даних…',
         aliasRepairSaving: 'Оновлення цілі псевдоніма…',
@@ -2139,6 +2514,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: 'Використання',
         expected: 'Очікується',
         actualType: 'Знайдений тип',
+        guidanceToggle: 'Показати пояснення',
         meaningTitle: 'Що це означає?',
         actionTitle: 'Що можна зробити?',
         meaningMissing:
@@ -2209,32 +2585,39 @@ const TEXT: Record<string, Record<string, string>> = {
         title: '引用检查',
         subtitle: '查找并跟踪 ioBroker 系统中的失效引用。',
         dashboard: '概览',
-        targetUsage: '配置中的自定义数据点',
+        targetUsage: '未使用的自定义数据点',
         targetUsageIntro:
-            '检查 alias.0.* 和 0_userdata.0.* 下的精确 ID 是否列在已扫描的 JavaScript/Blockly 脚本中，或是否出现在已识别的适配器配置中。这表示保存的文本和配置中存在该 ID，并不表示运行时会访问它。结果不会保存。',
+            '检查 alias.0.* 和 0_userdata.0.* 下的精确 ID 是否出现在对象已保存的 common/native 值（包括枚举成员）、已扫描的 JavaScript/Blockly 脚本或已识别的适配器配置中。默认列表区分“未找到引用”和“未知”：前者表示在已检查的数据中没有精确匹配，并不代表已确认未使用；后者表示与该数据点相关但尚未验证的可能引用。使用“已引用”筛选器查看找到的匹配项。总体覆盖不完整时会单独显示警告。检查的是保存的数据，而不是运行时访问。结果不会保存。',
         targetUsageCheck: '检查引用',
         targetUsageLoading: '正在检查引用…',
         targetUsageAwaiting: '运行检查以查看当前对象及引用位置。',
-        targetUsageIncomplete: '来源覆盖范围不完整。未匹配的对象状态未知，而非未使用；显示的引用也可能不完整。',
+        targetUsageIncomplete:
+            '总体覆盖不完整。没有精确匹配时显示“未找到引用”，而不是已确认未使用。“未知”表示与该数据点相关但尚未验证的可能引用。总体覆盖不完整时会单独显示警告；已列出的引用也可能不完整。',
         targetUsageDynamicTargetUsage:
-            '部分 JavaScript/Blockly ID 在运行时生成（例如 getState(prefix + name)）。请检查这些脚本；如果 Refcheck 无法确定字面 ID，可能匹配的数据点将保持未知。',
+            '部分 JavaScript/Blockly ID 在运行时生成（例如 getState(prefix + name)）。没有具体目标的动态候选仍标记为未知，因为无法确定实际 ID；其他没有精确匹配的对象显示“未找到引用”。',
         targetUsageSources: '来源覆盖范围',
         targetUsageStates: '状态对象',
-        targetUsageUsed: '在配置中找到',
-        targetUsageNotReferenced: '在配置中未找到',
+        targetUsageNotReferenced: '未找到引用',
+        targetUsageUsed: '已找到引用（已确认）',
         targetUsageUnknown: '未知',
-        targetUsageStatus: '配置匹配状态',
+        targetUsageNotReferencedBadge: '未匹配',
+        targetUsageUsedBadge: '已引用',
+        targetUsageUnknownBadge: '不明确',
+        targetUsageStatus: '引用状态',
         targetUsageSearch: '搜索状态 ID 或位置…',
-        targetUsageAll: '所有状态',
+        targetUsageReview: '待检查项',
         targetUsagePrevious: '上一页',
         targetUsageNext: '下一页',
         targetUsagePage: '页',
         targetUsageNoStates: '返回结果中没有状态对象。',
+        targetUsageNoMatches: '没有数据点符合所选筛选条件。',
         targetUsageScanRunning: '请等待缺失引用扫描完成后再检查目标。',
         targetUsageFailure: '无法完成目标引用检查。',
         targetUsageMoreLocations: '个其他引用',
         targetUsageReferenceDetails: '数据点引用',
         targetUsageReferenceCount: '已知引用数量',
+        targetUsageObjectConfiguration: '对象配置',
+        targetUsageObjectScanIncomplete: '对象配置检查未完成，可能遗漏部分匹配项。',
         targetUsageNoReferences: '在已检查的来源中未找到引用。',
         targetUsageStateListLimit: '状态列表最多返回 2,000 项；计数仅包含已返回的项目。',
         findings: '检查结果',
@@ -2287,6 +2670,30 @@ const TEXT: Record<string, Record<string, string>> = {
         copied: 'ID 已复制到剪贴板。',
         copyFailed: '无法复制 ID。请在上方详情中手动选择并复制。',
         repairAlias: '修复别名目标',
+        findingPrimaryActions: '修复或打开',
+        findingOtherActions: '其他操作',
+        findingIgnoreActions: '忽略',
+        findingDestructiveActions: '删除操作',
+        removeAliasObject: '删除别名对象',
+        confirmRemoveAliasObject: '确定删除整个别名对象吗？此操作无法撤销。',
+        aliasObjectRemoving: '正在删除别名对象…',
+        aliasObjectSuccess: '别名对象已删除。已启动新的扫描。',
+        aliasObjectStale: '别名或报告已更改。请刷新此问题并重试。',
+        aliasObjectFailure: '无法删除别名对象。它可能已更改；请刷新此问题并重试。',
+        aliasObjectForbidden: 'Admin 拒绝了删除操作。请使用管理员帐户登录后重试。',
+        aliasObjectOffline: 'Admin 连接或 Refcheck 实例不可用。请刷新 Admin 并确认 Refcheck 正在运行。',
+        enumSource: '枚举',
+        enumMemberError: '枚举错误',
+        enumMember: '枚举成员',
+        meaningEnumMemberMissing: 'IoT 枚举引用了一个已不存在的目标。错误位于该枚举成员，而不是某个 IoT 设备。',
+        actionEnumMemberMissing:
+            '检查枚举 ID 和成员值。如果不再需要此过期条目，请在下方仅删除该成员；Refcheck 会要求确认并重新扫描。',
+        removeEnumMember: '删除过期枚举成员',
+        confirmRemoveEnumMember: '确定从枚举中删除这个成员吗？此操作无法撤销。',
+        enumMemberRemoving: '正在删除枚举成员…',
+        enumMemberSuccess: '已删除过期枚举成员。已启动新的扫描。',
+        enumMemberStale: '报告或枚举成员已更改。请刷新结果并重试。',
+        enumMemberFailure: '无法删除此枚举成员。它可能已更改；请刷新结果并重试。',
         aliasPickerTitle: '选择别名目标',
         aliasRepairLoading: '正在加载数据点…',
         aliasRepairSaving: '正在更新别名目标…',
@@ -2342,6 +2749,7 @@ const TEXT: Record<string, Record<string, string>> = {
         usage: '用途',
         expected: '预期类型',
         actualType: '找到的类型',
+        guidanceToggle: '显示说明',
         meaningTitle: '这是什么意思？',
         actionTitle: '我可以怎么做？',
         meaningMissing: '扫描时未找到具有此 ID 的对象。如果此活动引用应指向本地对象，则它可能已失效。',
@@ -2434,7 +2842,7 @@ let targetUsageError = '';
 let targetUsageRevision = 0;
 let targetUsagePage = 0;
 let targetUsageQuery = '';
-let targetUsageStatus = '';
+let targetUsageStatus: TargetUsageFilter = 'review';
 let targetUsageDetailTarget = '';
 let targetUsageDetailPage = 0;
 let targetUsageDetailResponse: TargetUsageReferencePage | undefined;
@@ -2450,6 +2858,10 @@ let sourceLineResult: { key: string; data?: SourceLineResponse; failed?: boolean
 let copyStatus: 'success' | 'failure' | '' = '';
 let aliasRepairStatus = '';
 let aliasRepairNotice = '';
+let enumMemberStatus = '';
+let enumMemberNotice = '';
+let aliasObjectStatus = '';
+let aliasObjectNotice = '';
 let sourceProfiles: {
     builtIn: string[];
     automatic: string[];
@@ -2473,7 +2885,7 @@ const previewFixtures: { status: Status; findings: Finding[] } = {
             startedAt: Date.now() - 3600000,
             finishedAt: Date.now() - 3000000,
             coverage: 'partial',
-            count: 5,
+            count: 7,
             sources: SOURCES.map((sourceId, i) => ({
                 sourceId,
                 instanceId: `system.adapter.${sourceId}.0`,
@@ -2555,7 +2967,18 @@ const previewFixtures: { status: Status; findings: Finding[] } = {
             expected: ['state'],
             usage: 'link',
             kind: 'alias-target-unconfigured',
-            location: { objectId: 'alias.0.unconfigured' },
+            location: { objectId: 'alias.0.unconfigured', path: ['common', 'alias', 'id'] },
+        },
+        {
+            key: 'iot:enum-member:missing',
+            outcome: 'missing',
+            sourceId: 'iot',
+            instanceId: 'iot.0',
+            targetId: 'device.0.missing',
+            expected: ['state'],
+            usage: 'enum member',
+            kind: 'enum-member',
+            location: { objectId: 'enum.rooms.küche', path: ['common', 'members', 2] },
         },
     ],
 };
@@ -2644,12 +3067,28 @@ function sourceLabel(id: string): string {
     if (id === 'alias') {
         return t('aliases');
     }
+    if (id === 'object-configuration' || id === 'object') {
+        return t('targetUsageObjectConfiguration');
+    }
+    if (id === 'enum-reference') {
+        return t('enumSource');
+    }
     return Object.hasOwn(SOURCE_NAMES, id) ? SOURCE_NAMES[id] : id;
 }
 function findingSource(f: Finding): string {
+    if (f.kind === 'enum-member') {
+        return t('enumSource');
+    }
     return f.sourceId === 'javascript' && f.location.label === 'generated Blockly code'
         ? 'JavaScript / Blockly'
         : sourceLabel(f.sourceId);
+}
+function findingKind(f: Finding): string {
+    return f.kind === 'enum-member'
+        ? t('enumMember')
+        : f.kind === 'javascript-target-unconfigured'
+          ? t('javascriptTargetUnconfigured')
+          : f.kind;
 }
 function locationLabel(location: FindingLocation): string | undefined {
     return location.label === 'generated Blockly code' ? t('generatedBlockly') : location.label;
@@ -2718,6 +3157,12 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
         found.sort(compareFindings);
         const offset = Number(args.offset || 0);
         return { total: found.length, items: found.slice(offset, offset + Number(args.limit || 100)) } as T;
+    }
+    if (action === 'removeAlias') {
+        const aliasId = previewFixtures.findings.find(f => f.key === args.key)?.location.objectId;
+        previewFixtures.findings = previewFixtures.findings.filter(f => f.key !== args.key);
+        previewFixtures.status.report!.count = previewFixtures.findings.length;
+        return { aliasId } as T;
     }
     if (action === 'javascriptSourceLine') {
         const dynamic = args.key === 'script:dynamic:1';
@@ -2846,7 +3291,8 @@ function render(): void {
     const err = errorMessage
         ? `<div class="alert ${errorMessage === t('acl') || errorMessage === t('offline') ? 'error' : ''}" role="alert">${esc(errorMessage)} <button class="button button-quiet" data-action="retry">${esc(t('retry'))}</button></div>`
         : '';
-    const notice = aliasRepairNotice ? `<div class="alert" role="status">${esc(aliasRepairNotice)}</div>` : '';
+    const noticeText = enumMemberNotice || aliasRepairNotice || aliasObjectNotice;
+    const notice = noticeText ? `<div class="alert" role="status">${esc(noticeText)}</div>` : '';
     const active = currentStatus.running;
     app.innerHTML = `<header class="topbar"><img class="brand-icon" src="${preview ? '../admin/refcheck.svg' : 'refcheck.svg'}" alt=""><div class="brand"><h1>${esc(t('title'))}</h1><p>${esc(t('subtitle'))}</p></div><div class="top-actions"><label class="instance-picker"><span>${esc(t('instance'))}</span><select id="instanceSelect" aria-label="${esc(t('settings'))}" ${instances.length < 2 ? 'disabled' : ''}>${instances.map(i => `<option value="${esc(i._id.replace('system.adapter.', ''))}" ${i._id.replace('system.adapter.', '') === selected ? 'selected' : ''}>${esc(i.common?.title || i.common?.name || i._id.replace('system.adapter.', ''))}${i.common?.enabled === false ? ` (${esc(t('disabledInstance'))})` : ''}</option>`).join('')}</select></label><button class="button button-secondary" data-action="export" ${r ? '' : 'disabled'}>${esc(t('export'))}</button></div></header>
  ${err}${notice}<section class="hero" aria-label="${esc(t('problem'))}"><div class="hero-content"><div class="eyebrow">${esc(t('problem'))}</div><h2>${r ? `${r.count} ${esc(t('found'))}` : esc(t('noReport'))}</h2><p>${r ? `${esc(t('lastScan'))}: ${esc(date(r.finishedAt))}` : esc(t('subtitle'))}</p><div class="hero-meta"><span><i class="dot ${active ? 'good' : ''}" aria-hidden="true"></i>${active ? esc(t('scanning')) : `${esc(t('checkedSources'))}: ${r?.sources.length || 0}`}</span>${r ? `<span>${esc(t('coverage'))}: ${coverageBadge(r.coverage)}</span>` : ''}${currentStatus.lastError ? `<span class="badge bad">${esc(t('scanError'))}</span>` : ''}</div>${active ? `<div class="progress" aria-label="${esc(t('scanning'))}"></div>` : ''}</div><div class="hero-action"><button class="button button-primary" data-action="start" ${active || targetUsageLoading || !selected || errorMessage === t('acl') ? 'disabled' : ''}>${active ? esc(t('scanning')) : esc(t('start'))}</button></div></section>
@@ -2918,7 +3364,7 @@ function renderTargetUsage(): string {
             )
             .join(' ');
         return (
-            (!targetUsageStatus || item.status === targetUsageStatus) &&
+            targetUsageFilterMatches(item.status, targetUsageStatus) &&
             (!query || `${item.targetId} ${item.family} ${details}`.toLowerCase().includes(query))
         );
     });
@@ -2930,10 +3376,16 @@ function renderTargetUsage(): string {
     );
     const counts = result.items.reduce(
         (total, item) => {
-            total[item.status]++;
+            if (item.status === 'used') {
+                total.used++;
+            } else if (item.status === 'not-referenced') {
+                total.notReferenced++;
+            } else if (item.status === 'unknown') {
+                total.unknown++;
+            }
             return total;
         },
-        { used: 0, 'not-referenced': 0, unknown: 0 },
+        { used: 0, notReferenced: 0, unknown: 0 },
     );
     const rows = visible.length
         ? visible
@@ -2947,14 +3399,15 @@ function renderTargetUsage(): string {
                   const additional = Math.max(0, item.referenceCount - item.references.length);
                   const statusLabel =
                       item.status === 'used'
-                          ? t('targetUsageUsed')
+                          ? t('targetUsageUsedBadge')
                           : item.status === 'not-referenced'
-                            ? t('targetUsageNotReferenced')
-                            : t('targetUsageUnknown');
-                  return `<button type="button" class="finding-row" data-action="targetUsageDetails" data-target-id="${esc(item.targetId)}" aria-haspopup="dialog"><span class="finding-content"><span class="finding-id">${esc(item.targetId)}</span><span class="finding-location">${esc(item.family === 'alias' ? 'alias.0.*' : '0_userdata.0.*')}</span></span><span class="finding-source">${references || `<span class="finding-instance">—</span>`}${additional ? `<span class="finding-instance">${additional} ${esc(t('targetUsageMoreLocations'))}</span>` : ''}</span><span class="badge finding-outcome ${item.status === 'used' ? 'good' : 'warn'}">${esc(statusLabel)}</span></button>`;
+                            ? t('targetUsageNotReferencedBadge')
+                            : t('targetUsageUnknownBadge');
+                  const statusClass = item.status === 'used' ? 'good' : 'warn';
+                  return `<button type="button" class="finding-row target-usage-row" data-action="targetUsageDetails" data-target-id="${esc(item.targetId)}" aria-haspopup="dialog"><span class="finding-content"><span class="finding-id">${esc(item.targetId)}</span><span class="finding-location">${esc(item.family === 'alias' ? 'alias.0.*' : '0_userdata.0.*')}</span></span><span class="finding-source">${references || `<span class="finding-instance">—</span>`}${additional ? `<span class="finding-instance">${additional} ${esc(t('targetUsageMoreLocations'))}</span>` : ''}</span><span class="badge finding-outcome ${statusClass}">${esc(statusLabel)}</span></button>`;
               })
               .join('')
-        : `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`;
+        : `<div class="empty">${esc(t('targetUsageNoMatches'))}</div>`;
     const familyDetails = (['alias', 'user-data'] as const)
         .map(family => {
             const detail = result.families[family];
@@ -2968,18 +3421,21 @@ function renderTargetUsage(): string {
     const sourceDetails = result.sources
         .map(
             source =>
-                `<div class="source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'))).join(', '))}</span>` : ''}</div>`,
+                `<div class="source target-usage-source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'))).join(', '))}</span>` : ''}</div>`,
         )
         .join('');
-    return `<section class="card"><div class="card-heading"><div><h3>${esc(t('targetUsage'))}</h3><p class="muted">${esc(t('targetUsageIntro'))}</p></div><button class="button button-primary" data-action="targetUsage" ${!selected || currentStatus.running || targetUsageLoading ? 'disabled' : ''}>${esc(targetUsageLoading ? t('targetUsageLoading') : t('targetUsageCheck'))}</button></div>${result.coverage !== 'complete' ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}<div class="grid"><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageStates'))}</h3>${coverageBadge(result.coverage)}</div><div class="stats"><div class="stat"><strong>${counts.used}</strong><span>${esc(t('targetUsageUsed'))}</span></div><div class="stat"><strong>${counts['not-referenced']}</strong><span>${esc(t('targetUsageNotReferenced'))}</span></div><div class="stat"><strong>${counts.unknown}</strong><span>${esc(t('targetUsageUnknown'))}</span></div></div><div class="source-list">${familyDetails}</div></section><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageSources'))}</h3><span class="muted">${result.sources.length}</span></div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))}</summary><div class="source-list">${sourceDetails || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
+    return `<section class="card"><div class="card-heading"><div><h3>${esc(t('targetUsage'))}</h3><p class="muted">${esc(t('targetUsageIntro'))}</p></div><button class="button button-primary" data-action="targetUsage" ${!selected || currentStatus.running || targetUsageLoading ? 'disabled' : ''}>${esc(targetUsageLoading ? t('targetUsageLoading') : t('targetUsageCheck'))}</button></div>${result.coverage !== 'complete' ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}<div class="grid"><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageStates'))}</h3>${coverageBadge(result.coverage)}</div><div class="stats target-usage-stats"><div class="stat"><strong>${counts.used}</strong><span>${esc(t('targetUsageUsed'))}</span></div><div class="stat"><strong>${counts.notReferenced}</strong><span>${esc(t('targetUsageNotReferenced'))}</span></div><div class="stat"><strong>${counts.unknown}</strong><span>${esc(t('targetUsageUnknown'))}</span></div></div><div class="source-list">${familyDetails}</div></section><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageSources'))}</h3><span class="muted">${result.sources.length}</span></div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))}</summary><div class="source-list target-usage-source-list">${sourceDetails || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
         result.diagnostics.filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
             .length
             ? `<ul>${result.diagnostics
                   .filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
-                  .map(code => `<li>${esc(code)}</li>`)
+                  .map(
+                      code =>
+                          `<li>${esc(targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete')))}</li>`,
+                  )
                   .join('')}</ul>`
             : ''
-    }</details></section></div><div class="toolbar"><input class="search" id="targetUsageQuery" type="search" placeholder="${esc(t('targetUsageSearch'))}" value="${esc(targetUsageQuery)}" aria-label="${esc(t('targetUsageSearch'))}"><label class="sr-only" for="targetUsageStatus">${esc(t('targetUsageStatus'))}</label><select class="control" id="targetUsageStatus"><option value="">${esc(t('targetUsageAll'))}</option><option value="used" ${targetUsageStatus === 'used' ? 'selected' : ''}>${esc(t('targetUsageUsed'))}</option><option value="not-referenced" ${targetUsageStatus === 'not-referenced' ? 'selected' : ''}>${esc(t('targetUsageNotReferenced'))}</option><option value="unknown" ${targetUsageStatus === 'unknown' ? 'selected' : ''}>${esc(t('targetUsageUnknown'))}</option></select></div><div class="table-list">${rows}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${filtered.length} · ${esc(t('targetUsagePage'))} ${targetUsagePage + 1}/${pages}</span><div><button class="button button-secondary" data-action="targetUsagePage" data-page="-1" ${targetUsagePage === 0 ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="targetUsagePage" data-page="1" ${targetUsagePage >= pages - 1 ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button></div></div></section>`;
+    }</details></section></div><div class="toolbar"><input class="search" id="targetUsageQuery" type="search" placeholder="${esc(t('targetUsageSearch'))}" value="${esc(targetUsageQuery)}" aria-label="${esc(t('targetUsageSearch'))}"><label class="sr-only" for="targetUsageStatus">${esc(t('targetUsageStatus'))}</label><select class="control" id="targetUsageStatus"><option value="review" ${targetUsageStatus === 'review' ? 'selected' : ''}>${esc(t('targetUsageReview'))}</option><option value="used" ${targetUsageStatus === 'used' ? 'selected' : ''}>${esc(t('targetUsageUsed'))}</option><option value="not-referenced" ${targetUsageStatus === 'not-referenced' ? 'selected' : ''}>${esc(t('targetUsageNotReferenced'))}</option><option value="unknown" ${targetUsageStatus === 'unknown' ? 'selected' : ''}>${esc(t('targetUsageUnknown'))}</option></select></div><div class="table-list">${rows}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${filtered.length} · ${esc(t('targetUsagePage'))} ${targetUsagePage + 1}/${pages}</span><div><button class="button button-secondary" data-action="targetUsagePage" data-page="-1" ${targetUsagePage === 0 ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="targetUsagePage" data-page="1" ${targetUsagePage >= pages - 1 ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button></div></div></section>`;
 }
 function renderTargetUsageDialog(): string {
     const result = targetUsageDetailResponse;
@@ -2998,7 +3454,7 @@ function renderTargetUsageDialog(): string {
     const sources = result?.sources
         .map(
             source =>
-                `<div class="source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'))).join(', '))}</span>` : ''}</div>`,
+                `<div class="source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'))).join(', '))}</span>` : ''}</div>`,
         )
         .join('');
     return `<div class="modal-backdrop" data-action="targetUsageBackdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="targetUsageDetailTitle"><div class="dialog-header"><div><h2 id="targetUsageDetailTitle">${esc(t('targetUsageReferenceDetails'))}</h2><div class="finding-id">${esc(targetUsageDetailTarget)}</div></div><button class="close" data-action="close" aria-label="${esc(t('close'))}">×</button></div>${result?.coverage !== 'complete' && result ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageDetailLoading ? `<div class="progress" role="status" aria-label="${esc(t('targetUsageLoading'))}"></div>` : ''}${targetUsageDetailError ? `<div class="alert error" role="alert">${esc(targetUsageDetailError)} <button class="button button-quiet" data-action="targetUsageRetry" ${targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('retry'))}</button></div>` : ''}${
@@ -3009,7 +3465,10 @@ function renderTargetUsageDialog(): string {
                   ).length
                       ? `<ul>${result.diagnostics
                             .filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
-                            .map(code => `<li>${esc(code)}</li>`)
+                            .map(
+                                code =>
+                                    `<li>${esc(targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete')))}</li>`,
+                            )
                             .join('')}</ul>`
                       : ''
               }</details>`
@@ -3048,7 +3507,7 @@ function renderFindingList(list: Finding[]): string {
         .map(f => {
             const name = findingId(f) || findingLabel(f);
             const source = findingSource(f);
-            const instance = f.instanceId.replace(/^system\.adapter\./u, '');
+            const instance = f.kind === 'enum-member' ? '' : f.instanceId.replace(/^system\.adapter\./u, '');
             const severity = f.outcome === 'missing' || f.outcome === 'invalid' ? 'bad' : 'warn';
             const outcome = `${findingLabel(f)}${f.ignored ? ` · ${t('ignored')}` : ''}`;
             return `<button class="finding-row" data-finding="${esc(f.key)}" aria-label="${esc(t('openFinding'))}: ${esc(name)} · ${esc(source)}${instance ? ` · ${esc(instance)}` : ''}${name !== outcome ? ` · ${esc(outcome)}` : ''}">
@@ -3113,6 +3572,9 @@ function renderModal(f: Finding): string {
     const guidance = findingGuidance(f);
     const aliasRepairError =
         !!aliasRepairStatus && !['aliasRepairLoading', 'aliasRepairSaving'].includes(aliasRepairStatus);
+    const enumMemberError = !!enumMemberStatus && enumMemberStatus !== 'enumMemberRemoving';
+    const canRemoveEnumMember =
+        findingActionKey(f) === 'removeEnumMember' && enumMemberRemovable(f) && !!enumMemberDetails(f);
     const location =
         [
             locationLabel(loc),
@@ -3130,35 +3592,54 @@ function renderModal(f: Finding): string {
     const secondaryValue =
         secondary.label === 'aliasTarget'
             ? [secondary.value, loc.path && JSON.stringify(loc.path)].filter(Boolean).join(' · ')
-            : location;
+            : secondary.label === 'enumMember'
+              ? (secondary.value ?? location)
+              : location;
     const destination = findingAdminDestination(f);
     const adminDestinationAction = destination
         ? opensAdminDestinationInNewTab(destination)
             ? `<a class="button button-secondary" href="${esc(new URL(destination.hash, window.parent.location.href).href)}" target="_blank" rel="noopener">${esc(t(destination.label))}</a>`
             : `<button class="button button-secondary" data-action="adminDestination">${esc(t(destination.label))}</button>`
         : '';
+    const canRemoveAliasObject = !!aliasDeletionId(f);
+    const primaryActions = `${adminDestinationAction}${aliasRepairable(f) ? `<button class="button button-secondary" id="repairAliasTarget" data-action="repairAlias" ${currentStatus.running || aliasRepairStatus === 'aliasRepairLoading' || aliasRepairStatus === 'aliasRepairSaving' ? 'disabled' : ''}>${esc(t('repairAlias'))}</button>` : ''}`;
+    const otherActions = findingId(f)
+        ? `<button class="button button-secondary" id="copyFindingId" data-action="copy">${esc(t('copy'))}</button>`
+        : '';
+    const ignoreActions = `<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button>`;
+    const destructiveActions = `${canRemoveEnumMember ? `<button class="button button-danger" id="removeEnumMember" data-action="removeEnumMember" ${currentStatus.running || enumMemberStatus === 'enumMemberRemoving' ? 'disabled' : ''}>${esc(t(enumMemberStatus === 'enumMemberRemoving' ? 'enumMemberRemoving' : 'removeEnumMember'))}</button>` : ''}${canRemoveAliasObject ? `<button class="button button-danger" id="removeAliasObject" data-action="removeAlias" ${currentStatus.running || aliasObjectStatus === 'aliasObjectRemoving' ? 'disabled' : ''}>${esc(t(aliasObjectStatus === 'aliasObjectRemoving' ? 'aliasObjectRemoving' : 'removeAliasObject'))}</button>` : ''}`;
+    const actionGroup = (key: string, actions: string, className = ''): string =>
+        actions
+            ? `<div class="finding-action-group ${className}" role="group" aria-label="${esc(t(key))}">${actions}</div>`
+            : '';
+    const actionGroups = `<div class="finding-action-groups">${actionGroup('findingPrimaryActions', primaryActions)}${actionGroup('findingOtherActions', otherActions)}${actionGroup('findingIgnoreActions', ignoreActions)}${actionGroup('findingDestructiveActions', destructiveActions, 'finding-action-group-destructive')}</div>`;
     return `<div class="modal-backdrop" data-action="backdrop">
-        <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+        <section class="dialog finding-dialog" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
             <div class="dialog-header">
                 <div><div class="badge ${f.outcome === 'missing' ? 'bad' : 'warn'}">${esc(findingLabel(f))}</div><h2 id="detailTitle" style="margin-top:10px">${esc(t('details'))}</h2></div>
                 <button class="close" data-action="close" aria-label="${esc(t('close'))}">×</button>
             </div>
-            <section class="finding-guidance" aria-labelledby="meaningTitle">
-                <div><h3 id="meaningTitle">${esc(t('meaningTitle'))}</h3><p>${esc(guidance.meaning)}</p></div>
-                <div><h3 id="actionTitle">${esc(t('actionTitle'))}</h3><p>${esc(guidance.action)}</p></div>
-            </section>
+            <details class="finding-guidance-disclosure">
+                <summary class="button button-secondary">${esc(t('guidanceToggle'))}</summary>
+                <section class="finding-guidance" aria-labelledby="meaningTitle">
+                    <div><h3 id="meaningTitle">${esc(t('meaningTitle'))}</h3><p>${esc(guidance.meaning)}</p></div>
+                    <div><h3 id="actionTitle">${esc(t('actionTitle'))}</h3><p>${esc(guidance.action)}</p></div>
+                </section>
+            </details>
             <dl class="detail-grid">
                 <dt>ID</dt><dd class="code">${esc(findingId(f) || '—')}</dd>
-                <dt>${esc(t('sourceName'))}</dt><dd>${esc(findingSource(f))}${f.instanceId ? ` (${esc(f.instanceId)})` : ''}</dd>
+                <dt>${esc(t('sourceName'))}</dt><dd>${esc(findingSource(f))}${f.kind !== 'enum-member' && f.instanceId ? ` (${esc(f.instanceId)})` : ''}</dd>
                 <dt>${esc(t(secondary.label))}</dt><dd>${esc(secondaryValue)}</dd>
                 <dt>${esc(t('expected'))}</dt><dd>${esc(f.expected.join(', ') || '—')}</dd>
                 ${f.actualType ? `<dt>${esc(t('actualType'))}</dt><dd>${esc(f.actualType)}</dd>` : ''}
                 <dt>${esc(t('usage'))}</dt><dd>${esc(f.usage)}</dd>
-                <dt>${esc(t('kind'))}</dt><dd>${esc(f.kind === 'javascript-target-unconfigured' ? t('javascriptTargetUnconfigured') : f.kind)}</dd>
+                <dt>${esc(t('kind'))}</dt><dd>${esc(findingKind(f))}</dd>
             </dl>
             ${renderSourceLine(f)}
-            <div class="toolbar">${adminDestinationAction}${aliasRepairable(f) ? `<button class="button button-secondary" id="repairAliasTarget" data-action="repairAlias" ${currentStatus.running || aliasRepairStatus === 'aliasRepairLoading' || aliasRepairStatus === 'aliasRepairSaving' ? 'disabled' : ''}>${esc(t('repairAlias'))}</button>` : ''}${findingId(f) ? `<button class="button button-secondary" id="copyFindingId" data-action="copy">${esc(t('copy'))}</button>` : ''}<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button></div>
+            ${actionGroups}
             ${aliasRepairStatus ? `<p class="copy-status ${aliasRepairError ? 'failure' : ''}" role="${aliasRepairError ? 'alert' : 'status'}">${esc(t(aliasRepairStatus))}</p>` : ''}
+            ${enumMemberStatus ? `<p class="copy-status ${enumMemberError ? 'failure' : ''}" role="${enumMemberError ? 'alert' : 'status'}">${esc(t(enumMemberStatus))}</p>` : ''}
+            ${aliasObjectStatus ? `<p class="copy-status ${aliasObjectStatus === 'aliasObjectRemoving' ? '' : 'failure'}" role="${aliasObjectStatus === 'aliasObjectRemoving' ? 'status' : 'alert'}">${esc(t(aliasObjectStatus))}</p>` : ''}
             ${copyStatus ? `<p class="copy-status ${copyStatus}" role="${copyStatus === 'failure' ? 'alert' : 'status'}">${esc(t(copyStatus === 'success' ? 'copied' : 'copyFailed'))}</p>` : ''}
         </section>
     </div>`;
@@ -3191,6 +3672,9 @@ function bind(): void {
             sourceLineResult = undefined;
             copyStatus = '';
             aliasRepairStatus = '';
+            enumMemberStatus = '';
+            enumMemberNotice = '';
+            aliasObjectStatus = '';
             render();
             app.querySelector<HTMLButtonElement>('.close')?.focus();
         }),
@@ -3203,7 +3687,7 @@ function bind(): void {
         targetUsageError = '';
         targetUsagePage = 0;
         targetUsageQuery = '';
-        targetUsageStatus = '';
+        targetUsageStatus = 'review';
         targetUsageDetailRevision++;
         targetUsageDetailTarget = '';
         targetUsageDetailPage = 0;
@@ -3215,6 +3699,10 @@ function bind(): void {
         modalOpener = null;
         aliasRepairStatus = '';
         aliasRepairNotice = '';
+        enumMemberStatus = '';
+        enumMemberNotice = '';
+        aliasObjectStatus = '';
+        aliasObjectNotice = '';
         requestRevision++;
         if (statusTimer) {
             clearTimeout(statusTimer);
@@ -3262,7 +3750,11 @@ function bind(): void {
         render();
     });
     app.querySelector<HTMLSelectElement>('#targetUsageStatus')?.addEventListener('change', e => {
-        targetUsageStatus = (e.target as HTMLSelectElement).value;
+        const value = (e.target as HTMLSelectElement).value;
+        if (value !== 'review' && value !== 'used' && value !== 'not-referenced' && value !== 'unknown') {
+            return;
+        }
+        targetUsageStatus = value;
         targetUsagePage = 0;
         render();
     });
@@ -3416,6 +3908,116 @@ async function saveAliasTarget(finding: Finding, targetId: string, reportId: str
                 : message === 'Choose an existing non-alias state'
                   ? 'aliasRepairTargetInvalid'
                   : 'aliasRepairFailure';
+        render();
+    }
+}
+function isCurrentEnumMemberFinding(finding: Finding, instance: string, reportId: string): boolean {
+    return selected === instance && modalFinding?.key === finding.key && currentStatus.report?.id === reportId;
+}
+async function removeEnumMemberWithConfirmation(finding: Finding): Promise<void> {
+    const reportId = currentStatus.report?.id;
+    const instance = selected;
+    const member = enumMemberDetails(finding);
+    if (!reportId || !member || !enumMemberRemovable(finding) || currentStatus.running) {
+        enumMemberStatus = 'enumMemberStale';
+        render();
+        return;
+    }
+    const confirmation = `${t('confirmRemoveEnumMember')}\n\n${member.enumId}\ncommon.members[${member.index}] = ${finding.targetId}`;
+    if (!window.confirm(confirmation)) {
+        return;
+    }
+    if (!isCurrentEnumMemberFinding(finding, instance, reportId)) {
+        enumMemberStatus = 'enumMemberStale';
+        render();
+        return;
+    }
+    enumMemberStatus = 'enumMemberRemoving';
+    render();
+    try {
+        await send('removeEnumMember', { key: finding.key, reportId, targetId: finding.targetId });
+        if (!isCurrentEnumMemberFinding(finding, instance, reportId)) {
+            return;
+        }
+        enumMemberNotice = t('enumMemberSuccess');
+        enumMemberStatus = '';
+        modalFinding = undefined;
+        sourceLineRevision++;
+        sourceLineLoadingKey = '';
+        sourceLineResult = undefined;
+        copyStatus = '';
+        modalOpener?.focus();
+        modalOpener = null;
+        render();
+        await refresh();
+    } catch (error) {
+        if (!isCurrentEnumMemberFinding(finding, instance, reportId)) {
+            return;
+        }
+        const message = error instanceof Error ? error.message : '';
+        enumMemberStatus =
+            message.includes('changed') || message.includes('report')
+                ? 'enumMemberStale'
+                : message === 'forbidden'
+                  ? 'aliasRepairForbidden'
+                  : message === 'offline'
+                    ? 'aliasRepairOffline'
+                    : 'enumMemberFailure';
+        render();
+    }
+}
+function isCurrentAliasObjectFinding(finding: Finding, instance: string, reportId: string): boolean {
+    return selected === instance && modalFinding?.key === finding.key && currentStatus.report?.id === reportId;
+}
+async function removeAliasObjectWithConfirmation(finding: Finding): Promise<void> {
+    const reportId = currentStatus.report?.id;
+    const instance = selected;
+    const aliasId = aliasDeletionId(finding);
+    if (!reportId || !aliasId || currentStatus.running) {
+        aliasObjectStatus = 'aliasObjectStale';
+        render();
+        return;
+    }
+    const confirmation = `${t('confirmRemoveAliasObject')}\n\n${aliasId}\n${finding.targetId || t('unknown')}`;
+    if (!window.confirm(confirmation)) {
+        return;
+    }
+    if (!isCurrentAliasObjectFinding(finding, instance, reportId)) {
+        aliasObjectStatus = 'aliasObjectStale';
+        render();
+        return;
+    }
+    aliasObjectStatus = 'aliasObjectRemoving';
+    render();
+    try {
+        await send('removeAlias', { key: finding.key, reportId });
+        if (!isCurrentAliasObjectFinding(finding, instance, reportId)) {
+            return;
+        }
+        aliasObjectNotice = t('aliasObjectSuccess');
+        aliasObjectStatus = '';
+        modalFinding = undefined;
+        sourceLineRevision++;
+        sourceLineLoadingKey = '';
+        sourceLineResult = undefined;
+        copyStatus = '';
+        modalOpener?.focus();
+        modalOpener = null;
+        render();
+        await refresh();
+    } catch (error) {
+        if (!isCurrentAliasObjectFinding(finding, instance, reportId)) {
+            return;
+        }
+        const message = error instanceof Error ? error.message : '';
+        aliasObjectStatus =
+            message.includes('changed') || message.includes('report')
+                ? 'aliasObjectStale'
+                : message === 'forbidden'
+                  ? 'aliasObjectForbidden'
+                  : message === 'offline'
+                    ? 'aliasObjectOffline'
+                    : 'aliasObjectFailure';
         render();
     }
 }
@@ -3639,6 +4241,8 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         sourceLineResult = undefined;
         copyStatus = '';
         aliasRepairStatus = '';
+        enumMemberStatus = '';
+        aliasObjectStatus = '';
         render();
         modalOpener?.focus();
         modalOpener = null;
@@ -3656,6 +4260,8 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
     if (name === 'start') {
         const instance = selected;
         aliasRepairNotice = '';
+        enumMemberNotice = '';
+        aliasObjectNotice = '';
         try {
             const result = await send<{ running: boolean; scanId?: string; alreadyRunning: boolean }>('start');
             if (instance !== selected) {
@@ -3693,6 +4299,14 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
     }
     if (name === 'repairAlias' && modalFinding) {
         await openAliasPicker(modalFinding);
+        return;
+    }
+    if (name === 'removeEnumMember' && modalFinding) {
+        await removeEnumMemberWithConfirmation(modalFinding);
+        return;
+    }
+    if (name === 'removeAlias' && modalFinding) {
+        await removeAliasObjectWithConfirmation(modalFinding);
         return;
     }
     if (name === 'adminDestination' && modalFinding) {
@@ -4034,6 +4648,8 @@ function init(): void {
             sourceLineResult = undefined;
             copyStatus = '';
             aliasRepairStatus = '';
+            enumMemberStatus = '';
+            aliasObjectStatus = '';
             render();
             modalOpener?.focus();
             modalOpener = null;

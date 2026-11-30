@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { Coverage, Finding, Report, ScanContext, Source } from './model';
+import { AliasObjectChangedError, isDeletableAliasId, type AliasTargetDirection } from './alias-deletion';
+import { EnumMemberChangedError } from './enum-members';
+import { findObjectReferences } from './object-references';
+import type { Candidate, Coverage, Finding, Report, ScanContext, Source } from './model';
 import { profileSource, validateProfile } from './profiles';
 import { scan } from './scan';
 import { historyLimit, ignoreLimit, profileLimit, type HistoryItem, type Snapshot, type Storage } from './storage';
@@ -20,7 +23,8 @@ const maxScriptLine = 100_000;
 const maxScriptLineLength = 2000;
 const outcomes = new Set(['missing', 'type-conflict', 'dynamic', 'unresolved', 'invalid']);
 const findingStatuses = new Set(['active', 'inactive', 'stale', 'ignored']);
-type AliasTargetDirection = 'id' | 'read' | 'write';
+const safeEnumId =
+    /^enum\.(?:rooms|functions)\.[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*(?:\.[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*)*$/u;
 type AliasTargetUpdate = {
     aliasId: string;
     direction: AliasTargetDirection;
@@ -28,6 +32,10 @@ type AliasTargetUpdate = {
     targetId: string;
 };
 type AliasTargetUpdater = (update: AliasTargetUpdate) => Promise<void>;
+type AliasObjectRemoval = { aliasId: string; direction: AliasTargetDirection; expectedTargetId: string };
+type AliasObjectRemover = (removal: AliasObjectRemoval) => Promise<void>;
+type EnumMemberRemoval = { enumId: string; index: number; targetId: string };
+type EnumMemberRemover = (removal: EnumMemberRemoval) => Promise<void>;
 
 interface TargetUsageResponse {
     coverage: 'complete' | 'partial';
@@ -46,6 +54,42 @@ interface TargetUsageReferencesResponse {
     sources: TargetUsageResponse['sources'];
     references: TargetUsageReference[];
     diagnostics: string[];
+}
+
+interface ObjectUsageScan {
+    candidates: Candidate[];
+    complete: boolean;
+}
+
+async function collectObjectUsage(
+    ctx: ScanContext,
+    signal: AbortSignal,
+    targetIds: string[],
+): Promise<ObjectUsageScan> {
+    if (!targetIds.length) {
+        return { candidates: [], complete: true };
+    }
+    try {
+        const collection = await abortable(signal, () => ctx.allObjects());
+        const result = findObjectReferences(collection.objects, targetIds, { maxObjects: collection.objects.length });
+        return {
+            candidates: result.candidates.map(reference => ({
+                sourceId: reference.kind === 'enum' ? 'enum-reference' : 'object-configuration',
+                instanceId: '',
+                targetId: reference.targetId,
+                expected: ['state'],
+                usage: 'link',
+                kind: reference.kind === 'enum' ? 'enum-member' : 'object-reference',
+                location: { objectId: reference.objectId, path: reference.path },
+            })),
+            complete: collection.complete && result.complete,
+        };
+    } catch (error) {
+        if (signal.aborted) {
+            throw error;
+        }
+        return { candidates: [], complete: false };
+    }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -70,7 +114,10 @@ function aliasTargetShapeMatches(
     const common = object.common as Record<string, unknown> | undefined;
     const alias = common?.alias;
     if (direction === 'id' && allowUnconfiguredDirectTarget) {
-        return alias == null || (isRecord(alias) && (alias.id == null || alias.id === ''));
+        if (alias == null || !isRecord(alias)) {
+            return true;
+        }
+        return !isRecord(alias.id) && (typeof alias.id !== 'string' || alias.id === '');
     }
     if (!isRecord(alias)) {
         return false;
@@ -248,6 +295,9 @@ export class ScanService {
     private lastError?: string;
     private readonly lifecycle = new AbortController();
     private usageCheck?: Promise<unknown>;
+    private enumMemberRemovalInProgress = false;
+    private aliasTargetUpdateInProgress = false;
+    private aliasObjectRemovalInProgress = false;
 
     private automaticProfileIds: string[] = [];
 
@@ -258,6 +308,8 @@ export class ScanService {
         private readonly changed: () => Promise<void>,
         private readonly discoverProfiles: () => Promise<Source[]> = () => Promise.resolve([]),
         private readonly updateAliasTarget?: AliasTargetUpdater,
+        private readonly removeEnumMember?: EnumMemberRemover,
+        private readonly removeAliasObject?: AliasObjectRemover,
     ) {}
 
     status(): object {
@@ -359,36 +411,6 @@ export class ScanService {
         const references = new TargetReferenceIndex();
         try {
             const ctx = this.context(abort.signal);
-            const sources = await abortable(abort.signal, () => this.activeSources());
-            let report: Report;
-            try {
-                report = await abortable(abort.signal, () =>
-                    scan(ctx, sources, undefined, undefined, {
-                        collectOnly: true,
-                        onCandidate: candidate => references.add(candidate),
-                    }),
-                );
-            } catch {
-                if (this.lifecycle.signal.aborted) {
-                    throw new Error('Adapter stopping');
-                }
-                return {
-                    coverage: 'partial',
-                    sources: sources.slice(0, maxTargetUsageSources).map(source => ({
-                        sourceId: source.id,
-                        instanceId: '',
-                        coverage: 'skipped',
-                        diagnostics: ['target-usage-time-limit'],
-                    })),
-                    families: {
-                        alias: { coverage: 'error', diagnostics: ['object-collection-incomplete'] },
-                        'user-data': { coverage: 'error', diagnostics: ['object-collection-incomplete'] },
-                    },
-                    items: [],
-                    diagnostics: ['source-collection-incomplete'],
-                };
-            }
-
             const families: TargetFamily[] = ['alias', 'user-data'];
             const objectPrefixes: Record<TargetFamily, string> = {
                 alias: 'alias.0.',
@@ -428,30 +450,81 @@ export class ScanService {
                 TargetFamily,
                 (typeof familyResults)[number]
             >;
+            const objectUsage = await collectObjectUsage(
+                ctx,
+                abort.signal,
+                familyResults.flatMap(result => result.objects.map(object => object._id)),
+            );
+            objectUsage.candidates.forEach(candidate => references.add(candidate));
+
+            let sourceList: Source[] = [];
+            let report: Report | undefined;
+            try {
+                sourceList = await abortable(abort.signal, () => this.activeSources());
+                report = await abortable(abort.signal, () =>
+                    scan(ctx, sourceList, undefined, undefined, {
+                        collectOnly: true,
+                        onCandidate: candidate => references.add(candidate),
+                    }),
+                );
+            } catch {
+                if (this.lifecycle.signal.aborted) {
+                    throw new Error('Adapter stopping');
+                }
+            }
+
+            const sourceReports =
+                report?.sources ??
+                sourceList.slice(0, maxTargetUsageSources).map(source => ({
+                    sourceId: source.id,
+                    instanceId: '',
+                    coverage: 'skipped' as const,
+                    checked: 0,
+                    diagnostics: [{ code: 'target-usage-time-limit' }],
+                }));
+            if (
+                report?.sources.some(source =>
+                    source.diagnostics.some(diagnostic => diagnostic.code === 'dynamic-target-usage'),
+                )
+            ) {
+                references.markUncertainSource();
+            }
             const sourceComplete =
-                report.sources.length > 0 &&
-                report.sources.length <= maxTargetUsageSources &&
-                report.sources.every(source => source.coverage === 'complete' || source.coverage === 'not-installed');
-            const objectComplete = families.every(family => familyStates[family].coverage === 'complete');
-            const complete =
-                sourceComplete && objectComplete && !references.limitHit && !references.hasUncertainReferences;
+                sourceReports.length > 0 &&
+                sourceReports.length <= maxTargetUsageSources &&
+                sourceReports.every(source => source.coverage === 'complete' || source.coverage === 'not-installed');
+            const familyComplete = families.every(family => familyStates[family].coverage === 'complete');
+            const referenceComplete =
+                sourceComplete && objectUsage.complete && !references.limitHit && !references.hasUncertainReferences;
+            const complete = referenceComplete && familyComplete;
             const diagnostics = [
                 ...(!sourceComplete ? ['source-coverage-incomplete'] : []),
-                ...(!objectComplete ? ['object-collection-incomplete'] : []),
+                ...(!familyComplete ? ['object-collection-incomplete'] : []),
+                ...(!objectUsage.complete ? ['object-scan-incomplete'] : []),
                 ...(references.limitHit ? ['reference-limit'] : []),
                 ...(references.hasUncertainReferences ? ['uncertain-reference'] : []),
+                ...(!report ? ['source-collection-incomplete'] : []),
             ];
-            if (report.sources.length > maxTargetUsageSources) {
+            if (sourceReports.length > maxTargetUsageSources) {
                 diagnostics.push('source-report-limit');
             }
+            const sourceRows = sourceReports.slice(0, maxTargetUsageSources).map(source => ({
+                sourceId: source.sourceId.slice(0, 128),
+                instanceId: source.instanceId.slice(0, 160),
+                coverage: source.coverage,
+                diagnostics: source.diagnostics.map(diagnostic => diagnostic.code).slice(0, 8),
+            }));
             return {
                 coverage: complete ? 'complete' : 'partial',
-                sources: report.sources.slice(0, maxTargetUsageSources).map(source => ({
-                    sourceId: source.sourceId.slice(0, 128),
-                    instanceId: source.instanceId.slice(0, 160),
-                    coverage: source.coverage,
-                    diagnostics: source.diagnostics.map(diagnostic => diagnostic.code).slice(0, 8),
-                })),
+                sources: [
+                    ...sourceRows,
+                    {
+                        sourceId: 'object-configuration',
+                        instanceId: '',
+                        coverage: objectUsage.complete ? 'complete' : 'partial',
+                        diagnostics: objectUsage.complete ? [] : ['object-scan-incomplete'],
+                    },
+                ],
                 families: {
                     alias: {
                         coverage: familyStates.alias.coverage,
@@ -462,10 +535,7 @@ export class ScanService {
                         diagnostics: familyStates['user-data'].diagnostics,
                     },
                 },
-                items: references.rows(
-                    familyResults.flatMap(result => result.objects),
-                    complete,
-                ),
+                items: references.rows(familyResults.flatMap(result => result.objects)),
                 diagnostics,
             };
         } finally {
@@ -502,6 +572,8 @@ export class ScanService {
             if (!target || target._id !== targetId || target.type !== 'state') {
                 badRequest('Unknown target state');
             }
+            const objectUsage = await collectObjectUsage(ctx, abort.signal, [targetId]);
+            objectUsage.candidates.forEach(candidate => page.add(candidate));
             try {
                 sources = await abortable(abort.signal, () => this.activeSources());
                 report = await abortable(abort.signal, () =>
@@ -529,24 +601,35 @@ export class ScanService {
                 sourceReports.length > 0 &&
                 sourceReports.length <= maxTargetUsageSources &&
                 sourceReports.every(source => source.coverage === 'complete' || source.coverage === 'not-installed');
+            const complete = sourceComplete && objectUsage.complete && !page.hasUncertainReference;
             const diagnostics = [
                 ...(!sourceComplete ? ['source-coverage-incomplete'] : []),
+                ...(!objectUsage.complete ? ['object-scan-incomplete'] : []),
                 ...(page.hasUncertainReference ? ['uncertain-reference'] : []),
-                ...(!report ? ['target-usage-time-limit'] : []),
+                ...(!report ? ['source-collection-incomplete'] : []),
                 ...(sourceReports.length > maxTargetUsageSources ? ['source-report-limit'] : []),
             ];
+            const sourceRows = sourceReports.slice(0, maxTargetUsageSources).map(source => ({
+                sourceId: source.sourceId.slice(0, 128),
+                instanceId: source.instanceId.slice(0, 160),
+                coverage: source.coverage,
+                diagnostics: source.diagnostics.map(diagnostic => diagnostic.code).slice(0, 8),
+            }));
             return {
                 targetId,
                 offset,
                 limit,
                 referenceCount: page.referenceCount,
-                coverage: sourceComplete && !page.hasUncertainReference ? 'complete' : 'partial',
-                sources: sourceReports.slice(0, maxTargetUsageSources).map(source => ({
-                    sourceId: source.sourceId.slice(0, 128),
-                    instanceId: source.instanceId.slice(0, 160),
-                    coverage: source.coverage,
-                    diagnostics: source.diagnostics.map(diagnostic => diagnostic.code).slice(0, 8),
-                })),
+                coverage: complete ? 'complete' : 'partial',
+                sources: [
+                    ...sourceRows,
+                    {
+                        sourceId: 'object-configuration',
+                        instanceId: '',
+                        coverage: objectUsage.complete ? 'complete' : 'partial',
+                        diagnostics: objectUsage.complete ? [] : ['object-scan-incomplete'],
+                    },
+                ],
                 references: page.references,
                 diagnostics,
             };
@@ -557,6 +640,12 @@ export class ScanService {
     }
 
     start(): { running: true; scanId: string; alreadyRunning: boolean } {
+        if (this.enumMemberRemovalInProgress) {
+            throw new Error('Enum member removal in progress');
+        }
+        if (this.aliasObjectRemovalInProgress) {
+            throw new Error('Alias object removal in progress');
+        }
         if (this.closing) {
             throw new Error('Adapter stopping');
         }
@@ -651,6 +740,10 @@ export class ScanService {
                 return this.javascriptSourceLine(data);
             case 'setAliasTarget':
                 return this.setAliasTarget(data);
+            case 'removeAlias':
+                return this.removeAliasFinding(data);
+            case 'removeEnumMember':
+                return this.removeEnumMemberFinding(data);
             case 'history':
                 return this.storage.current.history;
             case 'profiles':
@@ -743,6 +836,9 @@ export class ScanService {
         if (this.job) {
             badRequest('A scan is running');
         }
+        if (this.aliasObjectRemovalInProgress || this.aliasTargetUpdateInProgress || this.enumMemberRemovalInProgress) {
+            badRequest('An object change is already in progress');
+        }
         if (!this.updateAliasTarget) {
             badRequest('Alias repair is unavailable');
         }
@@ -773,39 +869,181 @@ export class ScanService {
         ) {
             badRequest('This finding cannot be repaired as an alias target');
         }
-        const ctx = this.context(this.lifecycle.signal);
-        const [aliasObject, targetObject] = await Promise.all([ctx.object(aliasId), ctx.object(targetId)]);
-        const allowUnconfiguredDirectTarget =
-            direction === 'id' && finding.kind === 'alias-target-unconfigured' && finding.targetId === '';
-        if (
-            !aliasObject ||
-            aliasObject._id !== aliasId ||
-            aliasObject.type !== 'state' ||
-            !aliasTargetShapeMatches(aliasObject, direction, allowUnconfiguredDirectTarget) ||
-            normalizedAliasTarget(aliasTargetValue(aliasObject, direction)) !== finding.targetId
-        ) {
-            badRequest('Alias changed since this scan');
-        }
-        const targetCommon = targetObject?.common as Record<string, unknown> | undefined;
-        if (
-            !targetObject ||
-            targetObject._id !== targetId ||
-            targetObject.type !== 'state' ||
-            targetId.startsWith('alias.') ||
-            isRecord(targetCommon?.alias)
-        ) {
-            badRequest('Choose an existing non-alias state');
-        }
-        await this.updateAliasTarget({ aliasId, direction, expectedTargetId: finding.targetId, targetId });
-        while (true) {
-            const job = this.activeJob();
-            if (!job) {
-                break;
+        this.aliasTargetUpdateInProgress = true;
+        try {
+            const ctx = this.context(this.lifecycle.signal);
+            const [aliasObject, targetObject] = await Promise.all([ctx.object(aliasId), ctx.object(targetId)]);
+            const allowUnconfiguredDirectTarget =
+                direction === 'id' && finding.kind === 'alias-target-unconfigured' && finding.targetId === '';
+            if (
+                !aliasObject ||
+                aliasObject._id !== aliasId ||
+                aliasObject.type !== 'state' ||
+                !aliasTargetShapeMatches(aliasObject, direction, allowUnconfiguredDirectTarget) ||
+                normalizedAliasTarget(aliasTargetValue(aliasObject, direction)) !== finding.targetId
+            ) {
+                badRequest('Alias changed since this scan');
             }
-            await job.done;
+            const targetCommon = targetObject?.common as Record<string, unknown> | undefined;
+            if (
+                !targetObject ||
+                targetObject._id !== targetId ||
+                targetObject.type !== 'state' ||
+                targetId.startsWith('alias.') ||
+                isRecord(targetCommon?.alias)
+            ) {
+                badRequest('Choose an existing non-alias state');
+            }
+            await this.updateAliasTarget({ aliasId, direction, expectedTargetId: finding.targetId, targetId });
+            while (true) {
+                const job = this.activeJob();
+                if (!job) {
+                    break;
+                }
+                await job.done;
+            }
+        } finally {
+            this.aliasTargetUpdateInProgress = false;
         }
         const scan = this.start();
         return { aliasId, direction, targetId, scanId: scan.scanId };
+    }
+
+    private async removeAliasFinding(data: Record<string, unknown>): Promise<object> {
+        const key = actionId(data.key);
+        const reportId = actionId(data.reportId);
+        if (this.job) {
+            badRequest('A scan is running');
+        }
+        if (!this.removeAliasObject) {
+            badRequest('Alias deletion is unavailable');
+        }
+        if (this.aliasObjectRemovalInProgress || this.aliasTargetUpdateInProgress || this.enumMemberRemovalInProgress) {
+            badRequest('An object change is already in progress');
+        }
+        const report = this.storage.current.report;
+        if (!report || report.id !== reportId) {
+            badRequest('The report has changed');
+        }
+        const finding = report.findings.find(item => item.key === key);
+        const aliasId = finding?.location.objectId;
+        const path = finding?.location.path;
+        const direction: AliasTargetDirection | undefined =
+            path?.length === 3 && path[0] === 'common' && path[1] === 'alias' && path[2] === 'id'
+                ? 'id'
+                : path?.length === 4 && path[0] === 'common' && path[1] === 'alias' && path[2] === 'id'
+                  ? path[3] === 'read' || path[3] === 'write'
+                      ? path[3]
+                      : undefined
+                  : undefined;
+        if (
+            !finding ||
+            finding.sourceId !== 'alias' ||
+            finding.instanceId !== 'alias.0' ||
+            (finding.kind !== 'alias-target' && finding.kind !== 'alias-target-unconfigured') ||
+            (finding.outcome !== 'missing' && finding.outcome !== 'type-conflict' && finding.outcome !== 'invalid') ||
+            finding.stale ||
+            finding.inactive ||
+            !isDeletableAliasId(aliasId) ||
+            !direction ||
+            (finding.kind === 'alias-target-unconfigured' ? finding.targetId !== '' : finding.targetId === '')
+        ) {
+            badRequest('This finding cannot delete its alias object');
+        }
+
+        this.aliasObjectRemovalInProgress = true;
+        try {
+            const aliasObject = await this.context(this.lifecycle.signal).object(aliasId);
+            const allowUnconfiguredDirectTarget =
+                direction === 'id' && finding.kind === 'alias-target-unconfigured' && finding.targetId === '';
+            if (
+                !aliasObject ||
+                aliasObject._id !== aliasId ||
+                aliasObject.type !== 'state' ||
+                !aliasTargetShapeMatches(aliasObject, direction, allowUnconfiguredDirectTarget) ||
+                normalizedAliasTarget(aliasTargetValue(aliasObject, direction)) !== finding.targetId
+            ) {
+                badRequest('Alias changed since this scan');
+            }
+            await this.removeAliasObject({ aliasId, direction, expectedTargetId: finding.targetId });
+        } catch (error) {
+            if (error instanceof AliasObjectChangedError) {
+                badRequest('Alias changed since this scan');
+            }
+            throw error;
+        } finally {
+            this.aliasObjectRemovalInProgress = false;
+        }
+        const scan = this.start();
+        return { aliasId, direction, scanId: scan.scanId };
+    }
+
+    private async removeEnumMemberFinding(data: Record<string, unknown>): Promise<object> {
+        const key = actionId(data.key);
+        const reportId = actionId(data.reportId);
+        const targetId = data.targetId;
+        if (
+            typeof targetId !== 'string' ||
+            targetId.length < 1 ||
+            targetId.length > 2048 ||
+            targetId.trim() !== targetId ||
+            Array.from(targetId).some(character => character.charCodeAt(0) < 32)
+        ) {
+            badRequest('Invalid enum member target');
+        }
+        if (this.job) {
+            badRequest('A scan is running');
+        }
+        if (this.aliasObjectRemovalInProgress || this.aliasTargetUpdateInProgress || this.enumMemberRemovalInProgress) {
+            badRequest('An object change is already in progress');
+        }
+        if (!this.removeEnumMember) {
+            badRequest('Enum member removal is unavailable');
+        }
+        const report = this.storage.current.report;
+        if (!report || report.id !== reportId) {
+            badRequest('The report has changed');
+        }
+        const finding = report.findings.find(item => item.key === key);
+        const enumId = finding?.location.objectId;
+        const path = finding?.location.path;
+        const index =
+            path?.length === 3 &&
+            path[0] === 'common' &&
+            path[1] === 'members' &&
+            typeof path[2] === 'number' &&
+            Number.isSafeInteger(path[2]) &&
+            path[2] >= 0
+                ? path[2]
+                : undefined;
+        if (
+            !finding ||
+            finding.sourceId !== 'iot' ||
+            !/^iot\.\d+$/u.test(finding.instanceId) ||
+            finding.kind !== 'enum-member' ||
+            finding.outcome !== 'missing' ||
+            finding.stale ||
+            finding.inactive ||
+            finding.targetId !== targetId ||
+            typeof enumId !== 'string' ||
+            !safeEnumId.test(enumId) ||
+            index === undefined
+        ) {
+            badRequest('This finding cannot remove an enum member');
+        }
+        this.enumMemberRemovalInProgress = true;
+        try {
+            await this.removeEnumMember({ enumId, index, targetId });
+        } catch (error) {
+            if (error instanceof EnumMemberChangedError) {
+                badRequest(error.message);
+            }
+            throw error;
+        } finally {
+            this.enumMemberRemovalInProgress = false;
+        }
+        const scan = this.start();
+        return { enumId, index, targetId, scanId: scan.scanId };
     }
 
     private async javascriptSourceLine(

@@ -77,6 +77,19 @@ export function platformContext(adapter: ioBroker.Adapter, signal: AbortSignal):
                 id.startsWith(prefix) && value && (type === 'object' || value.type === type) ? [value] : [],
             );
         },
+        async allObjects() {
+            const result = await bounded(() =>
+                adapter.getObjectListAsync({
+                    startkey: '',
+                    endkey: '\u{10ffff}',
+                    include_docs: true,
+                }),
+            );
+            return {
+                objects: result.rows.slice(0, maxObjects).flatMap(({ value }) => (value ? [value] : [])),
+                complete: result.rows.length <= maxObjects,
+            };
+        },
         object: async id => (await bounded(() => adapter.getForeignObjectAsync(id))) ?? null,
         state: async id => (await bounded(() => adapter.getForeignStateAsync(id))) ?? null,
         directory,

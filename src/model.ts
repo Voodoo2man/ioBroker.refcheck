@@ -55,9 +55,15 @@ export interface Source {
     collect(ctx: ScanContext, options?: SourceCollectionOptions): AsyncIterable<Extraction>;
 }
 
+export interface ObjectCollection {
+    objects: ioBroker.Object[];
+    complete: boolean;
+}
+
 export interface ScanContext {
     signal: AbortSignal;
     objects(type: string, prefix: string): Promise<ioBroker.Object[]>;
+    allObjects(): Promise<ObjectCollection>;
     object(id: string): Promise<ioBroker.Object | null>;
     state(id: string): Promise<ioBroker.State | null>;
     directory(

@@ -8,6 +8,7 @@ function context(objects: Record<string, { type: string } | null>, overrides: Pa
     return {
         signal: new AbortController().signal,
         objects: () => Promise.resolve([]),
+        allObjects: () => Promise.resolve({ objects: [], complete: true }),
         object: id => Promise.resolve((objects[id] as ioBroker.Object | null) ?? null),
         state: () => Promise.resolve(null),
         directory: () => Promise.resolve([]),

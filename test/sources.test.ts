@@ -51,6 +51,7 @@ function context(
             }
             return objects.filter(o => o._id.startsWith(prefix) && (type === 'object' || o.type === type));
         },
+        allObjects: async () => ({ objects, complete: true }),
         object: async id => objectMap[id] ?? null,
         state: async id =>
             Object.hasOwn(states, id)
@@ -582,6 +583,27 @@ void test('Matter reads direct and bridge mappings while retaining disabled flag
         extraction.candidates.some(ref => ref.targetId === 'hm-rpc.0.b.STATE' && ref.inactive),
         true,
     );
+});
+
+void test('IoT enum findings point to the exact Unicode enum member', async () => {
+    const instance = fixtureObject({ ...iot, native: { amazonAlexaV3: true } }, 'instance');
+    const enumObject = fixtureObject(
+        { _id: 'enum.rooms.küche', common: { members: ['device.0.missing'] }, native: {} },
+        'enum',
+    );
+    const [extraction] = await collect(
+        iotSource,
+        context({ instances: ['iot.0'], objectMap: { 'system.adapter.iot.0': instance }, objects: [enumObject] }),
+    );
+    assert.deepEqual(extraction.candidates[0], {
+        sourceId: 'iot',
+        instanceId: 'iot.0',
+        targetId: 'device.0.missing',
+        expected: ['state', 'channel', 'device'],
+        usage: 'link',
+        kind: 'enum-member',
+        location: { objectId: 'enum.rooms.küche', path: ['common', 'members', 0] },
+    });
 });
 
 void test('iot validates configured local service and instance references, not labels', async () => {

@@ -1,7 +1,22 @@
+import type { TargetUsageStatus } from '../src/target-usage';
+
 export function targetUsageFamilyDiagnostic(code: string, translatedStateListLimit: string): string {
     return code === 'state-list-limit' ? translatedStateListLimit : code;
 }
 
-export function targetUsageSourceDiagnostic(code: string, translatedDynamicTargetUsage: string): string {
-    return code === 'dynamic-target-usage' ? translatedDynamicTargetUsage : code;
+export function targetUsageSourceDiagnostic(
+    code: string,
+    translatedDynamicTargetUsage: string,
+    translatedObjectScanIncomplete = 'object-scan-incomplete',
+): string {
+    if (code === 'dynamic-target-usage') {
+        return translatedDynamicTargetUsage;
+    }
+    return code === 'object-scan-incomplete' ? translatedObjectScanIncomplete : code;
+}
+
+export type TargetUsageFilter = 'review' | TargetUsageStatus;
+
+export function targetUsageFilterMatches(status: TargetUsageStatus, filter: TargetUsageFilter): boolean {
+    return filter === 'review' ? status !== 'used' : status === filter;
 }

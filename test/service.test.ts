@@ -8,6 +8,8 @@ import { profileSource, type Profile } from '../src/profiles';
 import { aliasSource } from '../src/sources/alias';
 import { javascriptSource } from '../src/sources/javascript';
 import { scan } from '../src/scan';
+import { deleteAliasObjectSafely } from '../src/alias-deletion';
+import { EnumMemberChangedError, removeEnumMemberSafely } from '../src/enum-members';
 import { RequestError, ScanService } from '../src/service';
 import { Storage } from '../src/storage';
 
@@ -25,6 +27,9 @@ const context = (signal: AbortSignal): ScanContext => ({
             ] as unknown as ioBroker.Object[];
         }
         return [];
+    },
+    async allObjects() {
+        return { objects: [], complete: true };
     },
     async object(id) {
         if (id === 'system.adapter.samplelamp.0') {
@@ -78,6 +83,362 @@ function usageCandidate(targetId: string, line: number): Candidate {
         location: { objectId: 'script.js.fixture', line },
     };
 }
+
+function enumMemberFixture(
+    directory: string,
+    options: { sourceId?: string; targetType?: string; enumId?: string } = {},
+): {
+    service: ScanService;
+    enumId: string;
+    targetId: string;
+    readEnum: () => ioBroker.Object;
+    setMembers: (members: unknown[]) => void;
+    updateCount: () => number;
+} {
+    const sourceId = options.sourceId ?? 'iot';
+    const enumId = options.enumId ?? 'enum.rooms.küche';
+    const targetId = 'device.0.missing';
+    const beforeId = 'device.0.before';
+    const afterId = 'device.0.after';
+    let enumObject = {
+        _id: enumId,
+        type: 'enum',
+        common: { name: 'Kitchen', members: [beforeId, targetId, afterId], color: 'blue' },
+        native: { keep: true },
+    } as unknown as ioBroker.Object;
+    const targetObject = options.targetType
+        ? ({ _id: targetId, type: options.targetType, common: {}, native: {} } as unknown as ioBroker.Object)
+        : null;
+    let updates = 0;
+    const source: Source = {
+        id: sourceId,
+        async *collect() {
+            const members = (enumObject.common as Record<string, unknown>).members as string[];
+            const index = members.indexOf(targetId);
+            yield {
+                instanceId: 'iot.0',
+                coverage: 'complete',
+                candidates:
+                    index < 0
+                        ? []
+                        : [
+                              {
+                                  sourceId,
+                                  instanceId: 'iot.0',
+                                  targetId,
+                                  expected: ['state', 'channel', 'device'],
+                                  usage: 'link',
+                                  kind: 'enum-member',
+                                  location: { objectId: enumId, path: ['common', 'members', index] },
+                              },
+                          ],
+                diagnostics: [],
+            };
+        },
+    };
+    const scanContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async object(id) {
+            if (id === enumId) {
+                return enumObject;
+            }
+            return id === targetId ? targetObject : null;
+        },
+    });
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        scanContext,
+        async () => undefined,
+        undefined,
+        undefined,
+        async ({ enumId: requestedEnumId, index, targetId: expectedTargetId }) =>
+            removeEnumMemberSafely(
+                requestedEnumId,
+                index,
+                expectedTargetId,
+                async id => (id === enumId ? enumObject : null),
+                async (id, members) => {
+                    assert.equal(id, enumId);
+                    const common = enumObject.common as Record<string, unknown>;
+                    enumObject = { ...enumObject, common: { ...common, members } } as ioBroker.Object;
+                    updates++;
+                },
+            ),
+    );
+    return {
+        service,
+        enumId,
+        targetId,
+        readEnum: () => enumObject,
+        setMembers: members => {
+            const common = enumObject.common as Record<string, unknown>;
+            enumObject = { ...enumObject, common: { ...common, members } } as ioBroker.Object;
+        },
+        updateCount: () => updates,
+    };
+}
+
+function aliasDeletionFixture(
+    directory: string,
+    options: { targetId?: string } = {},
+): {
+    service: ScanService;
+    aliasId: string;
+    readAlias: () => ioBroker.Object | null;
+    deletionCount: () => number;
+} {
+    const aliasId = 'alias.0.Test_unconfigured';
+    let aliasObject = {
+        _id: aliasId,
+        type: 'state',
+        common: {
+            name: options.targetId ? 'Broken alias' : 'Unconfigured alias',
+            ...(options.targetId ? { alias: { id: options.targetId } } : {}),
+        },
+        native: { keep: true },
+    } as unknown as ioBroker.Object | null;
+    let deletions = 0;
+    const scanContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async objects(type, prefix) {
+            return type === 'state' && prefix === 'alias.0.' && aliasObject ? [aliasObject] : [];
+        },
+        async object(id) {
+            return id === aliasId ? aliasObject : null;
+        },
+    });
+    const service = new ScanService(
+        new Storage(directory),
+        [aliasSource],
+        scanContext,
+        async () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        async ({ aliasId: requestedAliasId, direction, expectedTargetId }) =>
+            deleteAliasObjectSafely(
+                requestedAliasId,
+                direction,
+                expectedTargetId,
+                async id => (id === aliasId ? aliasObject : null),
+                async id => {
+                    assert.equal(id, aliasId);
+                    aliasObject = null;
+                    deletions++;
+                },
+            ),
+    );
+    return { service, aliasId, readAlias: () => aliasObject, deletionCount: () => deletions };
+}
+
+void test('deletes only the current unconfigured alias object and rescans', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-delete-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = aliasDeletionFixture(directory);
+    const initial = fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string; targetId: string }[] })
+        .items[0];
+    assert.ok(finding);
+    assert.equal(finding.targetId, '');
+
+    const result = (await request(fixture.service, 'removeAlias', { key: finding.key, reportId })) as {
+        aliasId: string;
+        direction: string;
+        scanId: string;
+    };
+    assert.equal(result.aliasId, fixture.aliasId);
+    assert.equal(result.direction, 'id');
+    assert.ok(result.scanId);
+    await complete(fixture.service);
+    assert.equal(fixture.readAlias(), null);
+    assert.equal(fixture.deletionCount(), 1);
+    assert.notEqual((fixture.service.status() as { report: { id: string } }).report.id, initial.scanId);
+    assert.equal(((await request(fixture.service, 'findings')) as { total: number }).total, 0);
+    await assert.rejects(request(fixture.service, 'removeAlias', { key: finding.key, reportId }), RequestError);
+    await fixture.service.stop();
+});
+
+void test('deletes a broken configured alias after validating its current target', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-delete-configured-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = aliasDeletionFixture(directory, { targetId: 'device.0.missing' });
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = (
+        (await request(fixture.service, 'findings')) as {
+            items: { key: string; kind: string; targetId: string }[];
+        }
+    ).items[0];
+    assert.ok(finding);
+    assert.equal(finding.kind, 'alias-target');
+    assert.equal(finding.targetId, 'device.0.missing');
+
+    await request(fixture.service, 'removeAlias', { key: finding.key, reportId });
+    await complete(fixture.service);
+    assert.equal(fixture.readAlias(), null);
+    assert.equal(fixture.deletionCount(), 1);
+    assert.equal(((await request(fixture.service, 'findings')) as { total: number }).total, 0);
+    await fixture.service.stop();
+});
+
+void test('rejects alias deletion when the alias target changed after the report', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-delete-stale-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = aliasDeletionFixture(directory);
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+    assert.ok(finding);
+    const alias = fixture.readAlias();
+    assert.ok(alias);
+    (alias.common as Record<string, unknown>).alias = { id: 'device.0.changed' };
+
+    await assert.rejects(request(fixture.service, 'removeAlias', { key: finding.key, reportId }), RequestError);
+    assert.equal(fixture.deletionCount(), 0);
+    assert.ok(fixture.readAlias());
+    await fixture.service.stop();
+});
+
+void test('removes only the exact missing IoT enum member and starts a fresh scan', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-enum-member-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = enumMemberFixture(directory);
+    const { service } = fixture;
+    const initial = service.start();
+    await complete(service);
+    const reportId = (service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(service, 'findings')) as { items: { key: string; targetId: string }[] }).items[0];
+    assert.ok(finding);
+    assert.equal(finding.targetId, fixture.targetId);
+
+    const result = (await request(service, 'removeEnumMember', {
+        key: finding.key,
+        reportId,
+        targetId: fixture.targetId,
+    })) as { enumId: string; index: number; targetId: string; scanId: string };
+    assert.equal(result.enumId, fixture.enumId);
+    assert.equal(result.index, 1);
+    assert.equal(result.targetId, fixture.targetId);
+    assert.ok(result.scanId);
+    await complete(service);
+    const enumObject = fixture.readEnum();
+    assert.deepEqual((enumObject.common as Record<string, unknown>).members, ['device.0.before', 'device.0.after']);
+    assert.equal((enumObject.common as Record<string, unknown>).name, 'Kitchen');
+    assert.equal((enumObject.common as Record<string, unknown>).color, 'blue');
+    assert.deepEqual(enumObject.native, { keep: true });
+    assert.equal(fixture.updateCount(), 1);
+    assert.notEqual((service.status() as { report: { id: string } }).report.id, initial.scanId);
+    assert.equal(((await request(service, 'findings')) as { total: number }).total, 0);
+    await service.stop();
+});
+
+void test('rejects stale enum member values or indices without changing members', async t => {
+    for (const changedMembers of [
+        ['device.0.before', 'device.0.changed', 'device.0.after'],
+        ['device.0.missing', 'device.0.before', 'device.0.after'],
+    ]) {
+        const directory = await mkdtemp(join(testTempRoot, 'refcheck-enum-stale-'));
+        t.after(() => rm(directory, { recursive: true, force: true }));
+        const fixture = enumMemberFixture(directory);
+        fixture.service.start();
+        await complete(fixture.service);
+        const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+        const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+        assert.ok(finding);
+        await assert.rejects(
+            request(fixture.service, 'removeEnumMember', {
+                key: finding.key,
+                reportId,
+                targetId: 'device.0.other',
+            }),
+            RequestError,
+        );
+        fixture.setMembers(changedMembers);
+        await assert.rejects(
+            request(fixture.service, 'removeEnumMember', {
+                key: finding.key,
+                reportId,
+                targetId: fixture.targetId,
+            }),
+            RequestError,
+        );
+        assert.equal(fixture.updateCount(), 0);
+        assert.deepEqual((fixture.readEnum().common as Record<string, unknown>).members, changedMembers);
+        await fixture.service.stop();
+    }
+});
+
+void test('only current missing IoT enum findings can request member removal', async t => {
+    for (const options of [{ targetType: 'instance' }, { sourceId: 'fixture' }, { enumId: 'enum.devices.küche' }]) {
+        const directory = await mkdtemp(join(testTempRoot, 'refcheck-enum-ineligible-'));
+        t.after(() => rm(directory, { recursive: true, force: true }));
+        const fixture = enumMemberFixture(directory, options);
+        fixture.service.start();
+        await complete(fixture.service);
+        const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+        const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+        assert.ok(finding);
+        await assert.rejects(
+            request(fixture.service, 'removeEnumMember', {
+                key: finding.key,
+                reportId,
+                targetId: fixture.targetId,
+            }),
+            RequestError,
+        );
+        assert.equal(fixture.updateCount(), 0);
+        await fixture.service.stop();
+    }
+});
+
+void test('rejects enum removal requests for an outdated active report', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-enum-report-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = enumMemberFixture(directory);
+    fixture.service.start();
+    await complete(fixture.service);
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+    assert.ok(finding);
+    await assert.rejects(
+        request(fixture.service, 'removeEnumMember', {
+            key: finding.key,
+            reportId: 'older-report',
+            targetId: fixture.targetId,
+        }),
+        RequestError,
+    );
+    assert.equal(fixture.updateCount(), 0);
+    await fixture.service.stop();
+});
+
+void test('safely re-reads enum members and preserves the array when its index no longer matches', async () => {
+    const members = ['first', 'changed', 'last'];
+    let updated = false;
+    await assert.rejects(
+        removeEnumMemberSafely(
+            'enum.rooms.küche',
+            1,
+            'expected',
+            async id =>
+                ({
+                    _id: id,
+                    type: 'enum',
+                    common: { members },
+                }) as unknown as ioBroker.Object,
+            async () => {
+                updated = true;
+            },
+        ),
+        EnumMemberChangedError,
+    );
+    assert.equal(updated, false);
+    assert.deepEqual(members, ['first', 'changed', 'last']);
+});
 
 void test('persists imported profiles and ignore decisions; restarting and rescanning needs no code changes', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-service-'));
@@ -494,7 +855,7 @@ void test('queues a saved scan until the target-usage check completes', async t 
     await service.stop();
 });
 
-void test('targetless dynamic candidates make usage coverage incomplete', async t => {
+void test('targetless dynamic candidates make coverage incomplete without hiding unmatched IDs', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-empty-dynamic-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const source: Source = {
@@ -541,8 +902,115 @@ void test('targetless dynamic candidates make usage coverage incomplete', async 
     assert.equal(result.sources.find(entry => entry.sourceId === 'vis-2')?.coverage, 'partial');
     assert.deepEqual(
         result.items.map(item => [item.targetId, item.status]),
-        [['0_userdata.0.target', 'unknown']],
+        [['0_userdata.0.target', 'not-referenced']],
     );
+    await service.stop();
+});
+
+void test('target usage reports exact object configuration and enum references in lists and details', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-object-references-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const targets = ['0_userdata.0.direct', 'alias.0.room', '0_userdata.0.unused'].map(
+        id => ({ _id: id, type: 'state' }) as unknown as ioBroker.Object,
+    );
+    const objects = [
+        ...targets,
+        {
+            _id: 'enum.rooms.living',
+            type: 'enum',
+            common: { members: ['alias.0.room'] },
+        },
+        {
+            _id: 'mqtt.0.devices.lamp',
+            type: 'state',
+            common: { linked: '0_userdata.0.direct' },
+            native: { alias: 'alias.0.room', longer: '0_userdata.0.unused.child' },
+        },
+    ] as unknown as ioBroker.Object[];
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const scanContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async allObjects() {
+            return { objects, complete: true };
+        },
+        async objects(type, prefix) {
+            return type === 'state' ? targets.filter(target => target._id.startsWith(prefix)) : [];
+        },
+        async object(id) {
+            return targets.find(target => target._id === id) ?? null;
+        },
+    });
+    const service = new ScanService(new Storage(directory), [source], scanContext, async () => undefined);
+
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        items: { targetId: string; status: string; references: { sourceId: string }[] }[];
+    };
+    assert.equal(result.coverage, 'complete');
+    const items = new Map(result.items.map(item => [item.targetId, item]));
+    assert.equal(items.get('0_userdata.0.direct')?.status, 'used');
+    assert.equal(items.get('0_userdata.0.direct')?.references[0]?.sourceId, 'object-configuration');
+    assert.equal(items.get('alias.0.room')?.status, 'used');
+    assert.equal(items.get('alias.0.room')?.references[0]?.sourceId, 'enum-reference');
+    assert.equal(items.get('0_userdata.0.unused')?.status, 'not-referenced');
+
+    const detail = (await request(service, 'targetUsageReferences', { targetId: 'alias.0.room' })) as {
+        coverage: string;
+        references: { sourceId: string; location: { objectId?: string; path?: (string | number)[] } }[];
+    };
+    assert.equal(detail.coverage, 'complete');
+    assert.deepEqual(detail.references[0], {
+        sourceId: 'enum-reference',
+        instanceId: '',
+        location: { objectId: 'enum.rooms.living', path: ['common', 'members', 0] },
+    });
+    await service.stop();
+});
+
+void test('incomplete object configuration scans report no found reference without claiming unused', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-object-partial-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const target = { _id: '0_userdata.0.target', type: 'state' } as unknown as ioBroker.Object;
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const scanContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async allObjects() {
+            return { objects: [], complete: false };
+        },
+        async objects(type, prefix) {
+            return type === 'state' && target._id.startsWith(prefix) ? [target] : [];
+        },
+        async object(id) {
+            return id === target._id ? target : null;
+        },
+    });
+    const service = new ScanService(new Storage(directory), [source], scanContext, async () => undefined);
+
+    const result = (await request(service, 'targetUsage')) as {
+        items: { targetId: string; status: string }[];
+        sources: { sourceId: string; coverage: string }[];
+        diagnostics: string[];
+    };
+    assert.equal(result.items[0]?.status, 'not-referenced');
+    assert.equal(result.sources.find(entry => entry.sourceId === 'object-configuration')?.coverage, 'partial');
+    assert.ok(result.diagnostics.includes('object-scan-incomplete'));
+
+    const detail = (await request(service, 'targetUsageReferences', { targetId: target._id })) as {
+        coverage: string;
+        diagnostics: string[];
+    };
+    assert.equal(detail.coverage, 'partial');
+    assert.ok(detail.diagnostics.includes('object-scan-incomplete'));
     await service.stop();
 });
 
@@ -630,7 +1098,7 @@ void test('target usage finds exact IDs listed anywhere in JavaScript without cr
     await service.stop();
 });
 
-void test('JavaScript foreign state usage matches exact IDs and keeps dynamic targets unknown', async t => {
+void test('JavaScript foreign state usage reports no exact match alongside dynamic coverage warnings', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-javascript-dynamic-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const instance = {
@@ -689,7 +1157,7 @@ void test('JavaScript foreign state usage matches exact IDs and keeps dynamic ta
         result.items.map(item => [item.targetId, item.status]),
         [
             ['alias.0.live', 'used'],
-            ['alias.0.target', 'unknown'],
+            ['alias.0.target', 'not-referenced'],
         ],
     );
     assert.deepEqual(
@@ -699,7 +1167,7 @@ void test('JavaScript foreign state usage matches exact IDs and keeps dynamic ta
     await service.stop();
 });
 
-void test('target usage never labels objects unreferenced when source collection is partial', async t => {
+void test('target usage reports no found reference for unmatched objects when source coverage is partial', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-partial-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const partialSource: Source = {
@@ -708,19 +1176,21 @@ void test('target usage never labels objects unreferenced when source collection
             yield {
                 instanceId: 'fixture.0',
                 coverage: 'partial',
-                candidates: [],
+                candidates: [usageCandidate('alias.0.found', 5)],
                 diagnostics: [{ code: 'fixture-limit' }],
             };
         },
     };
     const target = { _id: 'alias.0.target', type: 'state' } as unknown as ioBroker.Object;
+    const foundTarget = { _id: 'alias.0.found', type: 'state' } as unknown as ioBroker.Object;
     const service = new ScanService(
         new Storage(directory),
         [partialSource],
         signal => ({
             ...context(signal),
             async objects(type, prefix) {
-                return type === 'state' && target._id.startsWith(prefix) ? [target] : [];
+                const targets = [target, foundTarget];
+                return type === 'state' ? targets.filter(item => item._id.startsWith(prefix)) : [];
             },
         }),
         async () => undefined,
@@ -728,11 +1198,22 @@ void test('target usage never labels objects unreferenced when source collection
 
     const result = (await request(service, 'targetUsage')) as {
         coverage: string;
+        diagnostics: string[];
         items: { targetId: string; status: string }[];
     };
     assert.equal(result.coverage, 'partial');
+    assert.ok(result.diagnostics.includes('source-coverage-incomplete'));
     assert.deepEqual(result.items, [
-        { targetId: 'alias.0.target', family: 'alias', status: 'unknown', references: [], referenceCount: 0 },
+        {
+            targetId: 'alias.0.found',
+            family: 'alias',
+            status: 'used',
+            references: [
+                { sourceId: 'fixture', instanceId: 'fixture.0', location: { objectId: 'script.js.fixture', line: 5 } },
+            ],
+            referenceCount: 1,
+        },
+        { targetId: 'alias.0.target', family: 'alias', status: 'not-referenced', references: [], referenceCount: 0 },
     ]);
     await service.stop();
 });
@@ -775,7 +1256,7 @@ void test('target usage includes more than the former per-family state limit', a
     await service.stop();
 });
 
-void test('target usage keeps states beyond the per-family cap unknown instead of claiming they are unused', async t => {
+void test('target usage keeps returned states checkable and isolates per-family list limits', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-limit-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const source: Source = {
@@ -784,17 +1265,20 @@ void test('target usage keeps states beyond the per-family cap unknown instead o
             yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
         },
     };
-    const targets = Array.from(
-        { length: 2001 },
-        (_, index) => ({ _id: `alias.0.target${index}`, type: 'state' }) as unknown as ioBroker.Object,
-    );
+    const targets = [
+        ...Array.from(
+            { length: 2001 },
+            (_, index) => ({ _id: `alias.0.target${index}`, type: 'state' }) as unknown as ioBroker.Object,
+        ),
+        { _id: '0_userdata.0.independent', type: 'state' } as unknown as ioBroker.Object,
+    ];
     const service = new ScanService(
         new Storage(directory),
         [source],
         signal => ({
             ...context(signal),
             async objects(type, prefix) {
-                return type === 'state' && prefix === 'alias.0.' ? targets : [];
+                return type === 'state' ? targets.filter(target => target._id.startsWith(prefix)) : [];
             },
         }),
         async () => undefined,
@@ -802,13 +1286,15 @@ void test('target usage keeps states beyond the per-family cap unknown instead o
 
     const result = (await request(service, 'targetUsage')) as {
         coverage: string;
-        families: { alias: { coverage: string } };
-        items: { status: string }[];
+        families: { alias: { coverage: string }; 'user-data': { coverage: string } };
+        items: { targetId: string; status: string }[];
     };
     assert.equal(result.coverage, 'partial');
     assert.equal(result.families.alias.coverage, 'partial');
-    assert.equal(result.items.length, 2000);
-    assert.ok(result.items.every(item => item.status === 'unknown'));
+    assert.equal(result.families['user-data'].coverage, 'complete');
+    assert.equal(result.items.length, 2001);
+    assert.ok(result.items.every(item => item.status === 'not-referenced'));
+    assert.ok(result.items.some(item => item.targetId === '0_userdata.0.independent'));
     await service.stop();
 });
 

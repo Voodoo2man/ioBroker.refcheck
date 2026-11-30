@@ -1,6 +1,9 @@
 import type { Finding } from '../src/model';
 
-type FindingActionInput = Pick<Finding, 'sourceId' | 'instanceId' | 'targetId' | 'kind' | 'location'>;
+type FindingActionInput = Pick<
+    Finding,
+    'sourceId' | 'instanceId' | 'targetId' | 'kind' | 'outcome' | 'stale' | 'inactive' | 'location'
+>;
 
 type DestinationLabel =
     'openScriptsTab' | 'openScriptObject' | 'openYahkaSettings' | 'openSourceSettings' | 'openFindingObject';
@@ -8,25 +11,101 @@ type DestinationLabel =
 export interface AdminDestination {
     hash: string;
     label: DestinationLabel;
+    openInNewTab?: boolean;
 }
 
 export function opensAdminDestinationInNewTab(destination: AdminDestination): boolean {
-    return destination.label === 'openScriptObject' || destination.label === 'openScriptsTab';
+    return (
+        destination.openInNewTab === true ||
+        destination.label === 'openScriptObject' ||
+        destination.label === 'openScriptsTab'
+    );
 }
 
-const SAFE_OBJECT_ID = /^[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*$/u;
+const SAFE_OBJECT_ID = /^[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*(?:\.[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*)*$/u;
+const SAFE_ENUM_OBJECT_ID =
+    /^enum\.(?:rooms|functions)\.[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*(?:\.[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*)*$/u;
 const SAFE_INSTANCE_ID = /^[A-Za-z0-9_$-]+\.\d+$/u;
 
 function objectDestination(objectId: string, label: DestinationLabel): AdminDestination {
     return { hash: `#tab-objects/edit/${encodeURIComponent(objectId)}`, label };
 }
 
-function instanceSettingsDestination(instanceId: string, label: DestinationLabel): AdminDestination {
+function instanceSettingsDestination(
+    instanceId: string,
+    label: DestinationLabel,
+    openInNewTab = false,
+): AdminDestination {
     const objectId = `system.adapter.${instanceId}`;
-    return { hash: `#tab-instances/config/${encodeURIComponent(objectId)}`, label };
+    return {
+        hash: `#tab-instances/config/${encodeURIComponent(objectId)}`,
+        label,
+        ...(openInNewTab ? { openInNewTab: true } : {}),
+    };
+}
+
+export function enumMemberDetails(finding: FindingActionInput): { enumId: string; index: number } | undefined {
+    const path = finding.location.path;
+    const enumId = finding.location.objectId;
+    if (
+        finding.sourceId !== 'iot' ||
+        finding.kind !== 'enum-member' ||
+        !/^iot\.\d+$/u.test(finding.instanceId) ||
+        typeof enumId !== 'string' ||
+        !SAFE_ENUM_OBJECT_ID.test(enumId) ||
+        path?.length !== 3 ||
+        path[0] !== 'common' ||
+        path[1] !== 'members' ||
+        typeof path[2] !== 'number' ||
+        !Number.isSafeInteger(path[2]) ||
+        path[2] < 0
+    ) {
+        return undefined;
+    }
+    return { enumId, index: path[2] };
+}
+
+export function enumMemberRemovable(finding: FindingActionInput): boolean {
+    return (
+        finding.outcome === 'missing' &&
+        !finding.stale &&
+        !finding.inactive &&
+        !!finding.targetId &&
+        !!enumMemberDetails(finding)
+    );
+}
+
+export function aliasDeletionId(finding: FindingActionInput): string | undefined {
+    const aliasId = finding.location.objectId;
+    const path = finding.location.path;
+    const validPath =
+        (path?.length === 3 && path[0] === 'common' && path[1] === 'alias' && path[2] === 'id') ||
+        (path?.length === 4 &&
+            path[0] === 'common' &&
+            path[1] === 'alias' &&
+            path[2] === 'id' &&
+            (path[3] === 'read' || path[3] === 'write'));
+    return finding.sourceId === 'alias' &&
+        finding.instanceId === 'alias.0' &&
+        (finding.kind === 'alias-target' || finding.kind === 'alias-target-unconfigured') &&
+        (finding.kind === 'alias-target-unconfigured' ? finding.targetId === '' : finding.targetId !== '') &&
+        (finding.outcome === 'missing' || finding.outcome === 'type-conflict' || finding.outcome === 'invalid') &&
+        !finding.stale &&
+        !finding.inactive &&
+        typeof aliasId === 'string' &&
+        aliasId.length <= 2048 &&
+        aliasId.startsWith('alias.0.') &&
+        SAFE_OBJECT_ID.test(aliasId) &&
+        validPath
+        ? aliasId
+        : undefined;
 }
 
 export function findingId(finding: FindingActionInput): string {
+    const enumMember = enumMemberDetails(finding);
+    if (enumMember) {
+        return enumMember.enumId;
+    }
     if (finding.sourceId === 'alias' && finding.instanceId === 'alias.0' && finding.kind === 'alias-target') {
         return finding.location.objectId ?? '';
     }
@@ -34,9 +113,13 @@ export function findingId(finding: FindingActionInput): string {
 }
 
 export function findingSecondaryField(finding: FindingActionInput): {
-    label: 'aliasTarget' | 'location';
+    label: 'aliasTarget' | 'enumMember' | 'location';
     value?: string;
 } {
+    const enumMember = enumMemberDetails(finding);
+    if (enumMember && finding.targetId) {
+        return { label: 'enumMember', value: `common.members[${enumMember.index}] = ${finding.targetId}` };
+    }
     if (
         finding.sourceId === 'alias' &&
         finding.instanceId === 'alias.0' &&
@@ -52,6 +135,23 @@ export function findingAdminDestination(finding: FindingActionInput): AdminDesti
     const { sourceId, instanceId, location } = finding;
     const objectId = location.objectId;
     const validInstance = SAFE_INSTANCE_ID.test(instanceId) && instanceId.startsWith(`${sourceId}.`);
+    const enumMember = enumMemberDetails(finding);
+    if (enumMember) {
+        return objectDestination(enumMember.enumId, 'openFindingObject');
+    }
+    if (typeof objectId === 'string' && objectId.startsWith('enum.')) {
+        return undefined;
+    }
+
+    if (sourceId === 'iot') {
+        if (!validInstance) {
+            return undefined;
+        }
+        const instanceObjectId = `system.adapter.${instanceId}`;
+        return !objectId || objectId === instanceObjectId
+            ? instanceSettingsDestination(instanceId, 'openSourceSettings', true)
+            : undefined;
+    }
 
     if (sourceId === 'javascript') {
         if (!validInstance) {
@@ -86,13 +186,13 @@ export function findingAdminDestination(finding: FindingActionInput): AdminDesti
     if (validInstance) {
         const instanceObjectId = `system.adapter.${instanceId}`;
         if (objectId === instanceObjectId) {
-            return instanceSettingsDestination(instanceId, 'openSourceSettings');
+            return instanceSettingsDestination(instanceId, 'openSourceSettings', sourceId === 'iot');
         }
         if (typeof objectId === 'string' && SAFE_OBJECT_ID.test(objectId)) {
             return objectDestination(objectId, 'openFindingObject');
         }
         if (!objectId) {
-            return instanceSettingsDestination(instanceId, 'openSourceSettings');
+            return instanceSettingsDestination(instanceId, 'openSourceSettings', sourceId === 'iot');
         }
     }
 

@@ -61,6 +61,20 @@ function scanContextForFixture(): { context: () => ScanContext; setTargets: (pre
     };
 }
 
+void test('allObjects caps its result and reports when the object database is larger than the cap', async () => {
+    const rows = Array.from({ length: 20_001 }, (_, index) => {
+        const id = `fixture.${index}`;
+        return { id, value: { _id: id, type: 'state' } };
+    });
+    const adapter = {
+        getObjectListAsync: async () => ({ rows }),
+    } as unknown as ioBroker.Adapter;
+    const result = await platformContext(adapter, new AbortController().signal).allObjects();
+
+    assert.equal(result.objects.length, 20_000);
+    assert.equal(result.complete, false);
+});
+
 void test('all nine stored formats detect removal and recreation through the platform APIs', async () => {
     const { context, setTargets } = scanContextForFixture();
     const hardFindings = (report: Report): string[] =>

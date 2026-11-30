@@ -26,10 +26,12 @@ void test('matches confident references by exact IDs for both target families', 
     index.add(candidate('0_userdata.0.preference'));
     index.add(candidate('alias.0.room.child'));
 
-    const items = index.rows(
-        [state('alias.0.room'), state('0_userdata.0.preference'), state('alias.0.room.child'), state('alias.0.other')],
-        true,
-    );
+    const items = index.rows([
+        state('alias.0.room'),
+        state('0_userdata.0.preference'),
+        state('alias.0.room.child'),
+        state('alias.0.other'),
+    ]);
     assert.deepEqual(
         items.map(item => [item.targetId, item.family, item.status]),
         [
@@ -46,6 +48,95 @@ void test('matches confident references by exact IDs for both target families', 
     });
 });
 
+void test('deduplicates the same object field found by multiple scanners', () => {
+    const index = new TargetReferenceIndex();
+    const enumReference = {
+        objectId: 'enum.rooms.living',
+        path: ['common', 'members', 0],
+    } as const;
+    index.add(candidate('alias.0.room', { sourceId: 'iot', location: enumReference }));
+    index.add(candidate('alias.0.room', { sourceId: 'object-configuration', location: enumReference }));
+
+    const [item] = index.rows([state('alias.0.room')]);
+    assert.equal(item.referenceCount, 1);
+    assert.equal(item.references.length, 1);
+
+    const page = new TargetUsageReferencePage('alias.0.room', 0, 10);
+    page.add(candidate('alias.0.room', { sourceId: 'iot', location: enumReference }));
+    page.add(candidate('alias.0.room', { sourceId: 'object-configuration', location: enumReference }));
+    assert.equal(page.referenceCount, 1);
+});
+
+void test('deduplicates repeated Yahka read/write candidates at the same target location', () => {
+    const targetId = 'alias.0.room';
+    const location = {
+        objectId: 'system.adapter.yahka.0',
+        path: ['native', 'bridge', 'devices', 67, 'services', 0, 'characteristics', 1, 'inOutParameters'],
+        label: 'Büro 3D Drucker Licht / Lightbulb / On / ioBroker.State',
+    } as const;
+    const yahkaCandidate = (
+        usage: Candidate['usage'],
+        path: readonly (string | number)[] = location.path,
+        id = targetId,
+        objectId: string = location.objectId,
+    ): Candidate =>
+        candidate(id, {
+            sourceId: 'yahka',
+            instanceId: 'yahka.0',
+            kind: 'yahka-binding',
+            usage,
+            location: { ...location, objectId, path },
+        });
+    const read = yahkaCandidate('read');
+    const write = yahkaCandidate('write');
+    const otherLocation = yahkaCandidate('read', [
+        'native',
+        'bridge',
+        'devices',
+        67,
+        'services',
+        0,
+        'characteristics',
+        2,
+        'inOutParameters',
+    ]);
+    const otherObject = yahkaCandidate('read', location.path, targetId, 'system.adapter.yahka.1');
+    const index = new TargetReferenceIndex();
+    index.add(read);
+    index.add(write);
+    index.add(otherLocation);
+    index.add(otherObject);
+    index.add(yahkaCandidate('read', location.path, '0_userdata.0.other'));
+
+    const items = new Map(
+        index.rows([state(targetId), state('0_userdata.0.other')]).map(item => [item.targetId, item]),
+    );
+    assert.equal(items.get(targetId)?.referenceCount, 3);
+    assert.deepEqual(
+        items.get(targetId)?.references.map(reference => [reference.location.objectId, reference.location.path]),
+        [
+            [location.objectId, location.path],
+            [location.objectId, otherLocation.location.path],
+        ],
+    );
+    assert.equal(items.get('0_userdata.0.other')?.referenceCount, 1);
+
+    const page = new TargetUsageReferencePage(targetId, 0, 10);
+    page.add(read);
+    page.add(write);
+    page.add(otherLocation);
+    page.add(otherObject);
+    assert.equal(page.referenceCount, 3);
+    assert.deepEqual(
+        page.references.map(reference => [reference.location.objectId, reference.location.path]),
+        [
+            [location.objectId, location.path],
+            [location.objectId, otherLocation.location.path],
+            ['system.adapter.yahka.1', location.path],
+        ],
+    );
+});
+
 void test('does not match namespace-prefix collisions or longer IDs as exact uses', () => {
     const index = new TargetReferenceIndex();
     index.add(candidate('alias.0.room.extra'));
@@ -54,33 +145,33 @@ void test('does not match namespace-prefix collisions or longer IDs as exact use
 
     assert.equal(targetFamily('alias.00.room'), undefined);
     assert.equal(targetFamily('0_userdata.00.preference'), undefined);
-    const [item] = index.rows([state('alias.0.room')], true);
+    const [item] = index.rows([state('alias.0.room')]);
     assert.equal(item.status, 'not-referenced');
 });
 
-void test('keeps unmatched objects unknown when source coverage is incomplete', () => {
+void test('lists unmatched objects without a found reference when the object inventory is incomplete', () => {
     const index = new TargetReferenceIndex();
     index.add(candidate('alias.0.used'));
 
-    const items = index.rows([state('alias.0.used'), state('alias.0.other')], false);
+    const items = index.rows([state('alias.0.used'), state('alias.0.other')]);
     assert.deepEqual(
         items.map(item => [item.targetId, item.status]),
         [
-            ['alias.0.other', 'unknown'],
+            ['alias.0.other', 'not-referenced'],
             ['alias.0.used', 'used'],
         ],
     );
 });
 
-void test('targetless dynamic candidates make all unmatched data points unknown', () => {
+void test('targetless dynamic candidates keep coverage uncertain without hiding unmatched IDs', () => {
     const index = new TargetReferenceIndex();
     index.add(candidate('', { kind: 'dynamic', uncertain: true }));
     index.add(candidate('alias.0.', { kind: 'dynamic' }));
 
     assert.equal(index.hasUncertainReferences, true);
     assert.deepEqual(
-        index.rows([state('alias.0.room'), state('0_userdata.0.preference')], true).map(item => item.status),
-        ['unknown', 'unknown'],
+        index.rows([state('alias.0.room'), state('0_userdata.0.preference')]).map(item => item.status),
+        ['not-referenced', 'not-referenced'],
     );
 });
 
@@ -89,10 +180,11 @@ void test('does not count uncertain candidates and marks their target unknown', 
     index.add(candidate('0_userdata.0.maybe', { uncertain: true }));
 
     assert.equal(index.hasUncertainReferences, true);
-    const [item] = index.rows([state('0_userdata.0.maybe'), state('0_userdata.0.other')], false);
-    assert.equal(item.targetId, '0_userdata.0.maybe');
-    assert.equal(item.status, 'unknown');
-    assert.deepEqual(item.references, []);
+    const items = index.rows([state('0_userdata.0.maybe'), state('0_userdata.0.other')]);
+    assert.equal(items[0].targetId, '0_userdata.0.maybe');
+    assert.equal(items[0].status, 'unknown');
+    assert.equal(items[1].status, 'not-referenced');
+    assert.deepEqual(items[0].references, []);
 });
 
 void test('collects only the selected target and returns a bounded reference page with the full known count', () => {

@@ -70,13 +70,17 @@ export const iotSource = source('iot', 'iot', async (ctx, instanceId): Promise<E
                 }
                 members.forEach((id: unknown, i: number) => {
                     if (typeof id === 'string' && id) {
-                        add(id, ['state', 'channel', 'device'], 'link', 'enum-member', [
-                            'enum',
-                            obj._id,
-                            'common',
-                            'members',
-                            i,
-                        ]);
+                        candidates.push(
+                            makeCandidate(
+                                'iot',
+                                instanceId,
+                                id,
+                                ['state', 'channel', 'device'],
+                                'link',
+                                'enum-member',
+                                { objectId: obj._id, path: ['common', 'members', i] },
+                            ),
+                        );
                     }
                 });
             }

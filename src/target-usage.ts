@@ -30,6 +30,8 @@ export class TargetUsageReferencePage {
     readonly offset: number;
     readonly limit: number;
     private readonly items: TargetUsageReference[] = [];
+    private readonly referenceKeys = new Set<string>();
+    private readonly objectLocations = new Map<string, { generic: boolean }>();
     private count = 0;
     private uncertain = false;
 
@@ -59,16 +61,32 @@ export class TargetUsageReferencePage {
             this.uncertain = true;
             return;
         }
+        const location = boundedLocation(candidate.location);
+        const referenceKey = targetReferenceKey(candidate);
+        if (this.referenceKeys.has(referenceKey)) {
+            return;
+        }
+        this.referenceKeys.add(referenceKey);
+        const sourceId = candidate.sourceId.slice(0, 128);
+        const instanceId = candidate.instanceId.slice(0, 160);
+        const objectLocation = objectLocationKey(candidate.location);
+        const genericObjectReference = isObjectReferenceCandidate(candidate);
+        if (objectLocation) {
+            const previous = this.objectLocations.get(objectLocation);
+            if (previous && (previous.generic || genericObjectReference)) {
+                previous.generic ||= genericObjectReference;
+                return;
+            }
+            if (!previous) {
+                this.objectLocations.set(objectLocation, { generic: genericObjectReference });
+            }
+        }
         const index = this.count;
         this.count = Math.min(this.count + 1, 1_000_000);
         if (index < this.offset || this.items.length >= this.limit) {
             return;
         }
-        this.items.push({
-            sourceId: candidate.sourceId.slice(0, 128),
-            instanceId: candidate.instanceId.slice(0, 160),
-            location: boundedLocation(candidate.location),
-        });
+        this.items.push({ sourceId, instanceId, location });
     }
 }
 
@@ -107,6 +125,36 @@ function boundedLocation(location: Location): TargetUsageLocation {
     };
 }
 
+function targetReferenceKey(candidate: Pick<Candidate, 'sourceId' | 'instanceId' | 'location'>): string {
+    const { location } = candidate;
+    return JSON.stringify([
+        candidate.sourceId,
+        candidate.instanceId,
+        location.objectId ?? null,
+        location.file ?? null,
+        location.project ?? null,
+        location.view ?? null,
+        location.widget ?? null,
+        location.path ?? null,
+        location.line ?? null,
+        location.column ?? null,
+        location.label ?? null,
+    ]);
+}
+
+function objectLocationKey(location: Pick<Location, 'objectId' | 'path'>): string | undefined {
+    return location.objectId && location.path?.length ? JSON.stringify([location.objectId, location.path]) : undefined;
+}
+
+function isObjectReferenceCandidate(candidate: Candidate): boolean {
+    return (
+        candidate.sourceId === 'object-configuration' ||
+        candidate.sourceId === 'enum-reference' ||
+        candidate.kind === 'object-reference' ||
+        candidate.kind === 'enum-member'
+    );
+}
+
 export function targetFamily(id: string): TargetFamily | undefined {
     if (id.startsWith('alias.0.') && id.length > 'alias.0.'.length) {
         return 'alias';
@@ -133,7 +181,15 @@ function isTargetFamilyPrefix(id: string): boolean {
 }
 
 export class TargetReferenceIndex {
-    private readonly references = new Map<string, { items: TargetUsageReference[]; count: number }>();
+    private readonly references = new Map<
+        string,
+        {
+            items: TargetUsageReference[];
+            count: number;
+            referenceKeys: Set<string>;
+            objectLocations: Map<string, { generic: boolean }>;
+        }
+    >();
     private readonly uncertain = new Set<string>();
     private uncertainSource = false;
     private limited = false;
@@ -144,6 +200,10 @@ export class TargetReferenceIndex {
 
     get hasUncertainReferences(): boolean {
         return this.uncertainSource || this.uncertain.size > 0;
+    }
+
+    markUncertainSource(): void {
+        this.uncertainSource = true;
     }
 
     add(candidate: Candidate): void {
@@ -180,29 +240,36 @@ export class TargetReferenceIndex {
                 this.limited = true;
                 return;
             }
-            entry = { items: [], count: 0 };
+            entry = { items: [], count: 0, referenceKeys: new Set(), objectLocations: new Map() };
             this.references.set(targetId, entry);
+        }
+        const location = boundedLocation(candidate.location);
+        const referenceKey = targetReferenceKey(candidate);
+        if (entry.referenceKeys.has(referenceKey)) {
+            return;
+        }
+        entry.referenceKeys.add(referenceKey);
+        const sourceId = candidate.sourceId.slice(0, 128);
+        const instanceId = candidate.instanceId.slice(0, 160);
+        const objectLocation = objectLocationKey(candidate.location);
+        const genericObjectReference = isObjectReferenceCandidate(candidate);
+        if (objectLocation) {
+            const previous = entry.objectLocations.get(objectLocation);
+            if (previous && (previous.generic || genericObjectReference)) {
+                previous.generic ||= genericObjectReference;
+                return;
+            }
+            if (!previous) {
+                entry.objectLocations.set(objectLocation, { generic: genericObjectReference });
+            }
         }
         entry.count = Math.min(entry.count + 1, 1_000_000);
         if (entry.items.length < maxLocationsPerTarget) {
-            const reference: TargetUsageReference = {
-                sourceId: candidate.sourceId.slice(0, 128),
-                instanceId: candidate.instanceId.slice(0, 160),
-                location: boundedLocation(candidate.location),
-            };
-            const duplicate = entry.items.some(
-                item =>
-                    item.sourceId === reference.sourceId &&
-                    item.instanceId === reference.instanceId &&
-                    JSON.stringify(item.location) === JSON.stringify(reference.location),
-            );
-            if (!duplicate) {
-                entry.items.push(reference);
-            }
+            entry.items.push({ sourceId, instanceId, location });
         }
     }
 
-    rows(objects: readonly ioBroker.Object[], collectionComplete: boolean): TargetUsageItem[] {
+    rows(objects: readonly ioBroker.Object[]): TargetUsageItem[] {
         return objects
             .flatMap(object => {
                 if (object.type !== 'state' || typeof object._id !== 'string') {
@@ -214,9 +281,11 @@ export class TargetReferenceIndex {
                 }
                 const entry = this.references.get(object._id);
                 const references = entry?.items ?? [];
-                const complete =
-                    collectionComplete && !this.limited && !this.uncertainSource && !this.uncertain.has(object._id);
-                const status: TargetUsageStatus = references.length ? 'used' : complete ? 'not-referenced' : 'unknown';
+                const status: TargetUsageStatus = references.length
+                    ? 'used'
+                    : this.uncertain.has(object._id)
+                      ? 'unknown'
+                      : 'not-referenced';
                 return [
                     {
                         targetId: object._id,

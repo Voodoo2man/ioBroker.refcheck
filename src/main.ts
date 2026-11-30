@@ -5,6 +5,8 @@ import {
     type AdapterOptions as CoreAdapterOptions,
 } from '@iobroker/adapter-core';
 import { discoverAdapterProfiles } from './adapter-profiles';
+import { deleteAliasObjectSafely } from './alias-deletion';
+import { removeEnumMemberSafely } from './enum-members';
 import { platformContext } from './scan-context';
 import { counts, RequestError, ScanService } from './service';
 import { builtInSources } from './sources';
@@ -37,7 +39,10 @@ function aliasTargetShapeMatches(
     const common = object.common as Record<string, unknown> | undefined;
     const alias = common?.alias;
     if (direction === 'id' && allowUnconfiguredDirectTarget) {
-        return alias == null || (isRecord(alias) && (alias.id == null || alias.id === ''));
+        if (alias == null || !isRecord(alias)) {
+            return true;
+        }
+        return !isRecord(alias.id) && (typeof alias.id !== 'string' || alias.id === '');
     }
     if (!isRecord(alias)) {
         return false;
@@ -119,6 +124,28 @@ class Refcheck extends Adapter {
                         common: { alias: { id } },
                     });
                 },
+                async ({ enumId, index, targetId }) =>
+                    removeEnumMemberSafely(
+                        enumId,
+                        index,
+                        targetId,
+                        async id => (await this.getForeignObjectAsync(id)) ?? null,
+                        async (id, members) => {
+                            await this.extendForeignObjectAsync(id, {
+                                common: { members: members as string[] },
+                            });
+                        },
+                    ),
+                async ({ aliasId, direction, expectedTargetId }) =>
+                    deleteAliasObjectSafely(
+                        aliasId,
+                        direction,
+                        expectedTargetId,
+                        async id => (await this.getForeignObjectAsync(id)) ?? null,
+                        async id => {
+                            await this.delForeignObjectAsync(id);
+                        },
+                    ),
             );
             await this.subscribeStatesAsync('scan');
             await this.publish();

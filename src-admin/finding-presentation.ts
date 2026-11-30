@@ -20,6 +20,9 @@ const outcomeGuidance: Record<Finding['outcome'], GuidanceKeys> = {
 };
 
 export function findingLabelKey(finding: FindingPresentation): string {
+    if (finding.kind === 'enum-member' && finding.outcome === 'missing') {
+        return 'enumMemberError';
+    }
     if (finding.kind === 'alias-target-unconfigured') {
         return 'aliasWithoutTarget';
     }
@@ -38,7 +41,14 @@ export function findingLabelKey(finding: FindingPresentation): string {
     return outcomeLabels[finding.outcome];
 }
 
+export function findingActionKey(finding: FindingPresentation): string | undefined {
+    return finding.kind === 'enum-member' && finding.outcome === 'missing' ? 'removeEnumMember' : undefined;
+}
+
 export function findingGuidanceKeys(finding: FindingPresentation): GuidanceKeys {
+    if (finding.kind === 'enum-member' && finding.outcome === 'missing') {
+        return ['meaningEnumMemberMissing', 'actionEnumMemberMissing'];
+    }
     if (finding.kind === 'alias-target-unconfigured') {
         return ['meaningAliasWithoutTarget', 'actionAliasWithoutTarget'];
     }
