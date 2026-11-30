@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 type AliasPickerOptions = {
     connection: AdminConnection;
     currentId?: string;
-    lang: 'en' | 'de';
+    lang: ioBroker.Languages;
     title: string;
     isSelectable: (selected: string | string[], objects: Record<string, unknown>) => Promise<boolean>;
     onSelect: (id: string) => void;

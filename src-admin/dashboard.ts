@@ -1,5 +1,7 @@
 import { AdminConnection, isPermissionError } from '@iobroker/socket-client';
 import { closeAliasTargetPicker, isAliasTargetPickerOpen, openAliasTargetPicker } from './alias-picker';
+import { formatCoverageDiagnostic } from './coverage-presentation';
+import { findingAdminDestination, findingId, findingSecondaryField } from './finding-actions';
 import { findingGuidanceKeys, findingLabelKey } from './finding-presentation';
 type Coverage = 'complete' | 'partial' | 'not-installed' | 'skipped' | 'error';
 type Outcome = 'missing' | 'type-conflict' | 'dynamic' | 'unresolved' | 'invalid';
@@ -222,6 +224,12 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'If this characteristic should use an ioBroker state, configure its state ID in Yahka. Otherwise, adjust or disable the characteristic instead of entering a placeholder ID.',
         location: 'Location',
+        aliasTarget: 'Alias target',
+        openScriptObject: 'Open script object in Admin',
+        openScriptsTab: 'Open JavaScript Scripts tab',
+        openYahkaSettings: 'Open Yahka settings in Admin',
+        openSourceSettings: 'Open source settings in Admin',
+        openFindingObject: 'Open finding object in Admin',
         close: 'Close',
         openFinding: 'Open details',
         loadingMore: 'Loading more…',
@@ -397,6 +405,12 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Soll dieses Merkmal einen ioBroker-Datenpunkt verwenden, konfiguriere dessen ID in Yahka. Andernfalls passe das Merkmal an oder deaktiviere es, statt eine Platzhalter-ID einzutragen.',
         location: 'Fundort',
+        aliasTarget: 'Alias-Ziel',
+        openScriptObject: 'Skriptobjekt in Admin öffnen',
+        openScriptsTab: 'JavaScript-Skripte in Admin öffnen',
+        openYahkaSettings: 'Yahka-Einstellungen in Admin öffnen',
+        openSourceSettings: 'Quelleneinstellungen in Admin öffnen',
+        openFindingObject: 'Fehlerhaftes Objekt in Admin öffnen',
         close: 'Schließen',
         openFinding: 'Details öffnen',
         loadingMore: 'Weitere werden geladen…',
@@ -409,13 +423,1634 @@ const TEXT: Record<string, Record<string, string>> = {
         exportFailure: 'Export fehlgeschlagen oder Scan-Ergebnisse haben sich geändert.',
         unknown: 'Unbekannt',
     },
+    ru: {
+        title: 'Проверка ссылок',
+        subtitle: 'Найдите и отслеживайте повреждённые ссылки в вашей системе ioBroker.',
+        dashboard: 'Обзор',
+        findings: 'Результаты',
+        history: 'История',
+        profiles: 'Профили',
+        start: 'Начать сканирование',
+        scanning: 'Сканирование выполняется',
+        lastScan: 'Последнее сканирование',
+        coverage: 'Охват проверки',
+        checked: 'Проверенные источники',
+        partialSources: 'Источники с ограниченной проверкой',
+        issues: 'Результаты',
+        sources: 'Источники',
+        recent: 'Последние результаты',
+        all: 'Все результаты',
+        noReport: 'Запустите первое сканирование, чтобы проверить ссылки в системе.',
+        partial: 'Не все источники удалось проверить полностью. Оцените охват проверки перед анализом результатов.',
+        empty: 'Нет результатов, соответствующих фильтрам.',
+        search: 'Поиск по ID или расположению…',
+        source: 'Все источники',
+        sourceName: 'Источник',
+        aliases: 'Псевдонимы',
+        generatedBlockly: 'Сгенерированный код Blockly',
+        outcome: 'Все типы результатов',
+        outcomeMenuLabel: 'Выберите типы результатов',
+        outcomeMenuHint: 'Выберите любое сочетание. Если не выбран ни один тип, будут показаны все результаты.',
+        outcomeSelectionClear: 'Все типы результатов',
+        status: 'Все статусы',
+        active: 'Активные',
+        inactive: 'Неактивные',
+        stale: 'Устаревшие',
+        ignored: 'Игнорируемые',
+        missing: 'Цель отсутствует',
+        typeConflict: 'Несовпадение типов',
+        dynamic: 'Динамическая ссылка',
+        unresolved: 'Не удалось определить',
+        invalid: 'Недопустимая ссылка',
+        aliasWithoutTarget: 'Псевдоним без цели',
+        yahkaWithoutBinding: 'Устройство Yahka без привязки к точке данных',
+        yahkaWithoutTarget: 'Привязка Yahka без цели',
+        complete: 'Полная проверка',
+        partialCoverage: 'Частичная проверка',
+        notInstalled: 'Не установлено',
+        skipped: 'Пропущено',
+        error: 'Ошибка',
+        found: 'результатов',
+        checkedSources: 'проверенных источников',
+        details: 'Подробности результата',
+        copy: 'Копировать ID',
+        copied: 'ID скопирован в буфер обмена.',
+        copyFailed: 'Не удалось скопировать ID. Выделите и скопируйте его вручную из сведений выше.',
+        repairAlias: 'Исправить цель псевдонима',
+        aliasPickerTitle: 'Выберите цель псевдонима',
+        aliasRepairLoading: 'Загрузка точек данных…',
+        aliasRepairSaving: 'Обновление цели псевдонима…',
+        aliasRepairSuccess: 'Цель псевдонима обновлена. Запущено новое сканирование.',
+        aliasRepairStale: 'Псевдоним или результаты сканирования изменились. Обновите результат и повторите попытку.',
+        aliasPickerFailure:
+            'Не удалось открыть выбор объектов Admin. Обновите вкладку Refcheck; если ошибка повторится, проверьте консоль браузера на ошибки ресурсов средства выбора.',
+        aliasRepairFailure:
+            'Не удалось сохранить цель псевдонима. Убедитесь, что цель — существующее состояние, не являющееся псевдонимом, затем обновите страницу и повторите попытку.',
+        aliasRepairForbidden:
+            'Admin запретил сохранение. Войдите с учётной записью администратора и повторите попытку.',
+        aliasRepairOffline:
+            'Подключение Admin или экземпляр Refcheck недоступны. Обновите Admin и убедитесь, что Refcheck запущен.',
+        aliasRepairTargetInvalid:
+            'Выбранная цель не является существующим состоянием без псевдонима. Выберите допустимое состояние и повторите попытку.',
+        sourceLine: 'Показать строку исходного кода',
+        sourceLineReload: 'Обновить строку исходного кода',
+        sourceLineTitle: 'Строка исходного кода JavaScript',
+        sourceLineNumber: 'Строка',
+        sourceLineLoading: 'Загрузка строки исходного кода…',
+        sourceLineUnavailable: 'Строка исходного кода недоступна или скрипт изменился после этого сканирования.',
+        sourceLineTruncated: 'Показанная строка сокращена.',
+        sourceLineBlockly: 'Номера строк Blockly относятся к сгенерированному коду JavaScript.',
+        ignore: 'Игнорировать результат',
+        unignore: 'Перестать игнорировать',
+        export: 'Экспорт JSON',
+        retry: 'Повторить',
+        incomparable: 'Нет сопоставимого предыдущего сканирования',
+        offline: 'Нет доступных экземпляров Refcheck. Выберите или запустите экземпляр в ioBroker Admin.',
+        acl: 'Доступ запрещён. Включите аутентификацию в ioBroker Admin и войдите как администратор.',
+        failed: 'Запрос не выполнен. Повторите попытку.',
+        loading: 'Загрузка Refcheck…',
+        started: 'Сканирование запущено.',
+        already: 'Сканирование уже выполняется.',
+        since: 'Начато',
+        duration: 'Длительность',
+        new: 'новых',
+        resolved: 'устранено',
+        historyEmpty: 'Завершённые сканирования появятся здесь.',
+        profilesEmpty: 'Информация о профилях недоступна.',
+        builtIn: 'Встроенные источники',
+        automatic: 'Автоматически обнаруженные профили адаптеров',
+        automaticProfilesEmpty: 'Ни один установленный адаптер не предоставляет профиль Refcheck.',
+        custom: 'Пользовательские профили',
+        profileImport: 'Импортировать профиль',
+        exportProfile: 'Экспортировать профиль',
+        profileError: 'Не удалось импортировать профиль.',
+        enabled: 'Включено',
+        disabled: 'Отключено',
+        settings: 'Выберите экземпляр',
+        disabledInstance: 'Отключён',
+        noFindings: 'В этом отчёте нет результатов.',
+        scanError: 'При последнем сканировании произошла ошибка.',
+        download: 'Скачать отчёт',
+        instance: 'Экземпляр',
+        kind: 'Ссылка',
+        usage: 'Использование',
+        expected: 'Ожидается',
+        actualType: 'Найденный тип',
+        meaningTitle: 'Что это означает?',
+        actionTitle: 'Что можно сделать?',
+        meaningMissing:
+            'Во время сканирования объект с этим ID не найден. Если эта активная ссылка должна указывать на локальный объект, вероятно, она повреждена.',
+        actionMissing:
+            'Проверьте ID и указанную выше настройку. Если цель переименовали или удалили, выберите правильный объект или восстановите его. Для намеренно удалённой цели сначала убедитесь, что этот источник поддерживает такие ссылки.',
+        meaningTypeConflict:
+            'Сканирование обнаружило объект с этим ID, но его фактический тип ioBroker не совпадает ни с одним из ожидаемых типов.',
+        actionTypeConflict:
+            'Сравните значения «Ожидается» и «Найденный тип». Если ожидаемый тип верен, выберите объект этого типа; если верна цель, проверьте настройку источника и правильность разбора ссылки.',
+        meaningDynamic:
+            'Эта ссылка формируется во время выполнения или содержит шаблон, который нельзя преобразовать в один фиксированный ID по сохранённой конфигурации. Это подсказка статической проверки, а не автоматическая ошибка и не неудачный поиск объекта.',
+        actionDynamic:
+            'Если автоматизация или представление работает, менять ничего не нужно. В противном случае проверьте выражение или значение во время выполнения и вручную убедитесь в правильности полученного ID.',
+        meaningUnresolved:
+            'Refcheck не удалось определить или надёжно проверить локальную цель. Сохранённое значение может быть неполным, неоднозначным или находиться вне проверяемого дерева объектов; это само по себе не доказывает, что ссылка повреждена.',
+        actionUnresolved:
+            'Проверьте указанную настройку и охват источников. Проверьте намеренные внешние или необязательные ссылки в их источнике. Если нужна локальная цель, укажите явный ID или выберите его и запустите сканирование снова.',
+        meaningInvalid:
+            'Парсер для этого источника обнаружил недопустимую или неполную конфигурацию ссылки. Результат получен не обычной проверкой существования цели.',
+        actionInvalid:
+            'Проверьте указанное поле и исправьте его согласно настройкам исходного адаптера. Не создавайте цель только ради исчезновения результата; при наличии следуйте рекомендациям для конкретного источника.',
+        javascriptTargetUnconfigured: 'Цель JavaScript не настроена',
+        meaningJavascriptTargetUnconfigured:
+            'В этом вызове API JavaScript или Blockly не указан ID точки данных, поэтому проверить целевой объект невозможно.',
+        actionJavascriptTargetUnconfigured:
+            'Укажите нужный ID точки данных в скрипте или блоке Blockly либо удалите вызов, если точка данных не требуется.',
+        aliasToAlias: 'Псевдоним указывает на другой псевдоним',
+        meaningAliasWithoutTarget:
+            'Поле цели псевдонима пусто или содержит непригодное значение. У псевдонима для чтения и записи может отсутствовать только указанное направление; для этой записи нет цели, которую можно проверить.',
+        actionAliasWithoutTarget:
+            'Настройте нужную цель для направления, указанного в пути (чтение или запись). Если псевдоним не используется, удалите его вместо назначения фиктивной цели.',
+        meaningAliasToAlias:
+            'Настроенная цель псевдонима сама является другим псевдонимом. Эта проверка не поддерживает цепочки псевдонимов.',
+        actionAliasToAlias:
+            'Укажите для псевдонима непосредственно нужный объект, не являющийся псевдонимом. Если такая цепочка задана намеренно, проверьте её поддержку в вашей версии контроллера ioBroker.',
+        meaningAliasTargetMissing: 'Псевдоним существует, но Refcheck не удалось найти настроенное целевое состояние.',
+        actionAliasTargetMissing:
+            'Проверьте ID цели. Восстановите отсутствующее состояние или выберите существующее состояние без псевдонима с помощью «Исправить цель псевдонима».',
+        meaningYahkaUnbound:
+            'У этого переключателя Yahka нет активной привязки к состоянию ioBroker для характеристики On. Целевой ID для проверки отсутствует, поэтому эта подсказка не означает, что объект потерян.',
+        actionYahkaUnbound:
+            'Если переключатель должен отражать состояние ioBroker или управлять им, настройте для характеристики On это состояние в Yahka. Если привязки намеренно нет, исправления не требуется.',
+        meaningYahkaTargetUnconfigured:
+            'Для этой привязки Yahka не задан пригодный целевой ID, поэтому Refcheck не смог найти объект ioBroker.',
+        actionYahkaTargetUnconfigured:
+            'Если для этой характеристики нужно состояние ioBroker, настройте его ID в Yahka. Иначе измените или отключите характеристику, а не задавайте фиктивный ID.',
+        location: 'Расположение',
+        aliasTarget: 'Цель псевдонима',
+        openScriptObject: 'Открыть объект скрипта в Admin',
+        openScriptsTab: 'Открыть вкладку скриптов JavaScript в Admin',
+        openYahkaSettings: 'Открыть настройки Yahka в Admin',
+        openSourceSettings: 'Открыть настройки источника в Admin',
+        openFindingObject: 'Открыть объект с проблемой в Admin',
+        close: 'Закрыть',
+        openFinding: 'Открыть подробности',
+        loadingMore: 'Загрузка…',
+        allLoaded: 'Все результаты загружены',
+        selected: 'Выбранный экземпляр',
+        problem: 'Состояние службы',
+        durationSeconds: 'с',
+        importOk: 'Профиль импортирован.',
+        ignoreFailure: 'Не удалось изменить статус игнорирования.',
+        exportFailure: 'Не удалось завершить экспорт: результаты сканирования изменились или произошла ошибка запроса.',
+        unknown: 'Неизвестно',
+    },
+    pt: {
+        title: 'Verificação de referências',
+        subtitle: 'Encontre e acompanhe referências quebradas em todo o seu sistema ioBroker.',
+        dashboard: 'Visão geral',
+        findings: 'Resultados',
+        history: 'Histórico',
+        profiles: 'Perfis',
+        start: 'Iniciar análise',
+        scanning: 'Análise em curso',
+        lastScan: 'Última análise',
+        coverage: 'Cobertura',
+        checked: 'Fontes verificadas',
+        partialSources: 'Fontes com verificação limitada',
+        issues: 'Resultados',
+        sources: 'Fontes',
+        recent: 'Resultados recentes',
+        all: 'Ver todos os resultados',
+        noReport: 'Inicie a primeira análise para ver a integridade das referências do sistema.',
+        partial:
+            'Não foi possível verificar algumas fontes por completo. Reveja a cobertura antes de interpretar os resultados.',
+        empty: 'Nenhum resultado corresponde a estes filtros.',
+        search: 'Pesquisar ID ou localização…',
+        source: 'Todas as fontes',
+        sourceName: 'Fonte',
+        aliases: 'Aliases',
+        generatedBlockly: 'Código Blockly gerado',
+        outcome: 'Todos os tipos de resultado',
+        outcomeMenuLabel: 'Escolher tipos de resultado',
+        outcomeMenuHint: 'Selecione qualquer combinação. Sem tipos selecionados, são apresentados todos os resultados.',
+        outcomeSelectionClear: 'Todos os tipos de resultado',
+        status: 'Todos os estados',
+        active: 'Ativo',
+        inactive: 'Inativo',
+        stale: 'Desatualizado',
+        ignored: 'Ignorado',
+        missing: 'Destino em falta',
+        typeConflict: 'Conflito de tipo',
+        dynamic: 'Referência dinâmica',
+        unresolved: 'Não resolvido',
+        invalid: 'Referência inválida',
+        aliasWithoutTarget: 'Alias sem destino',
+        yahkaWithoutBinding: 'Dispositivo Yahka sem ligação a um ponto de dados',
+        yahkaWithoutTarget: 'Ligação Yahka sem destino',
+        complete: 'Completa',
+        partialCoverage: 'Parcial',
+        notInstalled: 'Não instalado',
+        skipped: 'Ignorado',
+        error: 'Erro',
+        found: 'resultados',
+        checkedSources: 'fontes verificadas',
+        details: 'Detalhes do resultado',
+        copy: 'Copiar ID',
+        copied: 'ID copiado para a área de transferência.',
+        copyFailed: 'Não foi possível copiar o ID. Selecione-o e copie-o manualmente nos detalhes acima.',
+        repairAlias: 'Corrigir destino do alias',
+        aliasPickerTitle: 'Selecionar destino do alias',
+        aliasRepairLoading: 'A carregar pontos de dados…',
+        aliasRepairSaving: 'A atualizar destino do alias…',
+        aliasRepairSuccess: 'Destino do alias atualizado. Foi iniciada uma nova análise.',
+        aliasRepairStale: 'O alias ou a análise foi alterado. Atualize o resultado e tente novamente.',
+        aliasPickerFailure:
+            'Não foi possível abrir o seletor de objetos do Admin. Atualize o separador Refcheck; se o problema persistir, verifique na consola do navegador erros dos recursos do seletor.',
+        aliasRepairFailure:
+            'Não foi possível guardar o destino do alias. Confirme que o destino é um estado existente que não seja um alias e, em seguida, atualize e tente novamente.',
+        aliasRepairForbidden:
+            'O Admin recusou a gravação. Inicie sessão com uma conta de administrador e tente novamente.',
+        aliasRepairOffline:
+            'A ligação ao Admin ou a instância Refcheck está indisponível. Atualize o Admin e confirme que o Refcheck está em execução.',
+        aliasRepairTargetInvalid:
+            'O destino selecionado não é um estado existente sem alias. Escolha um estado válido e tente novamente.',
+        sourceLine: 'Mostrar linha de código-fonte',
+        sourceLineReload: 'Atualizar linha de código-fonte',
+        sourceLineTitle: 'Linha de código-fonte JavaScript',
+        sourceLineNumber: 'Linha',
+        sourceLineLoading: 'A carregar linha de código-fonte…',
+        sourceLineUnavailable:
+            'A linha de código-fonte não está disponível ou o script foi alterado após esta análise.',
+        sourceLineTruncated: 'A linha apresentada está abreviada.',
+        sourceLineBlockly: 'Os números de linha do Blockly referem-se ao código JavaScript gerado.',
+        ignore: 'Ignorar resultado',
+        unignore: 'Deixar de ignorar',
+        export: 'Exportar JSON',
+        retry: 'Tentar novamente',
+        incomparable: 'Não existe uma análise anterior comparável',
+        offline: 'Não está disponível nenhuma instância Refcheck. Selecione ou inicie uma instância no ioBroker Admin.',
+        acl: 'Acesso negado. Ative a autenticação no ioBroker Admin e inicie sessão como administrador.',
+        failed: 'O pedido falhou. Tente novamente.',
+        loading: 'A carregar Refcheck…',
+        started: 'Análise iniciada.',
+        already: 'Já existe uma análise em curso.',
+        since: 'Iniciada',
+        duration: 'Duração',
+        new: 'novos',
+        resolved: 'resolvidos',
+        historyEmpty: 'As análises concluídas serão apresentadas aqui.',
+        profilesEmpty: 'Não estão disponíveis informações sobre perfis.',
+        builtIn: 'Fontes integradas',
+        automatic: 'Perfis de adaptador detetados automaticamente',
+        automaticProfilesEmpty: 'Nenhum adaptador instalado fornece um perfil Refcheck.',
+        custom: 'Perfis personalizados',
+        profileImport: 'Importar perfil',
+        exportProfile: 'Exportar perfil',
+        profileError: 'Não foi possível importar o perfil.',
+        enabled: 'Ativado',
+        disabled: 'Desativado',
+        settings: 'Escolher uma instância',
+        disabledInstance: 'Desativada',
+        noFindings: 'Não há resultados neste relatório.',
+        scanError: 'A última análise comunicou um erro.',
+        download: 'Transferir relatório',
+        instance: 'Instância',
+        kind: 'Referência',
+        usage: 'Utilização',
+        expected: 'Esperado',
+        actualType: 'Tipo encontrado',
+        meaningTitle: 'O que significa isto?',
+        actionTitle: 'O que posso fazer?',
+        meaningMissing:
+            'A análise não encontrou nenhum objeto com este ID. Se esta referência ativa deveria apontar para um objeto local, é provável que esteja quebrada.',
+        actionMissing:
+            'Verifique o ID e a definição indicados acima. Se o destino foi renomeado ou removido, selecione o objeto correto ou restaure-o. Para um destino remoto intencional, confirme primeiro se esta fonte suporta referências remotas.',
+        meaningTypeConflict:
+            'A análise encontrou um objeto com este ID, mas o tipo real do objeto ioBroker não corresponde a nenhum dos tipos esperados.',
+        actionTypeConflict:
+            'Compare Esperado com Tipo encontrado. Se o tipo esperado estiver correto, escolha um objeto desse tipo; se o destino estiver correto, verifique se a definição da fonte ou a referência foi interpretada corretamente.',
+        meaningDynamic:
+            'Esta referência é construída durante a execução ou contém um marcador que não pode ser reduzido a um ID fixo a partir da configuração guardada. É uma indicação da verificação estática, não um erro automático nem uma pesquisa de objeto falhada.',
+        actionDynamic:
+            'Se a automatização ou a vista funcionar, talvez não seja necessário alterar nada. Caso contrário, inspecione a expressão ou o valor em execução e confirme manualmente o ID resultante.',
+        meaningUnresolved:
+            'O Refcheck não conseguiu determinar nem verificar com confiança um destino local. O valor guardado pode estar incompleto, ser incerto ou estar fora da árvore de objetos verificada; isto, por si só, não prova que a referência esteja quebrada.',
+        actionUnresolved:
+            'Reveja a definição indicada e a cobertura da fonte. Confirme na origem as referências remotas ou opcionais intencionais. Se for necessário um destino local, indique ou selecione um ID explícito e execute novamente a análise.',
+        meaningInvalid:
+            'O analisador específico da fonte identificou uma configuração de referência inválida ou incompleta. Este resultado não foi classificado por uma pesquisa normal de existência do destino.',
+        actionInvalid:
+            'Inspecione o campo indicado e corrija-o de acordo com a configuração do adaptador de origem. Não crie um destino apenas para eliminar este resultado; siga as orientações específicas da fonte, se disponíveis.',
+        javascriptTargetUnconfigured: 'Destino JavaScript não configurado',
+        meaningJavascriptTargetUnconfigured:
+            'Esta chamada da API JavaScript ou Blockly não tem um ID explícito de ponto de dados, pelo que não existe um destino para verificar.',
+        actionJavascriptTargetUnconfigured:
+            'Introduza o ID pretendido do ponto de dados no script ou bloco Blockly, ou remova a chamada se não precisar de um destino.',
+        aliasToAlias: 'O alias aponta para outro alias',
+        meaningAliasWithoutTarget:
+            'O campo de destino do alias apresentado está vazio ou é inutilizável. Num alias de leitura/escrita, pode faltar apenas a direção indicada; não há um destino utilizável para verificar nesta entrada.',
+        actionAliasWithoutTarget:
+            'Configure o destino pretendido para a direção indicada no caminho (leitura ou escrita). Se o alias não for utilizado, remova-o em vez de lhe atribuir um destino fictício.',
+        meaningAliasToAlias:
+            'O destino configurado do alias é, por sua vez, outro alias. Esta verificação não suporta ligações entre aliases.',
+        actionAliasToAlias:
+            'Aponte o alias diretamente para o objeto pretendido que não seja um alias. Se a cadeia for intencional, confirme se é suportada pela versão do controlador ioBroker que utiliza.',
+        meaningAliasTargetMissing: 'O alias existe, mas o Refcheck não encontrou o estado de destino configurado.',
+        actionAliasTargetMissing:
+            'Verifique o ID do destino. Restaure o estado em falta ou utilize «Corrigir destino do alias» para selecionar um estado existente sem alias.',
+        meaningYahkaUnbound:
+            'Este interruptor Yahka não tem uma ligação ativa a um estado ioBroker para a característica On. Não havia ID de destino para verificar, pelo que esta indicação de configuração não prova que exista um objeto em falta.',
+        actionYahkaUnbound:
+            'Se o interruptor deve refletir ou controlar um estado ioBroker, configure esse estado para a característica On no Yahka. Se não tiver ligação intencionalmente, não é necessária qualquer correção.',
+        meaningYahkaTargetUnconfigured:
+            'Esta ligação Yahka não tem um ID de destino utilizável, pelo que o Refcheck não pôde procurar um objeto ioBroker.',
+        actionYahkaTargetUnconfigured:
+            'Se esta característica deve utilizar um estado ioBroker, configure o respetivo ID no Yahka. Caso contrário, ajuste ou desative a característica em vez de introduzir um ID fictício.',
+        location: 'Localização',
+        aliasTarget: 'Destino do alias',
+        openScriptObject: 'Abrir objeto do script no Admin',
+        openScriptsTab: 'Abrir a aba de scripts JavaScript no Admin',
+        openYahkaSettings: 'Abrir configurações do Yahka no Admin',
+        openSourceSettings: 'Abrir configurações da origem no Admin',
+        openFindingObject: 'Abrir o objeto do problema no Admin',
+        close: 'Fechar',
+        openFinding: 'Abrir detalhes',
+        loadingMore: 'A carregar mais…',
+        allLoaded: 'Todos os resultados foram carregados',
+        selected: 'Instância selecionada',
+        problem: 'Estado do serviço',
+        durationSeconds: 's',
+        importOk: 'Perfil importado.',
+        ignoreFailure: 'Não foi possível atualizar o estado de ignorado.',
+        exportFailure:
+            'Não foi possível concluir a exportação porque os resultados da análise foram alterados ou ocorreu uma falha no pedido.',
+        unknown: 'Desconhecido',
+    },
+    nl: {
+        title: 'Referentiecontrole',
+        subtitle: 'Vind en volg defecte verwijzingen in uw ioBroker-systeem.',
+        dashboard: 'Overzicht',
+        findings: 'Bevindingen',
+        history: 'Geschiedenis',
+        profiles: 'Profielen',
+        start: 'Scan starten',
+        scanning: 'Scan wordt uitgevoerd',
+        lastScan: 'Laatste scan',
+        coverage: 'Dekking',
+        checked: 'Gecontroleerde bronnen',
+        partialSources: 'Beperkt gecontroleerde bronnen',
+        issues: 'Bevindingen',
+        sources: 'Bronnen',
+        recent: 'Recente bevindingen',
+        all: 'Alle bevindingen bekijken',
+        noReport: 'Voer de eerste scan uit om de status van verwijzingen in uw systeem te bekijken.',
+        partial:
+            'Sommige bronnen konden niet volledig worden gecontroleerd. Bekijk de dekking voordat u de resultaten beoordeelt.',
+        empty: 'Geen bevindingen voldoen aan deze filters.',
+        search: 'Zoek op ID of locatie…',
+        source: 'Alle bronnen',
+        sourceName: 'Bron',
+        aliases: 'Aliassen',
+        generatedBlockly: 'Gegenereerde Blockly-code',
+        outcome: 'Alle bevindingstypen',
+        outcomeMenuLabel: 'Bevindingstypen kiezen',
+        outcomeMenuHint:
+            'Selecteer een willekeurige combinatie. Zonder geselecteerde typen worden alle bevindingen getoond.',
+        outcomeSelectionClear: 'Alle bevindingstypen',
+        status: 'Alle statussen',
+        active: 'Actief',
+        inactive: 'Inactief',
+        stale: 'Verouderd',
+        ignored: 'Genegeerd',
+        missing: 'Doel ontbreekt',
+        typeConflict: 'Typeconflict',
+        dynamic: 'Dynamische verwijzing',
+        unresolved: 'Niet vastgesteld',
+        invalid: 'Ongeldige verwijzing',
+        aliasWithoutTarget: 'Alias zonder doel',
+        yahkaWithoutBinding: 'Yahka-apparaat zonder gegevenspuntkoppeling',
+        yahkaWithoutTarget: 'Yahka-koppeling zonder doel',
+        complete: 'Volledig',
+        partialCoverage: 'Gedeeltelijk',
+        notInstalled: 'Niet geïnstalleerd',
+        skipped: 'Overgeslagen',
+        error: 'Fout',
+        found: 'bevindingen',
+        checkedSources: 'bronnen gecontroleerd',
+        details: 'Details van bevinding',
+        copy: 'ID kopiëren',
+        copied: 'ID naar het klembord gekopieerd.',
+        copyFailed:
+            'Het ID kon niet worden gekopieerd. Selecteer en kopieer het handmatig uit de bovenstaande details.',
+        repairAlias: 'Aliasdoel herstellen',
+        aliasPickerTitle: 'Aliasdoel selecteren',
+        aliasRepairLoading: 'Gegevenspunten laden…',
+        aliasRepairSaving: 'Aliasdoel bijwerken…',
+        aliasRepairSuccess: 'Aliasdoel bijgewerkt. Er is een nieuwe scan gestart.',
+        aliasRepairStale: 'De alias of scan is gewijzigd. Vernieuw de bevinding en probeer het opnieuw.',
+        aliasPickerFailure:
+            'De objectkiezer van Admin kon niet worden geopend. Vernieuw het Refcheck-tabblad; controleer bij herhaling de browserconsole op fouten met kiezerbronnen.',
+        aliasRepairFailure:
+            'Het aliasdoel kon niet worden opgeslagen. Controleer of het doel een bestaande toestand is die geen alias is, vernieuw daarna en probeer het opnieuw.',
+        aliasRepairForbidden:
+            'Admin heeft het opslaan geweigerd. Meld u aan met een beheerdersaccount en probeer het opnieuw.',
+        aliasRepairOffline:
+            'De Admin-verbinding of Refcheck-instantie is niet beschikbaar. Vernieuw Admin en controleer of Refcheck actief is.',
+        aliasRepairTargetInvalid:
+            'Het geselecteerde doel is geen bestaande toestand zonder alias. Kies een geldige toestand en probeer het opnieuw.',
+        sourceLine: 'Bronregel tonen',
+        sourceLineReload: 'Bronregel vernieuwen',
+        sourceLineTitle: 'JavaScript-bronregel',
+        sourceLineNumber: 'Regel',
+        sourceLineLoading: 'Bronregel laden…',
+        sourceLineUnavailable: 'De bronregel is niet beschikbaar of het script is sinds deze scan gewijzigd.',
+        sourceLineTruncated: 'De weergegeven regel is ingekort.',
+        sourceLineBlockly: 'Blockly-regelnummers verwijzen naar de gegenereerde JavaScript-code.',
+        ignore: 'Bevinding negeren',
+        unignore: 'Bevinding niet meer negeren',
+        export: 'JSON exporteren',
+        retry: 'Opnieuw proberen',
+        incomparable: 'Geen vergelijkbare vorige scan',
+        offline: 'Er is geen Refcheck-instantie beschikbaar. Selecteer of start een instantie in ioBroker Admin.',
+        acl: 'Toegang geweigerd. Schakel authenticatie in ioBroker Admin in en meld u aan als beheerder.',
+        failed: 'Verzoek mislukt. Probeer het opnieuw.',
+        loading: 'Refcheck laden…',
+        started: 'Scan gestart.',
+        already: 'Er wordt al een scan uitgevoerd.',
+        since: 'Gestart',
+        duration: 'Duur',
+        new: 'nieuw',
+        resolved: 'opgelost',
+        historyEmpty: 'Voltooide scans verschijnen hier.',
+        profilesEmpty: 'Er is geen profielinformatie beschikbaar.',
+        builtIn: 'Ingebouwde bronnen',
+        automatic: 'Automatisch gevonden adapterprofielen',
+        automaticProfilesEmpty: 'Geen geïnstalleerde adapters leveren een Refcheck-profiel.',
+        custom: 'Aangepaste profielen',
+        profileImport: 'Profiel importeren',
+        exportProfile: 'Profiel exporteren',
+        profileError: 'Het profiel kon niet worden geïmporteerd.',
+        enabled: 'Ingeschakeld',
+        disabled: 'Uitgeschakeld',
+        settings: 'Een instantie kiezen',
+        disabledInstance: 'Uitgeschakeld',
+        noFindings: 'Geen bevindingen in dit rapport.',
+        scanError: 'De laatste scan heeft een fout gemeld.',
+        download: 'Rapport downloaden',
+        instance: 'Instantie',
+        kind: 'Verwijzing',
+        usage: 'Gebruik',
+        expected: 'Verwacht',
+        actualType: 'Gevonden type',
+        meaningTitle: 'Wat betekent dit?',
+        actionTitle: 'Wat kan ik doen?',
+        meaningMissing:
+            'Tijdens de scan is geen object met dit ID gevonden. Als deze actieve verwijzing naar een lokaal object hoort te wijzen, is ze waarschijnlijk defect.',
+        actionMissing:
+            'Controleer het ID en de hierboven getoonde instelling. Als het doel is hernoemd of verwijderd, selecteer dan het juiste object of herstel het. Controleer bij een bewust extern doel eerst of deze bron externe verwijzingen ondersteunt.',
+        meaningTypeConflict:
+            'De scan heeft een object met dit ID gevonden, maar het werkelijke ioBroker-objecttype komt niet overeen met een van de verwachte typen.',
+        actionTypeConflict:
+            'Vergelijk Verwacht met Gevonden type. Kies een object van dat type als het verwachte type klopt; controleer de broninstelling of interpretatie van de verwijzing als het doel klopt.',
+        meaningDynamic:
+            'Deze verwijzing wordt tijdens uitvoering opgebouwd of bevat een tijdelijke aanduiding die niet kan worden herleid tot één vast ID uit de opgeslagen configuratie. Dit is een hint van de statische controle, geen automatische fout of mislukte objectzoekopdracht.',
+        actionDynamic:
+            'Als de automatisering of weergave werkt, is wijzigen mogelijk niet nodig. Controleer anders de expressie of runtimewaarde en verifieer het resulterende ID handmatig.',
+        meaningUnresolved:
+            'Refcheck kon geen lokaal doel vaststellen of betrouwbaar controleren. De opgeslagen waarde kan onvolledig of onzeker zijn, of buiten de gecontroleerde objectboom vallen; dit bewijst op zichzelf niet dat de verwijzing defect is.',
+        actionUnresolved:
+            'Controleer de genoemde instelling en de brondekking. Verifieer bewust externe of optionele verwijzingen bij de bron. Geef een expliciet ID op of selecteer er een en voer de scan opnieuw uit als een lokaal doel vereist is.',
+        meaningInvalid:
+            'De brongebonden parser heeft een ongeldige of onvolledige verwijzingsconfiguratie herkend. Deze bevinding is niet vastgesteld met een normale controle op het bestaan van het doel.',
+        actionInvalid:
+            'Bekijk het genoemde veld en corrigeer het volgens de configuratie van de bronadapter. Maak geen doel aan alleen om deze bevinding te verwijderen; volg waar beschikbaar de aanwijzingen voor de bron.',
+        javascriptTargetUnconfigured: 'JavaScript-doel niet ingesteld',
+        meaningJavascriptTargetUnconfigured:
+            'Deze JavaScript- of Blockly-API-aanroep heeft geen expliciet gegevenspunt-ID en heeft daarom geen doelobject dat kan worden gecontroleerd.',
+        actionJavascriptTargetUnconfigured:
+            'Voer het gewenste gegevenspunt-ID in het script of Blockly-blok in, of verwijder de aanroep als die geen gegevenspunt moet gebruiken.',
+        aliasToAlias: 'Alias verwijst naar een andere alias',
+        meaningAliasWithoutTarget:
+            'Het getoonde aliasdoelveld is leeg of onbruikbaar. Bij een lees-/schrijfalias kan alleen de aangegeven richting ontbreken; voor deze invoer is geen bruikbaar doel beschikbaar.',
+        actionAliasWithoutTarget:
+            'Stel het gewenste doel in voor de richting in het pad (lezen of schrijven). Verwijder een ongebruikte alias in plaats van een dummydoel toe te wijzen.',
+        meaningAliasToAlias:
+            'Het ingestelde aliasdoel is zelf een andere alias. Deze controle ondersteunt geen verwijzingen van alias naar alias.',
+        actionAliasToAlias:
+            'Laat de alias rechtstreeks verwijzen naar het gewenste object dat geen alias is. Controleer bij een bewuste keten of uw ioBroker-controller deze ondersteunt.',
+        meaningAliasTargetMissing: 'De alias bestaat, maar Refcheck kon de ingestelde doeltoestand niet vinden.',
+        actionAliasTargetMissing:
+            'Controleer het doel-ID. Herstel de ontbrekende toestand of gebruik Aliasdoel herstellen om een bestaande toestand zonder alias te selecteren.',
+        meaningYahkaUnbound:
+            'Deze Yahka-schakelaar heeft geen actieve ioBroker-toestandskoppeling voor de On-eigenschap. Er was geen doel-ID om te controleren; deze instellingstip bewijst dus niet dat een object ontbreekt.',
+        actionYahkaUnbound:
+            'Configureer in Yahka de On-eigenschap met de ioBroker-toestand als de schakelaar die moet weergeven of bedienen. Is de ontbrekende koppeling bewust, dan is herstel niet nodig.',
+        meaningYahkaTargetUnconfigured:
+            'Deze Yahka-koppeling heeft geen bruikbaar doel-ID, waardoor Refcheck geen ioBroker-object kon opzoeken.',
+        actionYahkaTargetUnconfigured:
+            'Stel het toestand-ID in Yahka in als deze eigenschap een ioBroker-toestand moet gebruiken. Pas de eigenschap anders aan of schakel haar uit in plaats van een plaatsaanduiding in te voeren.',
+        location: 'Locatie',
+        aliasTarget: 'Aliasdoel',
+        openScriptObject: 'Scriptobject openen in Admin',
+        openScriptsTab: 'JavaScript-scripttab openen in Admin',
+        openYahkaSettings: 'Yahka-instellingen openen in Admin',
+        openSourceSettings: 'Broninstellingen openen in Admin',
+        openFindingObject: 'Object met probleem openen in Admin',
+        close: 'Sluiten',
+        openFinding: 'Details openen',
+        loadingMore: 'Meer laden…',
+        allLoaded: 'Alle bevindingen geladen',
+        selected: 'Geselecteerde instantie',
+        problem: 'Servicestatus',
+        durationSeconds: 's',
+        importOk: 'Profiel geïmporteerd.',
+        ignoreFailure: 'De negeerstatus kon niet worden bijgewerkt.',
+        exportFailure:
+            'De export kon niet worden voltooid omdat de scanresultaten zijn gewijzigd of een verzoek is mislukt.',
+        unknown: 'Onbekend',
+    },
+    fr: {
+        title: 'Vérification des références',
+        subtitle: 'Repérez et suivez les références rompues dans votre installation ioBroker.',
+        dashboard: 'Vue d’ensemble',
+        findings: 'Résultats',
+        history: 'Historique',
+        profiles: 'Profils',
+        start: 'Lancer l’analyse',
+        scanning: 'Analyse en cours',
+        lastScan: 'Dernière analyse',
+        coverage: 'Couverture',
+        checked: 'Sources vérifiées',
+        partialSources: 'Sources vérifiées partiellement',
+        issues: 'Résultats',
+        sources: 'Sources',
+        recent: 'Résultats récents',
+        all: 'Afficher tous les résultats',
+        noReport: 'Lancez votre première analyse pour connaître l’état des références de votre système.',
+        partial:
+            'Certaines sources n’ont pas pu être vérifiées entièrement. Examinez la couverture avant d’interpréter les résultats.',
+        empty: 'Aucun résultat ne correspond à ces filtres.',
+        search: 'Rechercher un ID ou un emplacement…',
+        source: 'Toutes les sources',
+        sourceName: 'Source',
+        aliases: 'Alias',
+        generatedBlockly: 'Code Blockly généré',
+        outcome: 'Tous les types de résultat',
+        outcomeMenuLabel: 'Choisir les types de résultat',
+        outcomeMenuHint:
+            'Sélectionnez une combinaison quelconque. Sans type sélectionné, tous les résultats sont affichés.',
+        outcomeSelectionClear: 'Tous les types de résultat',
+        status: 'Tous les états',
+        active: 'Actif',
+        inactive: 'Inactif',
+        stale: 'Obsolète',
+        ignored: 'Ignoré',
+        missing: 'Cible manquante',
+        typeConflict: 'Conflit de type',
+        dynamic: 'Référence dynamique',
+        unresolved: 'Non résolu',
+        invalid: 'Référence invalide',
+        aliasWithoutTarget: 'Alias sans cible',
+        yahkaWithoutBinding: 'Appareil Yahka sans liaison à un point de données',
+        yahkaWithoutTarget: 'Liaison Yahka sans cible',
+        complete: 'Complète',
+        partialCoverage: 'Partielle',
+        notInstalled: 'Non installé',
+        skipped: 'Ignoré',
+        error: 'Erreur',
+        found: 'résultats',
+        checkedSources: 'sources vérifiées',
+        details: 'Détails du résultat',
+        copy: 'Copier l’ID',
+        copied: 'ID copié dans le presse-papiers.',
+        copyFailed: 'Impossible de copier l’ID. Sélectionnez-le et copiez-le manuellement dans les détails ci-dessus.',
+        repairAlias: 'Corriger la cible de l’alias',
+        aliasPickerTitle: 'Sélectionner la cible de l’alias',
+        aliasRepairLoading: 'Chargement des points de données…',
+        aliasRepairSaving: 'Mise à jour de la cible de l’alias…',
+        aliasRepairSuccess: 'Cible de l’alias mise à jour. Une nouvelle analyse a été lancée.',
+        aliasRepairStale: 'L’alias ou l’analyse a changé. Actualisez le résultat et réessayez.',
+        aliasPickerFailure:
+            'Impossible d’ouvrir le sélecteur d’objets d’Admin. Actualisez l’onglet Refcheck ; si le problème persiste, recherchez des erreurs de ressources du sélecteur dans la console du navigateur.',
+        aliasRepairFailure:
+            'Impossible d’enregistrer la cible de l’alias. Vérifiez qu’elle désigne un état existant qui n’est pas un alias, puis actualisez et réessayez.',
+        aliasRepairForbidden:
+            'Admin a refusé l’enregistrement. Connectez-vous avec un compte administrateur et réessayez.',
+        aliasRepairOffline:
+            'La connexion Admin ou l’instance Refcheck est indisponible. Actualisez Admin et vérifiez que Refcheck est en cours d’exécution.',
+        aliasRepairTargetInvalid:
+            'La cible sélectionnée n’est pas un état existant sans alias. Choisissez un état valide et réessayez.',
+        sourceLine: 'Afficher la ligne source',
+        sourceLineReload: 'Actualiser la ligne source',
+        sourceLineTitle: 'Ligne source JavaScript',
+        sourceLineNumber: 'Ligne',
+        sourceLineLoading: 'Chargement de la ligne source…',
+        sourceLineUnavailable: 'La ligne source est indisponible ou le script a changé depuis cette analyse.',
+        sourceLineTruncated: 'La ligne affichée est raccourcie.',
+        sourceLineBlockly: 'Les numéros de ligne Blockly correspondent au code JavaScript généré.',
+        ignore: 'Ignorer le résultat',
+        unignore: 'Ne plus ignorer',
+        export: 'Exporter en JSON',
+        retry: 'Réessayer',
+        incomparable: 'Aucune analyse précédente comparable',
+        offline:
+            'Aucune instance Refcheck n’est disponible. Sélectionnez ou démarrez une instance dans ioBroker Admin.',
+        acl: 'Accès refusé. Activez l’authentification dans ioBroker Admin et connectez-vous en tant qu’administrateur.',
+        failed: 'La requête a échoué. Veuillez réessayer.',
+        loading: 'Chargement de Refcheck…',
+        started: 'Analyse lancée.',
+        already: 'Une analyse est déjà en cours.',
+        since: 'Démarrée',
+        duration: 'Durée',
+        new: 'nouveaux',
+        resolved: 'résolus',
+        historyEmpty: 'Les analyses terminées apparaîtront ici.',
+        profilesEmpty: 'Aucune information sur les profils n’est disponible.',
+        builtIn: 'Sources intégrées',
+        automatic: 'Profils d’adaptateur détectés automatiquement',
+        automaticProfilesEmpty: 'Aucun adaptateur installé ne fournit de profil Refcheck.',
+        custom: 'Profils personnalisés',
+        profileImport: 'Importer un profil',
+        exportProfile: 'Exporter le profil',
+        profileError: 'Impossible d’importer le profil.',
+        enabled: 'Activé',
+        disabled: 'Désactivé',
+        settings: 'Choisir une instance',
+        disabledInstance: 'Désactivée',
+        noFindings: 'Aucun résultat dans ce rapport.',
+        scanError: 'La dernière analyse a signalé une erreur.',
+        download: 'Télécharger le rapport',
+        instance: 'Instance',
+        kind: 'Référence',
+        usage: 'Utilisation',
+        expected: 'Attendu',
+        actualType: 'Type trouvé',
+        meaningTitle: 'Qu’est-ce que cela signifie ?',
+        actionTitle: 'Que puis-je faire ?',
+        meaningMissing:
+            'Aucun objet n’a été trouvé avec cet ID lors de l’analyse. Si cette référence active doit pointer vers un objet local, elle est probablement rompue.',
+        actionMissing:
+            'Vérifiez l’ID et le paramètre indiqués ci-dessus. Si la cible a été renommée ou supprimée, sélectionnez le bon objet ou restaurez-la. Pour une cible distante intentionnelle, vérifiez d’abord que cette source prend en charge les références distantes.',
+        meaningTypeConflict:
+            'L’analyse a trouvé un objet avec cet ID, mais son type réel d’objet ioBroker ne correspond à aucun des types attendus.',
+        actionTypeConflict:
+            'Comparez Attendu et Type trouvé. Si le type attendu est correct, choisissez un objet de ce type ; si la cible est correcte, vérifiez le paramètre de la source ou l’interprétation de la référence.',
+        meaningDynamic:
+            'Cette référence est construite à l’exécution ou contient un espace réservé qu’il est impossible de réduire à un ID fixe à partir de la configuration enregistrée. Il s’agit d’un indice de vérification statique, pas d’une erreur automatique ni d’un échec de recherche d’objet.',
+        actionDynamic:
+            'Si l’automatisation ou la vue fonctionne, aucune modification n’est peut-être nécessaire. Sinon, examinez l’expression ou la valeur à l’exécution et vérifiez manuellement l’ID obtenu.',
+        meaningUnresolved:
+            'Refcheck n’a pas pu déterminer ni vérifier avec certitude une cible locale. La valeur enregistrée peut être incomplète, incertaine ou hors de l’arborescence d’objets vérifiée ; cela ne prouve pas à lui seul que la référence est rompue.',
+        actionUnresolved:
+            'Examinez le paramètre indiqué et la couverture de la source. Vérifiez à leur source les références distantes ou facultatives intentionnelles. Si une cible locale est requise, indiquez ou sélectionnez un ID explicite, puis relancez l’analyse.',
+        meaningInvalid:
+            'L’analyseur propre à la source a reconnu une configuration de référence invalide ou incomplète. Ce résultat ne provient pas d’une recherche normale de l’existence de la cible.',
+        actionInvalid:
+            'Examinez le champ indiqué et corrigez-le selon la configuration de l’adaptateur source. Ne créez pas de cible uniquement pour effacer ce résultat ; suivez les recommandations propres à la source lorsqu’elles sont disponibles.',
+        javascriptTargetUnconfigured: 'Cible JavaScript non configurée',
+        meaningJavascriptTargetUnconfigured:
+            'Cet appel d’API JavaScript ou Blockly ne comporte aucun ID de point de données explicite ; il n’y a donc aucune cible à vérifier.',
+        actionJavascriptTargetUnconfigured:
+            'Saisissez l’ID du point de données souhaité dans le script ou le bloc Blockly, ou supprimez l’appel s’il ne doit pas cibler un point de données.',
+        aliasToAlias: 'L’alias pointe vers un autre alias',
+        meaningAliasWithoutTarget:
+            'Le champ de cible de l’alias indiqué est vide ou inutilisable. Pour un alias en lecture/écriture, seule la direction indiquée peut manquer ; aucune cible utilisable n’est à vérifier pour cette entrée.',
+        actionAliasWithoutTarget:
+            'Configurez la cible souhaitée pour la direction indiquée dans le chemin (lecture ou écriture). Si l’alias n’est pas utilisé, supprimez-le au lieu de lui attribuer une fausse cible.',
+        meaningAliasToAlias:
+            'La cible configurée de l’alias est elle-même un autre alias. Cette vérification ne prend pas en charge les liens d’alias à alias.',
+        actionAliasToAlias:
+            'Faites pointer l’alias directement vers l’objet souhaité qui n’est pas un alias. Si cette chaîne est intentionnelle, vérifiez qu’elle est prise en charge par votre version du contrôleur ioBroker.',
+        meaningAliasTargetMissing: 'L’alias existe, mais Refcheck n’a pas trouvé l’état cible configuré.',
+        actionAliasTargetMissing:
+            'Vérifiez l’ID cible. Restaurez l’état manquant ou utilisez « Corriger la cible de l’alias » pour sélectionner un état existant sans alias.',
+        meaningYahkaUnbound:
+            'Ce commutateur Yahka n’a aucune liaison active à un état ioBroker pour sa caractéristique On. Aucun ID cible n’était disponible à vérifier ; cet indice de configuration ne prouve donc pas qu’un objet manque.',
+        actionYahkaUnbound:
+            'Si le commutateur doit refléter ou contrôler un état ioBroker, configurez cet état pour la caractéristique On dans Yahka. Si l’absence de liaison est intentionnelle, aucune correction n’est nécessaire.',
+        meaningYahkaTargetUnconfigured:
+            'Cette liaison Yahka ne possède aucun ID cible utilisable ; Refcheck n’a donc pas pu rechercher d’objet ioBroker.',
+        actionYahkaTargetUnconfigured:
+            'Si cette caractéristique doit utiliser un état ioBroker, configurez son ID dans Yahka. Sinon, ajustez ou désactivez la caractéristique au lieu de saisir un ID factice.',
+        location: 'Emplacement',
+        aliasTarget: 'Cible de l’alias',
+        openScriptObject: 'Ouvrir l’objet script dans Admin',
+        openScriptsTab: 'Ouvrir l’onglet des scripts JavaScript dans Admin',
+        openYahkaSettings: 'Ouvrir les paramètres Yahka dans Admin',
+        openSourceSettings: 'Ouvrir les paramètres de la source dans Admin',
+        openFindingObject: 'Ouvrir l’objet concerné dans Admin',
+        close: 'Fermer',
+        openFinding: 'Ouvrir les détails',
+        loadingMore: 'Chargement…',
+        allLoaded: 'Tous les résultats sont chargés',
+        selected: 'Instance sélectionnée',
+        problem: 'État du service',
+        durationSeconds: 's',
+        importOk: 'Profil importé.',
+        ignoreFailure: 'Impossible de modifier l’état d’ignorance.',
+        exportFailure:
+            'L’export n’a pas pu aboutir, car les résultats de l’analyse ont changé ou une requête a échoué.',
+        unknown: 'Inconnu',
+    },
+    it: {
+        title: 'Controllo dei riferimenti',
+        subtitle: 'Trova e segui i riferimenti interrotti nel tuo sistema ioBroker.',
+        dashboard: 'Panoramica',
+        findings: 'Risultati',
+        history: 'Cronologia',
+        profiles: 'Profili',
+        start: 'Avvia scansione',
+        scanning: 'Scansione in corso',
+        lastScan: 'Ultima scansione',
+        coverage: 'Copertura',
+        checked: 'Origini controllate',
+        partialSources: 'Origini controllate parzialmente',
+        issues: 'Risultati',
+        sources: 'Origini',
+        recent: 'Risultati recenti',
+        all: 'Visualizza tutti i risultati',
+        noReport: 'Avvia la prima scansione per controllare lo stato dei riferimenti del sistema.',
+        partial:
+            'Alcune origini non sono state controllate completamente. Esamina la copertura prima di interpretare i risultati.',
+        empty: 'Nessun risultato corrisponde a questi filtri.',
+        search: 'Cerca ID o posizione…',
+        source: 'Tutte le origini',
+        sourceName: 'Origine',
+        aliases: 'Alias',
+        generatedBlockly: 'Codice Blockly generato',
+        outcome: 'Tutti i tipi di risultato',
+        outcomeMenuLabel: 'Scegli i tipi di risultato',
+        outcomeMenuHint: 'Seleziona qualsiasi combinazione. Senza tipi selezionati vengono mostrati tutti i risultati.',
+        outcomeSelectionClear: 'Tutti i tipi di risultato',
+        status: 'Tutti gli stati',
+        active: 'Attivo',
+        inactive: 'Inattivo',
+        stale: 'Obsoleto',
+        ignored: 'Ignorato',
+        missing: 'Destinazione mancante',
+        typeConflict: 'Conflitto di tipo',
+        dynamic: 'Riferimento dinamico',
+        unresolved: 'Non determinato',
+        invalid: 'Riferimento non valido',
+        aliasWithoutTarget: 'Alias senza destinazione',
+        yahkaWithoutBinding: 'Dispositivo Yahka senza collegamento a un punto dati',
+        yahkaWithoutTarget: 'Collegamento Yahka senza destinazione',
+        complete: 'Completa',
+        partialCoverage: 'Parziale',
+        notInstalled: 'Non installato',
+        skipped: 'Ignorato',
+        error: 'Errore',
+        found: 'risultati',
+        checkedSources: 'origini controllate',
+        details: 'Dettagli del risultato',
+        copy: 'Copia ID',
+        copied: 'ID copiato negli appunti.',
+        copyFailed: 'Impossibile copiare l’ID. Selezionalo e copialo manualmente dai dettagli qui sopra.',
+        repairAlias: 'Correggi destinazione alias',
+        aliasPickerTitle: 'Seleziona destinazione alias',
+        aliasRepairLoading: 'Caricamento dei punti dati…',
+        aliasRepairSaving: 'Aggiornamento della destinazione alias…',
+        aliasRepairSuccess: 'Destinazione alias aggiornata. È stata avviata una nuova scansione.',
+        aliasRepairStale: 'L’alias o la scansione è cambiato. Aggiorna il risultato e riprova.',
+        aliasPickerFailure:
+            'Impossibile aprire il selettore di oggetti di Admin. Aggiorna la scheda Refcheck; se il problema si ripete, controlla nella console del browser gli errori delle risorse del selettore.',
+        aliasRepairFailure:
+            'Impossibile salvare la destinazione alias. Verifica che sia uno stato esistente e non un alias, quindi aggiorna e riprova.',
+        aliasRepairForbidden: 'Admin ha rifiutato il salvataggio. Accedi con un account amministratore e riprova.',
+        aliasRepairOffline:
+            'La connessione Admin o l’istanza Refcheck non è disponibile. Aggiorna Admin e verifica che Refcheck sia in esecuzione.',
+        aliasRepairTargetInvalid:
+            'La destinazione selezionata non è uno stato esistente senza alias. Scegli uno stato valido e riprova.',
+        sourceLine: 'Mostra riga sorgente',
+        sourceLineReload: 'Aggiorna riga sorgente',
+        sourceLineTitle: 'Riga sorgente JavaScript',
+        sourceLineNumber: 'Riga',
+        sourceLineLoading: 'Caricamento della riga sorgente…',
+        sourceLineUnavailable: 'La riga sorgente non è disponibile oppure lo script è cambiato dopo questa scansione.',
+        sourceLineTruncated: 'La riga visualizzata è abbreviata.',
+        sourceLineBlockly: 'I numeri di riga Blockly si riferiscono al codice JavaScript generato.',
+        ignore: 'Ignora risultato',
+        unignore: 'Annulla ignoramento',
+        export: 'Esporta JSON',
+        retry: 'Riprova',
+        incomparable: 'Nessuna scansione precedente confrontabile',
+        offline: 'Nessuna istanza Refcheck disponibile. Seleziona o avvia un’istanza in ioBroker Admin.',
+        acl: 'Accesso negato. Attiva l’autenticazione in ioBroker Admin e accedi come amministratore.',
+        failed: 'Richiesta non riuscita. Riprova.',
+        loading: 'Caricamento di Refcheck…',
+        started: 'Scansione avviata.',
+        already: 'È già in corso una scansione.',
+        since: 'Avviata',
+        duration: 'Durata',
+        new: 'nuovi',
+        resolved: 'risolti',
+        historyEmpty: 'Le scansioni completate appariranno qui.',
+        profilesEmpty: 'Nessuna informazione sui profili disponibile.',
+        builtIn: 'Origini integrate',
+        automatic: 'Profili degli adattatori rilevati automaticamente',
+        automaticProfilesEmpty: 'Nessun adattatore installato fornisce un profilo Refcheck.',
+        custom: 'Profili personalizzati',
+        profileImport: 'Importa profilo',
+        exportProfile: 'Esporta profilo',
+        profileError: 'Impossibile importare il profilo.',
+        enabled: 'Abilitato',
+        disabled: 'Disabilitato',
+        settings: 'Scegli un’istanza',
+        disabledInstance: 'Disabilitata',
+        noFindings: 'Nessun risultato in questo rapporto.',
+        scanError: 'L’ultima scansione ha segnalato un errore.',
+        download: 'Scarica rapporto',
+        instance: 'Istanza',
+        kind: 'Riferimento',
+        usage: 'Utilizzo',
+        expected: 'Previsto',
+        actualType: 'Tipo trovato',
+        meaningTitle: 'Che cosa significa?',
+        actionTitle: 'Che cosa posso fare?',
+        meaningMissing:
+            'Durante la scansione non è stato trovato alcun oggetto con questo ID. Se questo riferimento attivo dovrebbe puntare a un oggetto locale, probabilmente è interrotto.',
+        actionMissing:
+            'Controlla l’ID e l’impostazione mostrati sopra. Se la destinazione è stata rinominata o rimossa, seleziona l’oggetto corretto o ripristinala. Per una destinazione remota intenzionale, verifica prima che questa origine supporti riferimenti remoti.',
+        meaningTypeConflict:
+            'La scansione ha trovato un oggetto con questo ID, ma il suo tipo effettivo di oggetto ioBroker non corrisponde a nessuno dei tipi previsti.',
+        actionTypeConflict:
+            'Confronta Previsto con Tipo trovato. Se il tipo previsto è corretto, scegli un oggetto di quel tipo; se la destinazione è corretta, controlla l’impostazione dell’origine o l’interpretazione del riferimento.',
+        meaningDynamic:
+            'Questo riferimento viene creato durante l’esecuzione o contiene un segnaposto che non può essere ricondotto a un unico ID fisso dalla configurazione salvata. È un’indicazione del controllo statico, non un errore automatico né una ricerca di oggetti non riuscita.',
+        actionDynamic:
+            'Se l’automazione o la vista funziona, potrebbe non essere necessario modificare nulla. Altrimenti, esamina l’espressione o il valore durante l’esecuzione e verifica manualmente l’ID risultante.',
+        meaningUnresolved:
+            'Refcheck non è riuscito a determinare o verificare con certezza una destinazione locale. Il valore salvato potrebbe essere incompleto, incerto o al di fuori dell’albero di oggetti controllato; questo da solo non dimostra che il riferimento sia interrotto.',
+        actionUnresolved:
+            'Esamina l’impostazione indicata e la copertura dell’origine. Verifica all’origine i riferimenti remoti o facoltativi intenzionali. Se serve una destinazione locale, inserisci o seleziona un ID esplicito e avvia di nuovo la scansione.',
+        meaningInvalid:
+            'Il parser specifico dell’origine ha riconosciuto una configurazione di riferimento non valida o incompleta. Il risultato non è stato classificato con una normale ricerca dell’esistenza della destinazione.',
+        actionInvalid:
+            'Esamina il campo indicato e correggilo secondo la configurazione dell’adattatore di origine. Non creare una destinazione solo per eliminare questo risultato; segui le indicazioni specifiche dell’origine, se disponibili.',
+        javascriptTargetUnconfigured: 'Destinazione JavaScript non configurata',
+        meaningJavascriptTargetUnconfigured:
+            'Questa chiamata API JavaScript o Blockly non specifica un ID del punto dati, quindi non c’è alcuna destinazione da controllare.',
+        actionJavascriptTargetUnconfigured:
+            'Inserisci l’ID del punto dati desiderato nello script o nel blocco Blockly, oppure rimuovi la chiamata se non deve puntare a un punto dati.',
+        aliasToAlias: 'L’alias punta a un altro alias',
+        meaningAliasWithoutTarget:
+            'Il campo della destinazione alias mostrato è vuoto o inutilizzabile. Per un alias di lettura/scrittura potrebbe mancare solo la direzione indicata; per questa voce non c’è una destinazione utilizzabile da controllare.',
+        actionAliasWithoutTarget:
+            'Configura la destinazione desiderata per la direzione indicata nel percorso (lettura o scrittura). Se l’alias non viene usato, rimuovilo invece di assegnargli una destinazione fittizia.',
+        meaningAliasToAlias:
+            'La destinazione configurata dell’alias è a sua volta un altro alias. Questo controllo non supporta collegamenti tra alias.',
+        actionAliasToAlias:
+            'Fai puntare l’alias direttamente all’oggetto desiderato che non sia un alias. Se la catena è intenzionale, verifica che sia supportata dalla versione del controller ioBroker in uso.',
+        meaningAliasTargetMissing: 'L’alias esiste, ma Refcheck non ha trovato lo stato di destinazione configurato.',
+        actionAliasTargetMissing:
+            'Controlla l’ID di destinazione. Ripristina lo stato mancante oppure usa Correggi destinazione alias per selezionare uno stato esistente senza alias.',
+        meaningYahkaUnbound:
+            'Questo interruttore Yahka non ha un collegamento attivo a uno stato ioBroker per la caratteristica On. Non era disponibile alcun ID di destinazione da controllare, quindi questo suggerimento di configurazione non prova che manchi un oggetto.',
+        actionYahkaUnbound:
+            'Se l’interruttore deve riflettere o controllare uno stato ioBroker, configura quello stato per la caratteristica On in Yahka. Se è intenzionalmente privo di collegamento, non serve alcuna correzione.',
+        meaningYahkaTargetUnconfigured:
+            'Questo collegamento Yahka non ha un ID di destinazione utilizzabile, quindi Refcheck non ha potuto cercare un oggetto ioBroker.',
+        actionYahkaTargetUnconfigured:
+            'Se questa caratteristica deve usare uno stato ioBroker, configura il relativo ID in Yahka. Altrimenti, modifica o disattiva la caratteristica invece di inserire un ID segnaposto.',
+        location: 'Posizione',
+        aliasTarget: 'Destinazione alias',
+        openScriptObject: 'Apri l’oggetto script in Admin',
+        openScriptsTab: 'Apri la scheda degli script JavaScript in Admin',
+        openYahkaSettings: 'Apri le impostazioni Yahka in Admin',
+        openSourceSettings: 'Apri le impostazioni della sorgente in Admin',
+        openFindingObject: 'Apri l’oggetto del riscontro in Admin',
+        close: 'Chiudi',
+        openFinding: 'Apri dettagli',
+        loadingMore: 'Caricamento di altri risultati…',
+        allLoaded: 'Tutti i risultati sono stati caricati',
+        selected: 'Istanza selezionata',
+        problem: 'Stato del servizio',
+        durationSeconds: 's',
+        importOk: 'Profilo importato.',
+        ignoreFailure: 'Impossibile aggiornare lo stato di ignoramento.',
+        exportFailure:
+            'Impossibile completare l’esportazione perché i risultati della scansione sono cambiati o una richiesta non è riuscita.',
+        unknown: 'Sconosciuto',
+    },
+    es: {
+        title: 'Comprobación de referencias',
+        subtitle: 'Encuentra y sigue las referencias rotas en todo tu sistema ioBroker.',
+        dashboard: 'Resumen',
+        findings: 'Resultados',
+        history: 'Historial',
+        profiles: 'Perfiles',
+        start: 'Iniciar análisis',
+        scanning: 'Análisis en curso',
+        lastScan: 'Último análisis',
+        coverage: 'Cobertura',
+        checked: 'Fuentes comprobadas',
+        partialSources: 'Fuentes con comprobación limitada',
+        issues: 'Resultados',
+        sources: 'Fuentes',
+        recent: 'Resultados recientes',
+        all: 'Ver todos los resultados',
+        noReport: 'Inicia el primer análisis para consultar el estado de las referencias del sistema.',
+        partial:
+            'No se pudieron comprobar algunas fuentes por completo. Revisa la cobertura antes de interpretar los resultados.',
+        empty: 'Ningún resultado coincide con estos filtros.',
+        search: 'Buscar ID o ubicación…',
+        source: 'Todas las fuentes',
+        sourceName: 'Fuente',
+        aliases: 'Alias',
+        generatedBlockly: 'Código Blockly generado',
+        outcome: 'Todos los tipos de resultado',
+        outcomeMenuLabel: 'Elegir tipos de resultado',
+        outcomeMenuHint:
+            'Selecciona cualquier combinación. Si no seleccionas ningún tipo, se muestran todos los resultados.',
+        outcomeSelectionClear: 'Todos los tipos de resultado',
+        status: 'Todos los estados',
+        active: 'Activo',
+        inactive: 'Inactivo',
+        stale: 'Obsoleto',
+        ignored: 'Ignorado',
+        missing: 'Falta el destino',
+        typeConflict: 'Conflicto de tipo',
+        dynamic: 'Referencia dinámica',
+        unresolved: 'Sin resolver',
+        invalid: 'Referencia no válida',
+        aliasWithoutTarget: 'Alias sin destino',
+        yahkaWithoutBinding: 'Dispositivo Yahka sin vinculación a un punto de datos',
+        yahkaWithoutTarget: 'Vinculación Yahka sin destino',
+        complete: 'Completa',
+        partialCoverage: 'Parcial',
+        notInstalled: 'No instalado',
+        skipped: 'Omitido',
+        error: 'Error',
+        found: 'resultados',
+        checkedSources: 'fuentes comprobadas',
+        details: 'Detalles del resultado',
+        copy: 'Copiar ID',
+        copied: 'ID copiado al portapapeles.',
+        copyFailed: 'No se pudo copiar el ID. Selecciónalo y cópialo manualmente desde los detalles anteriores.',
+        repairAlias: 'Reparar destino del alias',
+        aliasPickerTitle: 'Seleccionar destino del alias',
+        aliasRepairLoading: 'Cargando puntos de datos…',
+        aliasRepairSaving: 'Actualizando destino del alias…',
+        aliasRepairSuccess: 'Destino del alias actualizado. Se ha iniciado un nuevo análisis.',
+        aliasRepairStale: 'El alias o el análisis han cambiado. Actualiza el resultado e inténtalo de nuevo.',
+        aliasPickerFailure:
+            'No se pudo abrir el selector de objetos de Admin. Actualiza la pestaña Refcheck; si vuelve a ocurrir, busca errores de recursos del selector en la consola del navegador.',
+        aliasRepairFailure:
+            'No se pudo guardar el destino del alias. Confirma que sea un estado existente que no sea un alias; después, actualiza y vuelve a intentarlo.',
+        aliasRepairForbidden:
+            'Admin ha denegado el guardado. Inicia sesión con una cuenta de administrador e inténtalo de nuevo.',
+        aliasRepairOffline:
+            'La conexión de Admin o la instancia Refcheck no está disponible. Actualiza Admin y confirma que Refcheck esté en ejecución.',
+        aliasRepairTargetInvalid:
+            'El destino seleccionado no es un estado existente sin alias. Elige un estado válido e inténtalo de nuevo.',
+        sourceLine: 'Mostrar línea de origen',
+        sourceLineReload: 'Actualizar línea de origen',
+        sourceLineTitle: 'Línea de origen JavaScript',
+        sourceLineNumber: 'Línea',
+        sourceLineLoading: 'Cargando línea de origen…',
+        sourceLineUnavailable: 'La línea de origen no está disponible o el script ha cambiado desde este análisis.',
+        sourceLineTruncated: 'La línea mostrada está abreviada.',
+        sourceLineBlockly: 'Los números de línea de Blockly corresponden al código JavaScript generado.',
+        ignore: 'Ignorar resultado',
+        unignore: 'Dejar de ignorar',
+        export: 'Exportar JSON',
+        retry: 'Reintentar',
+        incomparable: 'No hay ningún análisis anterior comparable',
+        offline: 'No hay ninguna instancia Refcheck disponible. Selecciona o inicia una instancia en ioBroker Admin.',
+        acl: 'Acceso denegado. Activa la autenticación en ioBroker Admin e inicia sesión como administrador.',
+        failed: 'La solicitud ha fallado. Inténtalo de nuevo.',
+        loading: 'Cargando Refcheck…',
+        started: 'Análisis iniciado.',
+        already: 'Ya hay un análisis en curso.',
+        since: 'Iniciado',
+        duration: 'Duración',
+        new: 'nuevos',
+        resolved: 'resueltos',
+        historyEmpty: 'Los análisis completados aparecerán aquí.',
+        profilesEmpty: 'No hay información de perfiles disponible.',
+        builtIn: 'Fuentes integradas',
+        automatic: 'Perfiles de adaptador detectados automáticamente',
+        automaticProfilesEmpty: 'Ningún adaptador instalado proporciona un perfil de Refcheck.',
+        custom: 'Perfiles personalizados',
+        profileImport: 'Importar perfil',
+        exportProfile: 'Exportar perfil',
+        profileError: 'No se pudo importar el perfil.',
+        enabled: 'Activado',
+        disabled: 'Desactivado',
+        settings: 'Elegir una instancia',
+        disabledInstance: 'Desactivada',
+        noFindings: 'No hay resultados en este informe.',
+        scanError: 'El último análisis notificó un error.',
+        download: 'Descargar informe',
+        instance: 'Instancia',
+        kind: 'Referencia',
+        usage: 'Uso',
+        expected: 'Esperado',
+        actualType: 'Tipo encontrado',
+        meaningTitle: '¿Qué significa esto?',
+        actionTitle: '¿Qué puedo hacer?',
+        meaningMissing:
+            'Durante el análisis no se encontró ningún objeto con este ID. Si esta referencia activa debe apuntar a un objeto local, probablemente esté rota.',
+        actionMissing:
+            'Comprueba el ID y el ajuste que aparecen arriba. Si se ha cambiado el nombre o se ha eliminado el destino, selecciona el objeto correcto o restáuralo. Si el destino remoto es intencional, comprueba primero que esta fuente admita referencias remotas.',
+        meaningTypeConflict:
+            'El análisis encontró un objeto con este ID, pero su tipo real de objeto ioBroker no coincide con ninguno de los tipos esperados.',
+        actionTypeConflict:
+            'Compara Esperado con Tipo encontrado. Si el tipo esperado es correcto, elige un objeto de ese tipo; si el destino es correcto, comprueba el ajuste de origen o si la referencia se interpretó correctamente.',
+        meaningDynamic:
+            'Esta referencia se crea durante la ejecución o contiene un marcador que no se puede reducir a un ID fijo a partir de la configuración guardada. Es una indicación de la comprobación estática, no un error automático ni una búsqueda de objeto fallida.',
+        actionDynamic:
+            'Si la automatización o la vista funciona, quizá no sea necesario cambiar nada. De lo contrario, revisa la expresión o el valor en tiempo de ejecución y verifica manualmente el ID resultante.',
+        meaningUnresolved:
+            'Refcheck no pudo determinar ni verificar con seguridad un destino local. El valor guardado puede estar incompleto, ser incierto o quedar fuera del árbol de objetos comprobado; esto por sí solo no demuestra que la referencia esté rota.',
+        actionUnresolved:
+            'Revisa el ajuste indicado y la cobertura de la fuente. Verifica en su origen las referencias remotas u opcionales intencionadas. Si se necesita un destino local, proporciona o selecciona un ID explícito y vuelve a ejecutar el análisis.',
+        meaningInvalid:
+            'El analizador específico de la fuente reconoció una configuración de referencia no válida o incompleta. Este resultado no se clasificó mediante una búsqueda normal de existencia del destino.',
+        actionInvalid:
+            'Revisa el campo indicado y corrígelo según la configuración del adaptador de origen. No crees un destino solo para borrar este resultado; sigue las indicaciones específicas de la fuente cuando estén disponibles.',
+        javascriptTargetUnconfigured: 'Destino JavaScript sin configurar',
+        meaningJavascriptTargetUnconfigured:
+            'Esta llamada a la API de JavaScript o Blockly no tiene un ID de punto de datos explícito, por lo que no hay ningún destino que comprobar.',
+        actionJavascriptTargetUnconfigured:
+            'Introduce el ID del punto de datos deseado en el script o bloque Blockly, o elimina la llamada si no debe dirigirse a un punto de datos.',
+        aliasToAlias: 'El alias apunta a otro alias',
+        meaningAliasWithoutTarget:
+            'El campo de destino del alias está vacío o no es utilizable. En un alias de lectura/escritura puede faltar solo la dirección indicada; esta entrada no tiene un destino utilizable que comprobar.',
+        actionAliasWithoutTarget:
+            'Configura el destino deseado para la dirección indicada en la ruta (lectura o escritura). Si no utilizas el alias, elimínalo en lugar de asignarle un destino ficticio.',
+        meaningAliasToAlias:
+            'El destino configurado del alias es a su vez otro alias. Esta comprobación no admite enlaces entre alias.',
+        actionAliasToAlias:
+            'Haz que el alias apunte directamente al objeto deseado que no sea un alias. Si la cadena es intencionada, comprueba que sea compatible con tu versión del controlador ioBroker.',
+        meaningAliasTargetMissing: 'El alias existe, pero Refcheck no pudo encontrar el estado de destino configurado.',
+        actionAliasTargetMissing:
+            'Comprueba el ID de destino. Restaura el estado que falta o usa Reparar destino del alias para seleccionar un estado existente que no sea un alias.',
+        meaningYahkaUnbound:
+            'Este interruptor Yahka no tiene una vinculación activa a un estado ioBroker para su característica On. No había ningún ID de destino que comprobar, por lo que esta indicación de configuración no demuestra que falte un objeto.',
+        actionYahkaUnbound:
+            'Si el interruptor debe reflejar o controlar un estado ioBroker, configura ese estado para la característica On en Yahka. Si está intencionadamente sin vincular, no hace falta repararlo.',
+        meaningYahkaTargetUnconfigured:
+            'Esta vinculación Yahka no tiene un ID de destino utilizable, así que Refcheck no pudo buscar un objeto ioBroker.',
+        actionYahkaTargetUnconfigured:
+            'Si esta característica debe utilizar un estado ioBroker, configura su ID en Yahka. De lo contrario, ajusta o desactiva la característica en lugar de introducir un ID de marcador.',
+        location: 'Ubicación',
+        aliasTarget: 'Destino del alias',
+        openScriptObject: 'Abrir el objeto del script en Admin',
+        openScriptsTab: 'Abrir la pestaña de scripts JavaScript en Admin',
+        openYahkaSettings: 'Abrir los ajustes de Yahka en Admin',
+        openSourceSettings: 'Abrir los ajustes del origen en Admin',
+        openFindingObject: 'Abrir el objeto del hallazgo en Admin',
+        close: 'Cerrar',
+        openFinding: 'Abrir detalles',
+        loadingMore: 'Cargando más…',
+        allLoaded: 'Se han cargado todos los resultados',
+        selected: 'Instancia seleccionada',
+        problem: 'Estado del servicio',
+        durationSeconds: 's',
+        importOk: 'Perfil importado.',
+        ignoreFailure: 'No se pudo actualizar el estado de ignorado.',
+        exportFailure:
+            'No se pudo completar la exportación porque cambiaron los resultados del análisis o falló una solicitud.',
+        unknown: 'Desconocido',
+    },
+    pl: {
+        title: 'Kontrola odwołań',
+        subtitle: 'Znajdź i śledź błędne odwołania w całym systemie ioBroker.',
+        dashboard: 'Przegląd',
+        findings: 'Wyniki',
+        history: 'Historia',
+        profiles: 'Profile',
+        start: 'Rozpocznij skanowanie',
+        scanning: 'Trwa skanowanie',
+        lastScan: 'Ostatnie skanowanie',
+        coverage: 'Zakres kontroli',
+        checked: 'Sprawdzone źródła',
+        partialSources: 'Źródła sprawdzone częściowo',
+        issues: 'Wyniki',
+        sources: 'Źródła',
+        recent: 'Ostatnie wyniki',
+        all: 'Pokaż wszystkie wyniki',
+        noReport: 'Uruchom pierwsze skanowanie, aby sprawdzić stan odwołań w systemie.',
+        partial:
+            'Niektórych źródeł nie udało się w pełni sprawdzić. Przed interpretacją wyników przejrzyj zakres kontroli.',
+        empty: 'Żaden wynik nie pasuje do tych filtrów.',
+        search: 'Szukaj ID lub lokalizacji…',
+        source: 'Wszystkie źródła',
+        sourceName: 'Źródło',
+        aliases: 'Aliasy',
+        generatedBlockly: 'Wygenerowany kod Blockly',
+        outcome: 'Wszystkie typy wyników',
+        outcomeMenuLabel: 'Wybierz typy wyników',
+        outcomeMenuHint: 'Wybierz dowolne połączenie. Bez wybranych typów wyświetlane są wszystkie wyniki.',
+        outcomeSelectionClear: 'Wszystkie typy wyników',
+        status: 'Wszystkie statusy',
+        active: 'Aktywne',
+        inactive: 'Nieaktywne',
+        stale: 'Nieaktualne',
+        ignored: 'Zignorowane',
+        missing: 'Brak celu',
+        typeConflict: 'Konflikt typów',
+        dynamic: 'Dynamiczne odwołanie',
+        unresolved: 'Nierozstrzygnięte',
+        invalid: 'Nieprawidłowe odwołanie',
+        aliasWithoutTarget: 'Alias bez celu',
+        yahkaWithoutBinding: 'Urządzenie Yahka bez powiązania z punktem danych',
+        yahkaWithoutTarget: 'Powiązanie Yahka bez celu',
+        complete: 'Pełny',
+        partialCoverage: 'Częściowy',
+        notInstalled: 'Niezainstalowany',
+        skipped: 'Pominięty',
+        error: 'Błąd',
+        found: 'wyników',
+        checkedSources: 'sprawdzonych źródeł',
+        details: 'Szczegóły wyniku',
+        copy: 'Kopiuj ID',
+        copied: 'ID skopiowano do schowka.',
+        copyFailed: 'Nie udało się skopiować ID. Zaznacz je i skopiuj ręcznie z powyższych szczegółów.',
+        repairAlias: 'Napraw cel aliasu',
+        aliasPickerTitle: 'Wybierz cel aliasu',
+        aliasRepairLoading: 'Ładowanie punktów danych…',
+        aliasRepairSaving: 'Aktualizowanie celu aliasu…',
+        aliasRepairSuccess: 'Cel aliasu został zaktualizowany. Rozpoczęto nowe skanowanie.',
+        aliasRepairStale: 'Alias lub skanowanie uległy zmianie. Odśwież wynik i spróbuj ponownie.',
+        aliasPickerFailure:
+            'Nie udało się otworzyć selektora obiektów Admin. Odśwież kartę Refcheck; jeśli problem się powtórzy, sprawdź w konsoli przeglądarki błędy zasobów selektora.',
+        aliasRepairFailure:
+            'Nie udało się zapisać celu aliasu. Upewnij się, że cel jest istniejącym stanem, który nie jest aliasem, a następnie odśwież stronę i spróbuj ponownie.',
+        aliasRepairForbidden: 'Admin odmówił zapisu. Zaloguj się na konto administratora i spróbuj ponownie.',
+        aliasRepairOffline:
+            'Połączenie z Admin lub instancja Refcheck są niedostępne. Odśwież Admin i sprawdź, czy Refcheck działa.',
+        aliasRepairTargetInvalid:
+            'Wybrany cel nie jest istniejącym stanem bez aliasu. Wybierz prawidłowy stan i spróbuj ponownie.',
+        sourceLine: 'Pokaż wiersz źródła',
+        sourceLineReload: 'Odśwież wiersz źródła',
+        sourceLineTitle: 'Wiersz źródła JavaScript',
+        sourceLineNumber: 'Wiersz',
+        sourceLineLoading: 'Ładowanie wiersza źródła…',
+        sourceLineUnavailable: 'Wiersz źródła jest niedostępny albo skrypt zmienił się od czasu tego skanowania.',
+        sourceLineTruncated: 'Wyświetlany wiersz został skrócony.',
+        sourceLineBlockly: 'Numery wierszy Blockly odnoszą się do wygenerowanego kodu JavaScript.',
+        ignore: 'Ignoruj wynik',
+        unignore: 'Przestań ignorować',
+        export: 'Eksportuj JSON',
+        retry: 'Ponów próbę',
+        incomparable: 'Brak porównywalnego poprzedniego skanowania',
+        offline: 'Brak dostępnej instancji Refcheck. Wybierz lub uruchom instancję w ioBroker Admin.',
+        acl: 'Odmowa dostępu. Włącz uwierzytelnianie w ioBroker Admin i zaloguj się jako administrator.',
+        failed: 'Żądanie nie powiodło się. Spróbuj ponownie.',
+        loading: 'Ładowanie Refcheck…',
+        started: 'Rozpoczęto skanowanie.',
+        already: 'Skanowanie jest już uruchomione.',
+        since: 'Rozpoczęto',
+        duration: 'Czas trwania',
+        new: 'nowe',
+        resolved: 'rozwiązane',
+        historyEmpty: 'Tutaj pojawią się zakończone skanowania.',
+        profilesEmpty: 'Informacje o profilach są niedostępne.',
+        builtIn: 'Wbudowane źródła',
+        automatic: 'Automatycznie wykryte profile adapterów',
+        automaticProfilesEmpty: 'Żaden zainstalowany adapter nie udostępnia profilu Refcheck.',
+        custom: 'Profile niestandardowe',
+        profileImport: 'Importuj profil',
+        exportProfile: 'Eksportuj profil',
+        profileError: 'Nie udało się zaimportować profilu.',
+        enabled: 'Włączony',
+        disabled: 'Wyłączony',
+        settings: 'Wybierz instancję',
+        disabledInstance: 'Wyłączona',
+        noFindings: 'W tym raporcie nie ma wyników.',
+        scanError: 'Ostatnie skanowanie zgłosiło błąd.',
+        download: 'Pobierz raport',
+        instance: 'Instancja',
+        kind: 'Odwołanie',
+        usage: 'Użycie',
+        expected: 'Oczekiwany',
+        actualType: 'Znaleziony typ',
+        meaningTitle: 'Co to oznacza?',
+        actionTitle: 'Co mogę zrobić?',
+        meaningMissing:
+            'Podczas skanowania nie znaleziono obiektu o tym ID. Jeśli to aktywne odwołanie powinno wskazywać obiekt lokalny, prawdopodobnie jest uszkodzone.',
+        actionMissing:
+            'Sprawdź ID i ustawienie pokazane powyżej. Jeśli cel zmieniono lub usunięto, wybierz właściwy obiekt albo go przywróć. W przypadku celowo zdalnego celu najpierw sprawdź, czy to źródło obsługuje zdalne odwołania.',
+        meaningTypeConflict:
+            'Skanowanie znalazło obiekt o tym ID, ale jego rzeczywisty typ obiektu ioBroker nie pasuje do żadnego z oczekiwanych typów.',
+        actionTypeConflict:
+            'Porównaj wartości Oczekiwany i Znaleziony typ. Jeśli oczekiwany typ jest prawidłowy, wybierz obiekt tego typu; jeśli cel jest prawidłowy, sprawdź ustawienie źródła lub interpretację odwołania.',
+        meaningDynamic:
+            'To odwołanie jest tworzone podczas działania lub zawiera symbol zastępczy, którego nie da się sprowadzić do jednego stałego ID na podstawie zapisanej konfiguracji. To wskazówka analizy statycznej, a nie automatyczny błąd ani nieudane wyszukiwanie obiektu.',
+        actionDynamic:
+            'Jeśli automatyzacja lub widok działa, zmiana może nie być potrzebna. W przeciwnym razie sprawdź wyrażenie lub wartość w czasie działania i ręcznie zweryfikuj wynikowe ID.',
+        meaningUnresolved:
+            'Refcheck nie może określić ani wiarygodnie zweryfikować lokalnego celu. Zapisana wartość może być niekompletna, niepewna lub znajdować się poza sprawdzanym drzewem obiektów; samo to nie dowodzi, że odwołanie jest uszkodzone.',
+        actionUnresolved:
+            'Sprawdź wskazane ustawienie i zakres kontroli źródła. Zamierzone zdalne lub opcjonalne odwołania zweryfikuj w ich źródle. Jeśli wymagany jest cel lokalny, podaj lub wybierz jawne ID i ponownie uruchom skanowanie.',
+        meaningInvalid:
+            'Parser właściwy dla źródła rozpoznał nieprawidłową lub niekompletną konfigurację odwołania. Wynik nie został sklasyfikowany przez zwykłe sprawdzenie istnienia celu.',
+        actionInvalid:
+            'Sprawdź wskazane pole i popraw je zgodnie z konfiguracją adaptera źródłowego. Nie twórz celu tylko po to, aby usunąć ten wynik; jeśli są dostępne, skorzystaj ze wskazówek właściwych dla źródła.',
+        javascriptTargetUnconfigured: 'Nie skonfigurowano celu JavaScript',
+        meaningJavascriptTargetUnconfigured:
+            'To wywołanie API JavaScript lub Blockly nie zawiera jawnego ID punktu danych, więc nie ma celu, który można sprawdzić.',
+        actionJavascriptTargetUnconfigured:
+            'Wpisz wymagane ID punktu danych w skrypcie lub bloku Blockly albo usuń wywołanie, jeśli nie powinno wskazywać punktu danych.',
+        aliasToAlias: 'Alias wskazuje na inny alias',
+        meaningAliasWithoutTarget:
+            'Pokazane pole celu aliasu jest puste lub nieużyteczne. W przypadku aliasu do odczytu/zapisu może brakować tylko wskazanego kierunku; dla tego wpisu nie ma użytecznego celu do sprawdzenia.',
+        actionAliasWithoutTarget:
+            'Skonfiguruj żądany cel dla kierunku wskazanego w ścieżce (odczyt lub zapis). Jeśli alias nie jest używany, usuń go zamiast przypisywać mu fikcyjny cel.',
+        meaningAliasToAlias:
+            'Skonfigurowany cel aliasu sam jest innym aliasem. Ta kontrola nie obsługuje odwołań alias-do-aliasu.',
+        actionAliasToAlias:
+            'Ustaw bezpośrednie wskazanie aliasu na właściwy obiekt, który nie jest aliasem. Jeśli łańcuch jest zamierzony, sprawdź, czy obsługuje go używana wersja kontrolera ioBroker.',
+        meaningAliasTargetMissing: 'Alias istnieje, ale Refcheck nie znalazł skonfigurowanego stanu docelowego.',
+        actionAliasTargetMissing:
+            'Sprawdź ID celu. Przywróć brakujący stan lub użyj opcji Napraw cel aliasu, aby wybrać istniejący stan bez aliasu.',
+        meaningYahkaUnbound:
+            'Ten przełącznik Yahka nie ma aktywnego powiązania ze stanem ioBroker dla właściwości On. Nie było ID celu do sprawdzenia, więc ta wskazówka konfiguracji nie świadczy o braku obiektu.',
+        actionYahkaUnbound:
+            'Jeśli przełącznik ma odzwierciedlać stan ioBroker lub nim sterować, skonfiguruj ten stan dla właściwości On w Yahka. Jeśli brak powiązania jest zamierzony, naprawa nie jest potrzebna.',
+        meaningYahkaTargetUnconfigured:
+            'To powiązanie Yahka nie ma użytecznego ID celu, więc Refcheck nie mógł wyszukać obiektu ioBroker.',
+        actionYahkaTargetUnconfigured:
+            'Jeśli ta właściwość ma używać stanu ioBroker, skonfiguruj jego ID w Yahka. W przeciwnym razie zmień lub wyłącz tę właściwość zamiast wpisywać zastępcze ID.',
+        location: 'Lokalizacja',
+        aliasTarget: 'Cel aliasu',
+        openScriptObject: 'Otwórz obiekt skryptu w Admin',
+        openScriptsTab: 'Otwórz kartę skryptów JavaScript w Admin',
+        openYahkaSettings: 'Otwórz ustawienia Yahka w Admin',
+        openSourceSettings: 'Otwórz ustawienia źródła w Admin',
+        openFindingObject: 'Otwórz obiekt problemu w Admin',
+        close: 'Zamknij',
+        openFinding: 'Otwórz szczegóły',
+        loadingMore: 'Ładowanie kolejnych…',
+        allLoaded: 'Wszystkie wyniki zostały załadowane',
+        selected: 'Wybrana instancja',
+        problem: 'Stan usługi',
+        durationSeconds: 's',
+        importOk: 'Zaimportowano profil.',
+        ignoreFailure: 'Nie udało się zmienić stanu ignorowania.',
+        exportFailure:
+            'Nie udało się ukończyć eksportu, ponieważ wyniki skanowania uległy zmianie lub żądanie zakończyło się niepowodzeniem.',
+        unknown: 'Nieznany',
+    },
+    uk: {
+        title: 'Перевірка посилань',
+        subtitle: 'Знаходьте й відстежуйте пошкоджені посилання у вашій системі ioBroker.',
+        dashboard: 'Огляд',
+        findings: 'Результати',
+        history: 'Історія',
+        profiles: 'Профілі',
+        start: 'Почати сканування',
+        scanning: 'Триває сканування',
+        lastScan: 'Останнє сканування',
+        coverage: 'Охоплення',
+        checked: 'Перевірені джерела',
+        partialSources: 'Джерела з обмеженою перевіркою',
+        issues: 'Результати',
+        sources: 'Джерела',
+        recent: 'Останні результати',
+        all: 'Переглянути всі результати',
+        noReport: 'Запустіть перше сканування, щоб перевірити стан посилань у системі.',
+        partial: 'Деякі джерела не вдалося перевірити повністю. Перегляньте охоплення, перш ніж тлумачити результати.',
+        empty: 'Немає результатів, що відповідають цим фільтрам.',
+        search: 'Пошук за ID або розташуванням…',
+        source: 'Усі джерела',
+        sourceName: 'Джерело',
+        aliases: 'Псевдоніми',
+        generatedBlockly: 'Згенерований код Blockly',
+        outcome: 'Усі типи результатів',
+        outcomeMenuLabel: 'Виберіть типи результатів',
+        outcomeMenuHint: 'Виберіть будь-яке поєднання. Якщо не вибрано жодного типу, показуються всі результати.',
+        outcomeSelectionClear: 'Усі типи результатів',
+        status: 'Усі стани',
+        active: 'Активні',
+        inactive: 'Неактивні',
+        stale: 'Застарілі',
+        ignored: 'Ігноровані',
+        missing: 'Ціль відсутня',
+        typeConflict: 'Конфлікт типів',
+        dynamic: 'Динамічне посилання',
+        unresolved: 'Не визначено',
+        invalid: 'Некоректне посилання',
+        aliasWithoutTarget: 'Псевдонім без цілі',
+        yahkaWithoutBinding: 'Пристрій Yahka без прив’язки до точки даних',
+        yahkaWithoutTarget: 'Прив’язка Yahka без цілі',
+        complete: 'Повне',
+        partialCoverage: 'Часткове',
+        notInstalled: 'Не встановлено',
+        skipped: 'Пропущено',
+        error: 'Помилка',
+        found: 'результатів',
+        checkedSources: 'перевірених джерел',
+        details: 'Докладно про результат',
+        copy: 'Копіювати ID',
+        copied: 'ID скопійовано до буфера обміну.',
+        copyFailed: 'Не вдалося скопіювати ID. Виділіть і скопіюйте його вручну з наведених вище відомостей.',
+        repairAlias: 'Виправити ціль псевдоніма',
+        aliasPickerTitle: 'Виберіть ціль псевдоніма',
+        aliasRepairLoading: 'Завантаження точок даних…',
+        aliasRepairSaving: 'Оновлення цілі псевдоніма…',
+        aliasRepairSuccess: 'Ціль псевдоніма оновлено. Запущено нове сканування.',
+        aliasRepairStale: 'Псевдонім або результати сканування змінилися. Оновіть результат і повторіть спробу.',
+        aliasPickerFailure:
+            'Не вдалося відкрити засіб вибору об’єктів Admin. Оновіть вкладку Refcheck; якщо помилка повториться, перевірте консоль браузера на помилки ресурсів засобу вибору.',
+        aliasRepairFailure:
+            'Не вдалося зберегти ціль псевдоніма. Переконайтеся, що це наявний стан, який не є псевдонімом, потім оновіть сторінку й повторіть спробу.',
+        aliasRepairForbidden:
+            'Admin заборонив збереження. Увійдіть з обліковим записом адміністратора й повторіть спробу.',
+        aliasRepairOffline:
+            'Підключення Admin або екземпляр Refcheck недоступні. Оновіть Admin і переконайтеся, що Refcheck запущено.',
+        aliasRepairTargetInvalid:
+            'Вибрана ціль не є наявним станом без псевдоніма. Виберіть допустимий стан і повторіть спробу.',
+        sourceLine: 'Показати рядок джерела',
+        sourceLineReload: 'Оновити рядок джерела',
+        sourceLineTitle: 'Рядок вихідного коду JavaScript',
+        sourceLineNumber: 'Рядок',
+        sourceLineLoading: 'Завантаження рядка джерела…',
+        sourceLineUnavailable: 'Рядок джерела недоступний або скрипт змінився після цього сканування.',
+        sourceLineTruncated: 'Показаний рядок скорочено.',
+        sourceLineBlockly: 'Номери рядків Blockly відповідають згенерованому коду JavaScript.',
+        ignore: 'Ігнорувати результат',
+        unignore: 'Не ігнорувати',
+        export: 'Експортувати JSON',
+        retry: 'Повторити',
+        incomparable: 'Немає зіставного попереднього сканування',
+        offline: 'Немає доступного екземпляра Refcheck. Виберіть або запустіть екземпляр в ioBroker Admin.',
+        acl: 'Доступ заборонено. Увімкніть автентифікацію в ioBroker Admin і ввійдіть як адміністратор.',
+        failed: 'Не вдалося виконати запит. Повторіть спробу.',
+        loading: 'Завантаження Refcheck…',
+        started: 'Сканування розпочато.',
+        already: 'Сканування вже виконується.',
+        since: 'Розпочато',
+        duration: 'Тривалість',
+        new: 'нових',
+        resolved: 'усунуто',
+        historyEmpty: 'Завершені сканування з’являться тут.',
+        profilesEmpty: 'Інформація про профілі недоступна.',
+        builtIn: 'Вбудовані джерела',
+        automatic: 'Автоматично виявлені профілі адаптерів',
+        automaticProfilesEmpty: 'Жоден установлений адаптер не надає профіль Refcheck.',
+        custom: 'Власні профілі',
+        profileImport: 'Імпортувати профіль',
+        exportProfile: 'Експортувати профіль',
+        profileError: 'Не вдалося імпортувати профіль.',
+        enabled: 'Увімкнено',
+        disabled: 'Вимкнено',
+        settings: 'Виберіть екземпляр',
+        disabledInstance: 'Вимкнено',
+        noFindings: 'У цьому звіті немає результатів.',
+        scanError: 'Під час останнього сканування сталася помилка.',
+        download: 'Завантажити звіт',
+        instance: 'Екземпляр',
+        kind: 'Посилання',
+        usage: 'Використання',
+        expected: 'Очікується',
+        actualType: 'Знайдений тип',
+        meaningTitle: 'Що це означає?',
+        actionTitle: 'Що можна зробити?',
+        meaningMissing:
+            'Під час сканування не знайдено об’єкта з цим ID. Якщо це активне посилання має вказувати на локальний об’єкт, імовірно, воно пошкоджене.',
+        actionMissing:
+            'Перевірте ID і наведене вище налаштування. Якщо ціль перейменували або видалили, виберіть правильний об’єкт або відновіть його. Для навмисно віддаленої цілі спершу перевірте, чи підтримує це джерело віддалені посилання.',
+        meaningTypeConflict:
+            'Сканування знайшло об’єкт із цим ID, але його фактичний тип об’єкта ioBroker не відповідає жодному з очікуваних типів.',
+        actionTypeConflict:
+            'Порівняйте значення «Очікується» та «Знайдений тип». Якщо очікуваний тип правильний, виберіть об’єкт цього типу; якщо правильна ціль, перевірте налаштування джерела або тлумачення посилання.',
+        meaningDynamic:
+            'Це посилання створюється під час виконання або містить шаблон, який неможливо звести до одного фіксованого ID за збереженою конфігурацією. Це підказка статичної перевірки, а не автоматична помилка чи невдалий пошук об’єкта.',
+        actionDynamic:
+            'Якщо автоматизація або подання працює, зміни можуть бути непотрібні. Інакше перевірте вираз або значення під час виконання та вручну перевірте отриманий ID.',
+        meaningUnresolved:
+            'Refcheck не вдалося визначити або впевнено перевірити локальну ціль. Збережене значення може бути неповним, сумнівним або поза перевіреним деревом об’єктів; саме по собі це не доводить, що посилання пошкоджене.',
+        actionUnresolved:
+            'Перегляньте зазначене налаштування й охоплення джерела. Перевірте навмисні віддалені або необов’язкові посилання у відповідному джерелі. Якщо потрібна локальна ціль, задайте або виберіть явний ID і запустіть сканування ще раз.',
+        meaningInvalid:
+            'Парсер для цього джерела виявив некоректну або неповну конфігурацію посилання. Цей результат визначено не звичайною перевіркою існування цілі.',
+        actionInvalid:
+            'Перевірте зазначене поле й виправте його відповідно до налаштувань вихідного адаптера. Не створюйте ціль лише для зникнення результату; за наявності скористайтеся рекомендаціями для джерела.',
+        javascriptTargetUnconfigured: 'Ціль JavaScript не налаштована',
+        meaningJavascriptTargetUnconfigured:
+            'Цей виклик API JavaScript або Blockly не має явного ID точки даних, тому цільовий об’єкт відсутній.',
+        actionJavascriptTargetUnconfigured:
+            'Введіть потрібний ID точки даних у скрипті або блоці Blockly чи видаліть виклик, якщо він не має використовувати точку даних.',
+        aliasToAlias: 'Псевдонім вказує на інший псевдонім',
+        meaningAliasWithoutTarget:
+            'Поле цілі псевдоніма порожнє або непридатне. Для псевдоніма читання/запису може бракувати лише зазначеного напрямку; для цього запису немає придатної цілі для перевірки.',
+        actionAliasWithoutTarget:
+            'Налаштуйте потрібну ціль для напрямку, зазначеного в шляху (читання або запис). Якщо псевдонім не використовується, видаліть його замість призначення фіктивної цілі.',
+        meaningAliasToAlias:
+            'Налаштована ціль псевдоніма сама є іншим псевдонімом. Ця перевірка не підтримує зв’язки псевдонімів між собою.',
+        actionAliasToAlias:
+            'Спрямуйте псевдонім безпосередньо на потрібний об’єкт, який не є псевдонімом. Якщо ланцюжок навмисний, перевірте його підтримку у вашій версії контролера ioBroker.',
+        meaningAliasTargetMissing: 'Псевдонім існує, але Refcheck не знайшов налаштований цільовий стан.',
+        actionAliasTargetMissing:
+            'Перевірте ID цілі. Відновіть відсутній стан або скористайтеся дією «Виправити ціль псевдоніма», щоб вибрати наявний стан без псевдоніма.',
+        meaningYahkaUnbound:
+            'Цей перемикач Yahka не має активної прив’язки до стану ioBroker для характеристики On. Цільового ID для перевірки не було, тому ця підказка щодо налаштування не свідчить про відсутність об’єкта.',
+        actionYahkaUnbound:
+            'Якщо перемикач має відображати стан ioBroker або керувати ним, налаштуйте цей стан для характеристики On у Yahka. Якщо відсутність прив’язки навмисна, виправлення не потрібне.',
+        meaningYahkaTargetUnconfigured:
+            'Ця прив’язка Yahka не має придатного ID цілі, тому Refcheck не зміг знайти об’єкт ioBroker.',
+        actionYahkaTargetUnconfigured:
+            'Якщо ця характеристика має використовувати стан ioBroker, налаштуйте його ID у Yahka. Інакше змініть або вимкніть характеристику замість введення ID-заповнювача.',
+        location: 'Розташування',
+        aliasTarget: 'Ціль псевдоніма',
+        openScriptObject: 'Відкрити об’єкт скрипту в Admin',
+        openScriptsTab: 'Відкрити вкладку скриптів JavaScript в Admin',
+        openYahkaSettings: 'Відкрити налаштування Yahka в Admin',
+        openSourceSettings: 'Відкрити налаштування джерела в Admin',
+        openFindingObject: 'Відкрити проблемний об’єкт в Admin',
+        close: 'Закрити',
+        openFinding: 'Відкрити подробиці',
+        loadingMore: 'Завантаження…',
+        allLoaded: 'Усі результати завантажено',
+        selected: 'Вибраний екземпляр',
+        problem: 'Стан служби',
+        durationSeconds: 'с',
+        importOk: 'Профіль імпортовано.',
+        ignoreFailure: 'Не вдалося оновити стан ігнорування.',
+        exportFailure: 'Не вдалося завершити експорт, оскільки результати сканування змінилися або стався збій запиту.',
+        unknown: 'Невідомо',
+    },
+    'zh-cn': {
+        title: '引用检查',
+        subtitle: '查找并跟踪 ioBroker 系统中的失效引用。',
+        dashboard: '概览',
+        findings: '检查结果',
+        history: '历史记录',
+        profiles: '配置档案',
+        start: '开始扫描',
+        scanning: '正在扫描',
+        lastScan: '上次扫描',
+        coverage: '检查范围',
+        checked: '已检查的来源',
+        partialSources: '检查受限的来源',
+        issues: '检查结果',
+        sources: '来源',
+        recent: '最近的结果',
+        all: '查看所有结果',
+        noReport: '运行首次扫描以查看系统引用的健康状况。',
+        partial: '部分来源未能完成检查。请先查看检查范围，再解读结果。',
+        empty: '没有符合这些筛选条件的结果。',
+        search: '搜索 ID 或位置…',
+        source: '所有来源',
+        sourceName: '来源',
+        aliases: '别名',
+        generatedBlockly: '生成的 Blockly 代码',
+        outcome: '所有结果类型',
+        outcomeMenuLabel: '选择结果类型',
+        outcomeMenuHint: '可选择任意组合。不选择类型时会显示所有结果。',
+        outcomeSelectionClear: '所有结果类型',
+        status: '所有状态',
+        active: '活动',
+        inactive: '未活动',
+        stale: '已过期',
+        ignored: '已忽略',
+        missing: '目标缺失',
+        typeConflict: '类型冲突',
+        dynamic: '动态引用',
+        unresolved: '无法确定',
+        invalid: '无效引用',
+        aliasWithoutTarget: '别名没有目标',
+        yahkaWithoutBinding: 'Yahka 设备没有数据点绑定',
+        yahkaWithoutTarget: 'Yahka 绑定没有目标',
+        complete: '完整',
+        partialCoverage: '部分',
+        notInstalled: '未安装',
+        skipped: '已跳过',
+        error: '错误',
+        found: '条结果',
+        checkedSources: '个来源已检查',
+        details: '结果详情',
+        copy: '复制 ID',
+        copied: 'ID 已复制到剪贴板。',
+        copyFailed: '无法复制 ID。请在上方详情中手动选择并复制。',
+        repairAlias: '修复别名目标',
+        aliasPickerTitle: '选择别名目标',
+        aliasRepairLoading: '正在加载数据点…',
+        aliasRepairSaving: '正在更新别名目标…',
+        aliasRepairSuccess: '别名目标已更新。已开始新的扫描。',
+        aliasRepairStale: '别名或扫描结果已更改。请刷新结果并重试。',
+        aliasPickerFailure:
+            '无法打开 Admin 对象选择器。请刷新 Refcheck 标签页；若问题仍然存在，请在浏览器控制台中检查选择器资源错误。',
+        aliasRepairFailure: '无法保存别名目标。请确认目标是一个现有的非别名状态，然后刷新并重试。',
+        aliasRepairForbidden: 'Admin 拒绝了保存操作。请使用管理员帐户登录后重试。',
+        aliasRepairOffline: 'Admin 连接或 Refcheck 实例不可用。请刷新 Admin 并确认 Refcheck 正在运行。',
+        aliasRepairTargetInvalid: '所选目标不是现有的非别名状态。请选择有效状态并重试。',
+        sourceLine: '显示源代码行',
+        sourceLineReload: '刷新源代码行',
+        sourceLineTitle: 'JavaScript 源代码行',
+        sourceLineNumber: '行',
+        sourceLineLoading: '正在加载源代码行…',
+        sourceLineUnavailable: '源代码行不可用，或脚本在本次扫描后已更改。',
+        sourceLineTruncated: '显示的代码行已缩短。',
+        sourceLineBlockly: 'Blockly 行号对应生成的 JavaScript 代码。',
+        ignore: '忽略结果',
+        unignore: '取消忽略',
+        export: '导出 JSON',
+        retry: '重试',
+        incomparable: '没有可比较的上次扫描',
+        offline: '没有可用的 Refcheck 实例。请在 ioBroker Admin 中选择或启动一个实例。',
+        acl: '访问被拒绝。请在 ioBroker Admin 中启用身份验证并以管理员身份登录。',
+        failed: '请求失败，请重试。',
+        loading: '正在加载 Refcheck…',
+        started: '扫描已开始。',
+        already: '扫描已在运行。',
+        since: '开始时间',
+        duration: '持续时间',
+        new: '新增',
+        resolved: '已解决',
+        historyEmpty: '已完成的扫描会显示在这里。',
+        profilesEmpty: '没有可用的配置档案信息。',
+        builtIn: '内置来源',
+        automatic: '自动发现的适配器配置档案',
+        automaticProfilesEmpty: '没有已安装的适配器提供 Refcheck 配置档案。',
+        custom: '自定义配置档案',
+        profileImport: '导入配置档案',
+        exportProfile: '导出配置档案',
+        profileError: '无法导入配置档案。',
+        enabled: '已启用',
+        disabled: '已禁用',
+        settings: '选择实例',
+        disabledInstance: '已禁用',
+        noFindings: '此报告中没有检查结果。',
+        scanError: '上次扫描报告了错误。',
+        download: '下载报告',
+        instance: '实例',
+        kind: '引用',
+        usage: '用途',
+        expected: '预期类型',
+        actualType: '找到的类型',
+        meaningTitle: '这是什么意思？',
+        actionTitle: '我可以怎么做？',
+        meaningMissing: '扫描时未找到具有此 ID 的对象。如果此活动引用应指向本地对象，则它可能已失效。',
+        actionMissing:
+            '请检查上方显示的 ID 和设置。如果目标已重命名或删除，请选择正确对象或将其恢复。若目标本来就是远程目标，请先确认此来源支持远程引用。',
+        meaningTypeConflict: '扫描找到了具有此 ID 的对象，但其实际 ioBroker 对象类型与所有预期类型都不匹配。',
+        actionTypeConflict:
+            '比较“预期类型”和“找到的类型”。如果预期类型正确，请选择该类型的对象；如果目标正确，请检查来源设置或引用的解析是否正确。',
+        meaningDynamic:
+            '此引用在运行时生成，或包含无法根据已保存配置还原为单一固定 ID 的占位符。这是静态检查提示，并不自动表示错误，也不代表对象查找失败。',
+        actionDynamic: '如果自动化或视图运行正常，可能无需更改。否则请检查表达式或运行时值，并手动确认生成的 ID。',
+        meaningUnresolved:
+            'Refcheck 无法确定或可靠验证本地目标。保存的值可能不完整、不确定，或位于已检查对象树之外；这本身并不能证明引用已失效。',
+        actionUnresolved:
+            '请检查所示设置和来源检查范围。在相应来源中验证有意配置的远程或可选引用。如果需要本地目标，请提供或选择明确的 ID，然后重新扫描。',
+        meaningInvalid: '来源专用解析器识别到无效或不完整的引用配置。此结果不是通过常规目标存在性查询分类得出的。',
+        actionInvalid:
+            '请检查所示字段，并按照来源适配器的配置进行修正。不要仅为消除此结果而创建目标；如有来源专用指导，请按其操作。',
+        javascriptTargetUnconfigured: '未配置 JavaScript 目标',
+        meaningJavascriptTargetUnconfigured:
+            '此 JavaScript 或 Blockly API 调用没有明确的数据点 ID，因此没有可检查的目标对象。',
+        actionJavascriptTargetUnconfigured:
+            '请在脚本或 Blockly 块中填写所需的数据点 ID；如果此调用不应指向数据点，请将其移除。',
+        aliasToAlias: '别名指向另一个别名',
+        meaningAliasWithoutTarget:
+            '此处显示的别名目标字段为空或不可用。对于读写别名，可能仅缺少所示方向；此条目没有可供检查的有效目标。',
+        actionAliasWithoutTarget:
+            '请为路径中所示方向（读取或写入）配置目标。如果别名未使用，请删除它，而不要指定虚假目标。',
+        meaningAliasToAlias: '配置的别名目标本身是另一个别名。此检查不支持别名指向别名的链接。',
+        actionAliasToAlias:
+            '请让别名直接指向所需的非别名对象。如果此链路是有意配置的，请确认当前 ioBroker 控制器版本是否支持。',
+        meaningAliasTargetMissing: '别名本身存在，但 Refcheck 找不到配置的目标状态。',
+        actionAliasTargetMissing: '请检查目标 ID。恢复缺失状态，或使用“修复别名目标”选择一个现有的非别名状态。',
+        meaningYahkaUnbound:
+            '此 Yahka 开关的 On 特征没有活动的 ioBroker 状态绑定。没有可检查的目标 ID，因此此配置提示并不表示对象缺失。',
+        actionYahkaUnbound:
+            '如果开关应反映或控制 ioBroker 状态，请在 Yahka 中为 On 特征配置该状态。如果不绑定是有意为之，则无需修复。',
+        meaningYahkaTargetUnconfigured: '此 Yahka 绑定没有可用的目标 ID，因此 Refcheck 无法查找 ioBroker 对象。',
+        actionYahkaTargetUnconfigured:
+            '如果此特征应使用 ioBroker 状态，请在 Yahka 中配置其状态 ID。否则请调整或禁用此特征，不要输入占位 ID。',
+        location: '位置',
+        aliasTarget: '别名目标',
+        openScriptObject: '在 Admin 中打开脚本对象',
+        openScriptsTab: '在 Admin 中打开 JavaScript 脚本标签页',
+        openYahkaSettings: '在 Admin 中打开 Yahka 设置',
+        openSourceSettings: '在 Admin 中打开来源设置',
+        openFindingObject: '在 Admin 中打开问题对象',
+        close: '关闭',
+        openFinding: '打开详情',
+        loadingMore: '正在加载更多…',
+        allLoaded: '已加载所有结果',
+        selected: '所选实例',
+        problem: '服务状态',
+        durationSeconds: '秒',
+        importOk: '配置档案已导入。',
+        ignoreFailure: '无法更新忽略状态。',
+        exportFailure: '扫描结果已更改或请求失败，无法完成导出。',
+        unknown: '未知',
+    },
 };
 const SOURCES = ['javascript', 'vis-2', 'text2command', 'matter', 'iot', 'yahka', 'alexa2', 'echarts', 'alias'];
 const OUTCOMES: Outcome[] = ['missing', 'type-conflict', 'dynamic', 'unresolved', 'invalid'];
 const RESULT_LIMIT = 100;
 const app = document.getElementById('app')!;
 const preview = window.REFCHECK_PREVIEW_FIXTURES === true;
-let lang = (navigator.language || 'en').toLowerCase().startsWith('de') ? 'de' : 'en';
+function languageKey(language: string): ioBroker.Languages {
+    const normalized = language.toLowerCase();
+    const key = normalized.startsWith('zh') ? 'zh-cn' : normalized.slice(0, 2);
+    return (TEXT[key] ? key : 'en') as ioBroker.Languages;
+}
+let lang = languageKey(navigator.language || 'en');
 let instances: Instance[] = [];
 let selected = '';
 let connection: AdminConnection | undefined;
@@ -600,9 +2235,6 @@ function findingGuidance(f: Finding): { meaning: string; action: string } {
     const [meaning, action] = findingGuidanceKeys(f);
     return { meaning: t(meaning), action: t(action) };
 }
-function findingId(f: Finding): string {
-    return f.targetId || (f.kind === 'alias-target-unconfigured' ? (f.location.objectId ?? '') : '');
-}
 function aliasRepairable(f: Finding): boolean {
     const path = f.location.path;
     return (
@@ -662,7 +2294,7 @@ function where(f: Finding): string {
             f.location.widget,
             f.location.objectId,
             f.location.file,
-            f.location.line ? `${lang === 'de' ? 'Zeile' : 'line'} ${f.location.line}` : '',
+            f.location.line ? `${t('sourceLineNumber')} ${f.location.line}` : '',
         ]
             .filter(Boolean)
             .join(' · ') || f.sourceId
@@ -797,7 +2429,9 @@ function renderDashboard(): string {
     }
     const limited = r.sources.filter(s => s.coverage !== 'complete').length;
     const diagnostics = r.sources.flatMap(source =>
-        source.diagnostics.map(diagnostic => `${source.instanceId || source.sourceId}: ${diagnostic.code}`),
+        source.diagnostics.map(diagnostic =>
+            formatCoverageDiagnostic(source.instanceId || source.sourceId, diagnostic),
+        ),
     );
     return `${r.coverage !== 'complete' ? `<div class="alert">${esc(t('partial'))}</div>` : ''}<div class="grid"><section class="card"><div class="card-heading"><h3>${esc(t('sources'))}</h3>${coverageBadge(r.coverage)}</div><div class="stats"><div class="stat"><strong>${esc(String(r.count))}</strong><span>${esc(t('issues'))}</span></div><div class="stat"><strong>${esc(String(r.sources.filter(s => s.coverage === 'complete').length))}/${r.sources.length}</strong><span>${esc(t('checked'))}</span></div><div class="stat"><strong>${esc(String(limited))}</strong><span>${esc(t('partialSources'))}</span></div></div><div class="source-list">${r.sources.map(s => `<div class="source" title="${esc(s.instanceId)}"><span class="dot ${s.coverage === 'complete' ? 'good' : s.coverage === 'error' ? 'bad' : 'warn'}" aria-hidden="true"></span><span class="source-name">${esc(s.sourceId)}</span>${coverageBadge(s.coverage)}</div>`).join('')}</div>${diagnostics.length ? `<details class="coverage-details"><summary>${esc(t('coverage'))}</summary><ul>${diagnostics.map(detail => `<li>${esc(detail)}</li>`).join('')}</ul></details>` : ''}</section><section class="card"><div class="card-heading"><h3>${esc(t('recent'))}</h3><button class="button button-quiet" data-view="findings">${esc(t('all'))}</button></div><div class="finding-list">${renderFindingList(items.slice(0, 5))}</div></section></div>`;
 }
@@ -911,6 +2545,12 @@ function renderModal(f: Finding): string {
         ]
             .filter(Boolean)
             .join(' · ') || '—';
+    const secondary = findingSecondaryField(f);
+    const secondaryValue =
+        secondary.label === 'aliasTarget'
+            ? [secondary.value, loc.path && JSON.stringify(loc.path)].filter(Boolean).join(' · ')
+            : location;
+    const destination = findingAdminDestination(f);
     return `<div class="modal-backdrop" data-action="backdrop">
         <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
             <div class="dialog-header">
@@ -924,14 +2564,14 @@ function renderModal(f: Finding): string {
             <dl class="detail-grid">
                 <dt>ID</dt><dd class="code">${esc(findingId(f) || '—')}</dd>
                 <dt>${esc(t('sourceName'))}</dt><dd>${esc(findingSource(f))}${f.instanceId ? ` (${esc(f.instanceId)})` : ''}</dd>
-                <dt>${esc(t('location'))}</dt><dd>${esc(location)}</dd>
+                <dt>${esc(t(secondary.label))}</dt><dd>${esc(secondaryValue)}</dd>
                 <dt>${esc(t('expected'))}</dt><dd>${esc(f.expected.join(', ') || '—')}</dd>
                 ${f.actualType ? `<dt>${esc(t('actualType'))}</dt><dd>${esc(f.actualType)}</dd>` : ''}
                 <dt>${esc(t('usage'))}</dt><dd>${esc(f.usage)}</dd>
                 <dt>${esc(t('kind'))}</dt><dd>${esc(f.kind === 'javascript-target-unconfigured' ? t('javascriptTargetUnconfigured') : f.kind)}</dd>
             </dl>
             ${renderSourceLine(f)}
-            <div class="toolbar">${aliasRepairable(f) ? `<button class="button button-secondary" id="repairAliasTarget" data-action="repairAlias" ${currentStatus.running || aliasRepairStatus === 'aliasRepairLoading' || aliasRepairStatus === 'aliasRepairSaving' ? 'disabled' : ''}>${esc(t('repairAlias'))}</button>` : ''}${findingId(f) ? `<button class="button button-secondary" id="copyFindingId" data-action="copy">${esc(t('copy'))}</button>` : ''}<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button></div>
+            <div class="toolbar">${destination ? `<button class="button button-secondary" data-action="adminDestination">${esc(t(destination.label))}</button>` : ''}${aliasRepairable(f) ? `<button class="button button-secondary" id="repairAliasTarget" data-action="repairAlias" ${currentStatus.running || aliasRepairStatus === 'aliasRepairLoading' || aliasRepairStatus === 'aliasRepairSaving' ? 'disabled' : ''}>${esc(t('repairAlias'))}</button>` : ''}${findingId(f) ? `<button class="button button-secondary" id="copyFindingId" data-action="copy">${esc(t('copy'))}</button>` : ''}<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button></div>
             ${aliasRepairStatus ? `<p class="copy-status ${aliasRepairError ? 'failure' : ''}" role="${aliasRepairError ? 'alert' : 'status'}">${esc(t(aliasRepairStatus))}</p>` : ''}
             ${copyStatus ? `<p class="copy-status ${copyStatus}" role="${copyStatus === 'failure' ? 'alert' : 'status'}">${esc(t(copyStatus === 'success' ? 'copied' : 'copyFailed'))}</p>` : ''}
         </section>
@@ -1203,7 +2843,7 @@ async function openAliasPicker(finding: Finding): Promise<void> {
         openAliasTargetPicker({
             connection: adminConnection,
             currentId,
-            lang: lang === 'de' ? 'de' : 'en',
+            lang,
             title: t('aliasPickerTitle'),
             isSelectable: (selection, objects) => {
                 const ids = Array.isArray(selection) ? selection : [selection];
@@ -1291,6 +2931,17 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
     }
     if (name === 'repairAlias' && modalFinding) {
         await openAliasPicker(modalFinding);
+        return;
+    }
+    if (name === 'adminDestination' && modalFinding) {
+        const destination = findingAdminDestination(modalFinding);
+        if (destination) {
+            try {
+                window.parent.location.hash = destination.hash;
+            } catch {
+                return;
+            }
+        }
         return;
     }
     if (name === 'sourceLine' && modalFinding) {
@@ -1575,7 +3226,7 @@ async function discoverInstances(): Promise<void> {
         callbackTimeout: 8000,
         doNotLoadAllObjects: true,
         onLanguage: language => {
-            lang = language === 'de' ? 'de' : 'en';
+            lang = languageKey(language);
             document.documentElement.lang = lang;
         },
     });

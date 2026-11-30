@@ -170,10 +170,15 @@ export function validateProfile(input: unknown): Profile {
             };
             break;
         }
-        case 'states':
+        case 'states': {
             ownKeys(rawCollection, ['type', 'ids'], 'collection');
-            collection = { type: 'states', ids: idArray(rawCollection.ids, 'collection.ids', MAX_LIST_ITEMS) };
+            const ids = idArray(rawCollection.ids, 'collection.ids', MAX_LIST_ITEMS);
+            if (ids.some(id => id.split('.').some(segment => SECRET_FIELD.test(segment)))) {
+                fail('collection.ids', 'must not select secret-like state IDs');
+            }
+            collection = { type: 'states', ids };
             break;
+        }
         case 'files': {
             ownKeys(rawCollection, ['type', 'files'], 'collection');
             const files = idArray(

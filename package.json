@@ -4,7 +4,7 @@
     "description": "Find missing ioBroker references in stored configurations",
     "author": {
         "name": "Voodoo2man",
-        "email": "62031459+Voodoo2man@users.noreply.github.com"
+        "email": "Voodoo2man@outlook.de"
     },
     "contributors": [],
     "homepage": "https://github.com/Voodoo2man/ioBroker.refcheck",
@@ -50,12 +50,18 @@
         "react": "19.3.1",
         "react-dom": "19.3.1"
     },
+    "overrides": {
+        "glob": "^14.0.7",
+        "mocha": {
+            "minimatch": "^11.0.9"
+        }
+    },
     "main": "build/main.js",
     "files": [
         "admin/",
         "build/",
         "profiles/",
-        "docs/sources.md",
+        "doc/",
         "io-package.json",
         "LICENSE"
     ],

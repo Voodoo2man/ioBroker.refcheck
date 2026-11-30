@@ -3,6 +3,14 @@ import type { Candidate, Diagnostic, Extraction, Source, TargetType, Usage } fro
 import { diagnostic, enabled, isRecord, makeCandidate, type Obj } from './shared';
 
 const sourceId = 'javascript';
+const MAX_SCRIPT_SOURCE_BYTES = 2 * 1024 * 1024;
+const MAX_TOTAL_SCRIPT_SOURCE_BYTES = 8 * 1024 * 1024;
+const MAX_JAVASCRIPT_CANDIDATES = 80_000;
+interface JavascriptBudget {
+    parsedSourceBytes: number;
+    candidateCount: number;
+    candidateLimitReached: boolean;
+}
 const stateRead = new Set([
     'getState',
     'getStateAsync',
@@ -253,13 +261,23 @@ function resolvedId(id: string, api: string, instance: string): string {
     return id;
 }
 
-function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
+function extractJavascript(instanceId: string, objects: Obj[], budget: JavascriptBudget): Extraction {
     const candidates: Candidate[] = [];
     const diagnostics: Diagnostic[] = [];
     let coverage: Extraction['coverage'] = 'complete';
+    const addDiagnosticOnce = (code: string): void => {
+        if (!diagnostics.some(item => item.code === code)) {
+            diagnostics.push(diagnostic(code));
+        }
+    };
     for (const obj of objects) {
         if (obj.type !== 'script' || !obj._id.startsWith('script.js.') || typeof obj.common?.source !== 'string') {
             continue;
+        }
+        if (budget.candidateLimitReached) {
+            coverage = 'partial';
+            addDiagnosticOnce('candidate-limit');
+            break;
         }
         const native = isRecord(obj.native) ? obj.native : {};
         if (native.protected) {
@@ -268,6 +286,19 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
             continue;
         }
         const text = obj.common.source;
+        const remainingSourceBytes = MAX_TOTAL_SCRIPT_SOURCE_BYTES - budget.parsedSourceBytes;
+        if (text.length > MAX_SCRIPT_SOURCE_BYTES || text.length > remainingSourceBytes) {
+            coverage = 'partial';
+            addDiagnosticOnce('script-byte-limit');
+            continue;
+        }
+        const sourceBytes = Buffer.byteLength(text, 'utf8');
+        if (sourceBytes > MAX_SCRIPT_SOURCE_BYTES || sourceBytes > remainingSourceBytes) {
+            coverage = 'partial';
+            addDiagnosticOnce('script-byte-limit');
+            continue;
+        }
+        budget.parsedSourceBytes += sourceBytes;
         const isBlockly = obj.common.engineType === 'Blockly';
         const code = isBlockly ? text.replace(/\n\/\/[^\n]*$/, '') : text;
         const sf = ts.createSourceFile(obj._id, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -294,6 +325,16 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
             ts.forEachChild(node, findCreated);
         };
         findCreated(sf);
+        const reserveCandidate = (): boolean => {
+            if (budget.candidateCount >= MAX_JAVASCRIPT_CANDIDATES) {
+                budget.candidateLimitReached = true;
+                coverage = 'partial';
+                addDiagnosticOnce('candidate-limit');
+                return false;
+            }
+            budget.candidateCount++;
+            return true;
+        };
         const add = (
             id: string,
             node: ts.Node,
@@ -302,8 +343,11 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
             kind: string,
             uncertain = false,
         ): void => {
+            if (budget.candidateLimitReached) {
+                return;
+            }
             const targetId = resolvedId(id, kind, instanceId);
-            if (createdIds.has(targetId)) {
+            if (createdIds.has(targetId) || !reserveCandidate()) {
                 return;
             }
             const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
@@ -326,6 +370,9 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
             );
         };
         const addUnconfigured = (node: ts.Node, expected: readonly TargetType[], usage: Usage): void => {
+            if (budget.candidateLimitReached || !reserveCandidate()) {
+                return;
+            }
             const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
             candidates.push(
                 makeCandidate(
@@ -346,6 +393,9 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
             );
         };
         const visit = (n: ts.Node): void => {
+            if (budget.candidateLimitReached) {
+                return;
+            }
             if (ts.isCallExpression(n)) {
                 const name = methodName(n);
                 if (name && isSandboxCall(n, name) && !isShadowed(name, n)) {
@@ -379,9 +429,15 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
                             const result = getIds(locationExpr);
                             for (const item of result.ids) {
                                 add(item.id, item.node, ['state'], 'read', name);
+                                if (budget.candidateLimitReached) {
+                                    break;
+                                }
                             }
                             for (const node of result.unconfigured) {
                                 addUnconfigured(node, ['state'], 'read');
+                                if (budget.candidateLimitReached) {
+                                    break;
+                                }
                             }
                             if (!result.ids.length && !result.unconfigured.length && !result.hasDynamic) {
                                 addUnconfigured(locationExpr, ['state'], 'read');
@@ -407,9 +463,15 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
                             const result = getIds(locationExpr);
                             for (const item of result.ids) {
                                 add(item.id, item.node, expected, usage, name);
+                                if (budget.candidateLimitReached) {
+                                    break;
+                                }
                             }
                             for (const node of result.unconfigured) {
                                 addUnconfigured(node, expected, usage);
+                                if (budget.candidateLimitReached) {
+                                    break;
+                                }
                             }
                             if (
                                 !result.ids.length &&
@@ -423,7 +485,9 @@ function extractJavascript(instanceId: string, objects: Obj[]): Extraction {
                     }
                 }
             }
-            ts.forEachChild(n, visit);
+            if (!budget.candidateLimitReached) {
+                ts.forEachChild(n, visit);
+            }
         };
         visit(sf);
     }
@@ -464,6 +528,7 @@ export const javascriptSource: Source = {
             }
             return;
         }
+        const budget: JavascriptBudget = { parsedSourceBytes: 0, candidateCount: 0, candidateLimitReached: false };
         for (const instance of activeInstances) {
             if (ctx.signal.aborted) {
                 return;
@@ -482,7 +547,7 @@ export const javascriptSource: Source = {
                 );
             });
             try {
-                yield extractJavascript(instanceId, eligible);
+                yield extractJavascript(instanceId, eligible, budget);
             } catch {
                 yield {
                     instanceId,

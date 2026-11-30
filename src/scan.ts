@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import type { Candidate, Coverage, Finding, FindingKind, Report, ScanContext, Source, SourceReport } from './model';
 
 const BATCH_SIZE = 32;
-const MAX_CANDIDATES_PER_SOURCE = 20_000;
-const MAX_CANDIDATES_TOTAL = 50_000;
+const MAX_CANDIDATES_PER_SOURCE = 80_000;
+const MAX_CANDIDATES_TOTAL = 200_000;
 const MAX_LOOKUPS_TOTAL = 50_000;
 const MAX_FINDINGS = 50_000;
 function stableKey(candidate: Candidate): string {
@@ -156,7 +156,17 @@ export async function scan(
                     instanceId: extraction.instanceId,
                     coverage: extraction.coverage,
                     checked: 0,
-                    diagnostics: [...extraction.diagnostics].map(({ code }) => ({ code: sanitizeCode(code) })),
+                    diagnostics: [...extraction.diagnostics].map(({ code, location }) => ({
+                        code: sanitizeCode(code),
+                        ...(source.id === 'yahka' && location
+                            ? {
+                                  location: {
+                                      ...(location.path ? { path: location.path } : {}),
+                                      ...(location.label ? { label: location.label } : {}),
+                                  },
+                              }
+                            : {}),
+                    })),
                 };
                 sourceReports.push(report);
                 completeness.set(scopeKey(source.id, extraction.instanceId), extraction.coverage);

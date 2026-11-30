@@ -84,6 +84,21 @@ function isSwitchOn(service: any, characteristic: any): boolean {
     return /(?:switch|00000049(?:-|$))/.test(serviceName) && /(?:\bon\b|00000025(?:-|$))/.test(characteristicName);
 }
 
+function yahkaName(value: any, fallback: string): string {
+    const name = typeof value.name === 'string' ? value.name.trim() : '';
+    const type = typeof value.type === 'string' ? value.type.trim() : '';
+    return name || type || fallback;
+}
+
+function yahkaContextLabel(device: any, service?: any, characteristic?: any, fn?: string): string {
+    return [
+        yahkaName(device, 'device'),
+        ...(service ? [yahkaName(service, 'service')] : []),
+        ...(characteristic ? [yahkaName(characteristic, 'characteristic')] : []),
+        ...(fn ? [fn] : []),
+    ].join(' / ');
+}
+
 function inspectTree(
     tree: any,
     prefix: (string | number)[],
@@ -108,7 +123,7 @@ function inspectTree(
         if (device.enabled !== true) {
             diagnostics.push({
                 code: 'unknown-yahka-device-enabled',
-                location: { objectId: owner?._id, path: [...devicePath, 'enabled'] },
+                location: { objectId: owner?._id, path: [...devicePath, 'enabled'], label: yahkaContextLabel(device) },
             });
             return;
         }
@@ -118,7 +133,11 @@ function inspectTree(
         if (!Array.isArray(device.services)) {
             diagnostics.push({
                 code: 'malformed-yahka-services',
-                location: { objectId: owner?._id, path: [...devicePath, 'services'] },
+                location: {
+                    objectId: owner?._id,
+                    path: [...devicePath, 'services'],
+                    label: yahkaContextLabel(device),
+                },
             });
             return;
         }
@@ -129,7 +148,7 @@ function inspectTree(
             if (!isRecord(service)) {
                 diagnostics.push({
                     code: 'malformed-yahka-service',
-                    location: { objectId: owner?._id, path: servicePath },
+                    location: { objectId: owner?._id, path: servicePath, label: yahkaContextLabel(device) },
                 });
                 return;
             }
@@ -139,14 +158,22 @@ function inspectTree(
             if (service.enabled !== undefined && service.enabled !== true) {
                 diagnostics.push({
                     code: 'unknown-yahka-service-enabled',
-                    location: { objectId: owner?._id, path: [...servicePath, 'enabled'] },
+                    location: {
+                        objectId: owner?._id,
+                        path: [...servicePath, 'enabled'],
+                        label: yahkaContextLabel(device, service),
+                    },
                 });
                 return;
             }
             if (!Array.isArray(service.characteristics)) {
                 diagnostics.push({
                     code: 'malformed-yahka-characteristics',
-                    location: { objectId: owner?._id, path: [...servicePath, 'characteristics'] },
+                    location: {
+                        objectId: owner?._id,
+                        path: [...servicePath, 'characteristics'],
+                        label: yahkaContextLabel(device, service),
+                    },
                 });
                 return;
             }
@@ -155,7 +182,11 @@ function inspectTree(
                 if (!isRecord(characteristic)) {
                     diagnostics.push({
                         code: 'malformed-yahka-characteristic',
-                        location: { objectId: owner?._id, path: characteristicPath },
+                        location: {
+                            objectId: owner?._id,
+                            path: characteristicPath,
+                            label: yahkaContextLabel(device, service),
+                        },
                     });
                     return;
                 }
@@ -175,7 +206,11 @@ function inspectTree(
                 if (characteristic.enabled !== false && fn !== undefined && !supported) {
                     diagnostics.push({
                         code: 'unsupported-yahka-function',
-                        location: { objectId: owner?._id, path: [...characteristicPath, 'inOutFunction'] },
+                        location: {
+                            objectId: owner?._id,
+                            path: [...characteristicPath, 'inOutFunction'],
+                            label: yahkaContextLabel(device, service, characteristic),
+                        },
                     });
                     return;
                 }
@@ -189,7 +224,11 @@ function inspectTree(
                 if (characteristic.enabled !== true) {
                     diagnostics.push({
                         code: 'unknown-yahka-characteristic-enabled',
-                        location: { objectId: owner?._id, path: [...characteristicPath, 'enabled'] },
+                        location: {
+                            objectId: owner?._id,
+                            path: [...characteristicPath, 'enabled'],
+                            label: yahkaContextLabel(device, service, characteristic),
+                        },
                     });
                     return;
                 }
@@ -199,7 +238,11 @@ function inspectTree(
                 if (typeof fn !== 'string') {
                     diagnostics.push({
                         code: 'missing-yahka-function',
-                        location: { objectId: owner?._id, path: [...characteristicPath, 'inOutFunction'] },
+                        location: {
+                            objectId: owner?._id,
+                            path: [...characteristicPath, 'inOutFunction'],
+                            label: yahkaContextLabel(device, service, characteristic),
+                        },
                     });
                     return;
                 }
@@ -218,7 +261,7 @@ function inspectTree(
                                 {
                                     objectId: owner?._id,
                                     path: parameterPath,
-                                    label: `${String(device.name ?? device.type ?? 'device')} / ${String(service.name ?? service.type ?? 'service')} / ${String(characteristic.name ?? characteristic.type ?? 'characteristic')} / ${fn}`,
+                                    label: yahkaContextLabel(device, service, characteristic, fn),
                                 },
                                 { invalid: true },
                             ),
@@ -226,7 +269,11 @@ function inspectTree(
                     } else {
                         diagnostics.push({
                             code: 'malformed-yahka-parameters',
-                            location: { objectId: owner?._id, path: parameterPath },
+                            location: {
+                                objectId: owner?._id,
+                                path: parameterPath,
+                                label: yahkaContextLabel(device, service, characteristic),
+                            },
                         });
                     }
                     return;
@@ -237,7 +284,7 @@ function inspectTree(
                         makeCandidate('yahka', instanceId, item.id, ['state'], item.usage, 'yahka-binding', {
                             objectId: owner?._id,
                             path: item.path,
-                            label: `${String(device.name ?? device.type ?? 'device')} / ${String(service.name ?? service.type ?? 'service')} / ${String(characteristic.name ?? characteristic.type ?? 'characteristic')} / ${fn}`,
+                            label: yahkaContextLabel(device, service, characteristic, fn),
                         }),
                     );
                 }
@@ -248,7 +295,7 @@ function inspectTree(
                 makeCandidate('yahka', instanceId, '', ['state'], 'link', 'yahka-device-unbound', {
                     objectId: owner?._id,
                     path: devicePath,
-                    label: String(device.name ?? device.type ?? 'device'),
+                    label: yahkaName(device, 'device'),
                 }),
             );
         }

@@ -276,6 +276,26 @@ void test('validates declarative profiles and extracts only namespace-scoped con
     );
 });
 
+void test('rejects secret-like state profile IDs while accepting ordinary state IDs', () => {
+    const profile = {
+        id: 'state-profile',
+        version: 1,
+        adapter: 'samplelamp',
+        rules: [{ id: 'target', path: ['value'], format: 'id', expected: ['state'] }],
+    };
+    const valid = validateProfile({
+        ...profile,
+        collection: { type: 'states', ids: ['temperature', 'sensor.current'] },
+    });
+    assert.deepEqual(valid.collection, { type: 'states', ids: ['temperature', 'sensor.current'] });
+    for (const id of ['credentials.apiToken', 'system.auth.password', 'privateKey']) {
+        assert.throws(
+            () => validateProfile({ ...profile, collection: { type: 'states', ids: [id] } }),
+            /Invalid profile collection\.ids: must not select secret-like state IDs/,
+        );
+    }
+});
+
 void test('reports source exceptions without leaking the exception text', async () => {
     const broken: Source = {
         id: 'broken',
@@ -316,7 +336,7 @@ void test('reports aggregate partial when one source fails but another is usable
 });
 
 void test('bounds source candidates and object lookups with visible partial coverage', async () => {
-    const candidates = Array.from({ length: 20_001 }, (_, index) => candidate(`exists.${index}`));
+    const candidates = Array.from({ length: 80_001 }, (_, index) => candidate(`exists.${index}`));
     let lookups = 0;
     const report = await scan(
         context(
@@ -330,9 +350,48 @@ void test('bounds source candidates and object lookups with visible partial cove
         ),
         [source([{ instanceId: 'fixture.0', coverage: 'complete', candidates }])],
     );
-    assert.equal(lookups, 20_000);
+    assert.equal(lookups, 50_000);
+    assert.equal(report.sources[0].checked, 50_000);
     assert.equal(report.sources[0].coverage, 'partial');
     assert.ok(report.sources[0].diagnostics.some(item => item.code === 'candidate-limit'));
+    assert.ok(report.sources[0].diagnostics.some(item => item.code === 'lookup-limit'));
+});
+
+void test('applies the expanded per-source and total candidate budgets', async () => {
+    const candidatesFor = (sourceId: string, count: number): Source => {
+        const instanceId = `${sourceId}.0`;
+        const repeatedCandidate = candidate('exists.id', { sourceId, instanceId });
+        return {
+            id: sourceId,
+            async *collect() {
+                yield {
+                    instanceId,
+                    coverage: 'complete' as const,
+                    candidates: Array.from({ length: count }, () => repeatedCandidate),
+                    diagnostics: [],
+                };
+            },
+        };
+    };
+    const report = await scan(context({ 'exists.id': { type: 'state' } }), [
+        candidatesFor('javascript', 80_001),
+        candidatesFor('other', 80_000),
+        candidatesFor('third', 80_000),
+    ]);
+
+    assert.deepEqual(
+        report.sources.map(({ sourceId, checked, coverage, diagnostics }) => ({
+            sourceId,
+            checked,
+            coverage,
+            diagnosticCodes: diagnostics.map(item => item.code),
+        })),
+        [
+            { sourceId: 'javascript', checked: 80_000, coverage: 'partial', diagnosticCodes: ['candidate-limit'] },
+            { sourceId: 'other', checked: 80_000, coverage: 'complete', diagnosticCodes: [] },
+            { sourceId: 'third', checked: 40_000, coverage: 'partial', diagnosticCodes: ['candidate-limit'] },
+        ],
+    );
 });
 
 void test('preserves exact array indices and marks malformed list entries as partial', async () => {

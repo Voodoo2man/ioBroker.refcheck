@@ -77,6 +77,12 @@ async function collect(source: Source, ctx: ScanContext): Promise<Extraction[]> 
     }
     return out;
 }
+function javascriptScript(id: string, instanceId: string, source: string): ioBroker.Object {
+    return fixtureObject(
+        { _id: id, common: { source, engine: `system.adapter.${instanceId}`, enabled: true }, native: {} },
+        'script',
+    );
+}
 
 void test('registers all nine stable builtin source ids', () => {
     assert.deepEqual(
@@ -107,6 +113,88 @@ void test('JavaScript parses literal API references, preserves inactive scripts 
         false,
     );
     assert.ok(refs.every(ref => ref.inactive === true));
+});
+
+void test('JavaScript skips oversized UTF-8 scripts before parsing and reports sanitized partial coverage', async () => {
+    const source = `getState('demo.0.skipped');\n//${'é'.repeat(1024 * 1024)}`;
+    assert.ok(source.length < 2 * 1024 * 1024);
+    assert.ok(Buffer.byteLength(source, 'utf8') > 2 * 1024 * 1024);
+    const script = javascriptScript('script.js.large', 'javascript.0', source);
+    const ctx = context({ instances: ['javascript.0'], objects: [script] });
+    const [extraction] = await collect(javascriptSource, ctx);
+
+    assert.equal(extraction.coverage, 'partial');
+    assert.deepEqual(extraction.candidates, []);
+    assert.deepEqual(
+        extraction.diagnostics.map(item => item.code),
+        ['script-byte-limit'],
+    );
+
+    const report = await scan(ctx, [javascriptSource]);
+    assert.equal(report.coverage, 'partial');
+    assert.equal(report.sources[0].coverage, 'partial');
+    assert.deepEqual(report.sources[0].diagnostics, [{ code: 'script-byte-limit' }]);
+    assert.deepEqual(report.findings, []);
+});
+
+void test('JavaScript applies an aggregate source budget across instances and retains earlier candidates', async () => {
+    const padding = 'x'.repeat(2000 * 1024);
+    const scripts = [
+        ...Array.from({ length: 4 }, (_, index) =>
+            javascriptScript(
+                `script.js.first${index}`,
+                'javascript.0',
+                `getState('demo.0.kept${index}');\n//${padding}`,
+            ),
+        ),
+        javascriptScript('script.js.second', 'javascript.1', `getState('demo.0.skipped');\n//${padding}`),
+    ];
+    const ctx = context({ instances: ['javascript.0', 'javascript.1'], objects: scripts });
+    const [first, second] = await collect(javascriptSource, ctx);
+
+    assert.equal(first.coverage, 'complete');
+    assert.deepEqual(
+        first.candidates.map(candidate => candidate.targetId),
+        ['demo.0.kept0', 'demo.0.kept1', 'demo.0.kept2', 'demo.0.kept3'],
+    );
+    assert.equal(second.coverage, 'partial');
+    assert.deepEqual(second.candidates, []);
+    assert.deepEqual(
+        second.diagnostics.map(item => item.code),
+        ['script-byte-limit'],
+    );
+
+    const report = await scan(ctx, [javascriptSource]);
+    assert.equal(report.coverage, 'partial');
+    assert.deepEqual(
+        report.sources.map(source => source.coverage),
+        ['complete', 'partial'],
+    );
+    assert.deepEqual(report.sources[1].diagnostics, [{ code: 'script-byte-limit' }]);
+    assert.deepEqual(report.findings.map(finding => finding.targetId).sort(), [
+        'demo.0.kept0',
+        'demo.0.kept1',
+        'demo.0.kept2',
+        'demo.0.kept3',
+    ]);
+});
+
+void test('JavaScript stops collecting beyond the source candidate cap', async () => {
+    const source = `on([${Array.from({ length: 80_001 }, () => "'a.b'").join(',')}], () => {});`;
+    const [extraction] = await collect(
+        javascriptSource,
+        context({
+            instances: ['javascript.0'],
+            objects: [javascriptScript('script.js.many', 'javascript.0', source)],
+        }),
+    );
+
+    assert.equal(extraction.candidates.length, 80_000);
+    assert.equal(extraction.coverage, 'partial');
+    assert.deepEqual(
+        extraction.diagnostics.map(item => item.code),
+        ['candidate-limit'],
+    );
 });
 
 void test('Blockly checks each target in chained literal concat subscriptions independently', async () => {
@@ -286,6 +374,57 @@ void test('Yahka uses only recognized function parameter formats', async () => {
         0,
         'inOutParameters',
     ]);
+});
+
+void test('Yahka missing-function diagnostics include safe device, service, characteristic, and path context', async () => {
+    const config = fixtureObject(
+        {
+            _id: 'system.adapter.yahka.1',
+            native: {
+                bridge: {
+                    devices: [
+                        {
+                            name: 'Büro Drucker',
+                            enabled: true,
+                            pin: 'private-pin',
+                            services: [
+                                {
+                                    type: 'Switch',
+                                    characteristics: [
+                                        {
+                                            name: 'Active',
+                                            enabled: true,
+                                            inOutParameters: 'private-parameters',
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            },
+        },
+        'instance',
+    );
+    const ctx = context({
+        instances: ['yahka.1'],
+        objectMap: { 'system.adapter.yahka.1': config },
+    });
+    const [extraction] = await collect(yahkaSource, ctx);
+    const path = ['native', 'bridge', 'devices', 0, 'services', 0, 'characteristics', 0, 'inOutFunction'];
+    const label = 'Büro Drucker / Switch / Active';
+    assert.equal(extraction.coverage, 'partial');
+    assert.deepEqual(extraction.diagnostics, [
+        {
+            code: 'missing-yahka-function',
+            location: { objectId: 'system.adapter.yahka.1', path, label },
+        },
+    ]);
+    assert.doesNotMatch(JSON.stringify(extraction.diagnostics), /private-pin|private-parameters/);
+
+    const report = await scan(ctx, [yahkaSource]);
+    assert.deepEqual(report.sources[0].diagnostics, [{ code: 'missing-yahka-function', location: { path, label } }]);
+    assert.doesNotMatch(JSON.stringify(report.sources), /private-pin|private-parameters/);
 });
 
 void test('Alexa2 emits uncertain hints unless a matching serialNumber state proves a local mapping', async () => {
