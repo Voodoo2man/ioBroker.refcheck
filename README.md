@@ -60,6 +60,10 @@ Scanning and object lookup stay inside ioBroker; Refcheck does not transmit conf
 
 MIT. See [LICENSE](LICENSE).
 
+<a href="https://www.paypal.com/donate/?hosted_button_id=3RJQGSJNRSHUJ">
+  <img src=".github/Donate_eng.png" alt="Mit PayPal spenden" width="220">
+</a>
+
 ## Changelog
 
 ### **WORK IN PROGRESS**
