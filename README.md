@@ -2,7 +2,7 @@
 
 Refcheck scans stored ioBroker configurations for references to missing or incompatible objects. It reports the target, where it was used, and the check that found it. The automation does not need to run. Refcheck does not repair or modify the configurations it scans.
 
-<img src="admin/refcheck.png" alt="Refcheck dashboard" width="30%">
+<img src="admin/refcheck.png" alt="Refcheck dashboard" width="60%">
 
 ## Requirements and installation
 
