@@ -58,16 +58,18 @@ Use **Profiles → Import profile** to check additional local IDs from stored ad
 
 Scanning and object lookup stay inside ioBroker; Refcheck does not transmit configuration data externally. Reports and logs do not contain raw configuration dumps, script bodies, or conversion expressions. Profile-selected reference values are an exception: they may be included as finding IDs, so review trusted profiles and their results before exporting. Finding IDs and locations may reveal the structure of your installation, so share JSON exports only with intended recipients.
 
-## License
-
-MIT. See [LICENSE](LICENSE).
-
-<a href="https://www.paypal.com/donate/?hosted_button_id=3RJQGSJNRSHUJ">
-  <img src=".github/Donate_eng.png" alt="Mit PayPal spenden" width="220">
-</a>
-
 ## Changelog
 
 ### **WORK IN PROGRESS**
 
 - (Voodoo2man) Initial Version
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+Copyright (c) 2026 Voodoo2man <Voodoo2man@outlook.de>
+
+<a href="https://www.paypal.com/donate/?hosted_button_id=3RJQGSJNRSHUJ">
+  <img src=".github/Donate_eng.png" alt="Mit PayPal spenden" width="220">
+</a>

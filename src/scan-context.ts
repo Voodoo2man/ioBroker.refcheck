@@ -27,17 +27,17 @@ export function platformContext(adapter: ioBroker.Adapter, signal: AbortSignal):
     setMaxListeners(40, signal);
     async function bounded<T>(operation: () => Promise<T>): Promise<T> {
         signal.throwIfAborted();
-        let timer: NodeJS.Timeout | undefined;
+        let timer: ioBroker.Timeout | undefined;
         let abort: () => void;
         const interruption = new Promise<never>((_, reject) => {
             abort = () => reject(new Error('Database operation aborted'));
             signal.addEventListener('abort', abort, { once: true });
-            timer = setTimeout(() => reject(new Error('Database timeout')), databaseTimeout);
+            timer = adapter.setTimeout(() => reject(new Error('Database timeout')), databaseTimeout);
         });
         try {
             return await Promise.race([operation(), interruption]);
         } finally {
-            clearTimeout(timer);
+            adapter.clearTimeout(timer);
             signal.removeEventListener('abort', abort!);
         }
     }
@@ -62,6 +62,10 @@ export function platformContext(adapter: ioBroker.Adapter, signal: AbortSignal):
 
     return {
         signal,
+        timeout(callback, milliseconds) {
+            const timer = adapter.setTimeout(callback, milliseconds);
+            return () => adapter.clearTimeout(timer);
+        },
         async objects(type, prefix) {
             if (!prefix || prefix.length > 400) {
                 throw new Error('Invalid object prefix');

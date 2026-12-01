@@ -7,6 +7,7 @@ import { profileSource, validateProfile } from '../src/profiles';
 function context(objects: Record<string, { type: string } | null>, overrides: Partial<ScanContext> = {}): ScanContext {
     return {
         signal: new AbortController().signal,
+        timeout: () => () => undefined,
         objects: () => Promise.resolve([]),
         allObjects: () => Promise.resolve({ objects: [], complete: true }),
         object: id => Promise.resolve((objects[id] as ioBroker.Object | null) ?? null),

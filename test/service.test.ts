@@ -15,6 +15,10 @@ import { Storage } from '../src/storage';
 
 const context = (signal: AbortSignal): ScanContext => ({
     signal,
+    timeout(callback, milliseconds) {
+        const timer = setTimeout(callback, milliseconds);
+        return () => clearTimeout(timer);
+    },
     async objects(type, prefix) {
         if (type === 'instance' && prefix === 'system.adapter.samplelamp.') {
             return [
@@ -631,6 +635,52 @@ void test('on-demand target usage includes built-in and enabled profiles without
     );
     assert.equal(store.current.report, undefined);
     await service.stop();
+});
+
+void test('uses and clears context timers for scans and target-usage requests', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-service-timers-'));
+    const targetId = 'alias.0.target';
+    const target = { _id: targetId, type: 'state' } as unknown as ioBroker.Object;
+    let scheduled = 0;
+    let cleared = 0;
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        signal => ({
+            ...context(signal),
+            timeout() {
+                scheduled++;
+                return () => {
+                    cleared++;
+                };
+            },
+            async objects(type, prefix) {
+                return type === 'state' && targetId.startsWith(prefix) ? [target] : [];
+            },
+            async object(id) {
+                return id === targetId ? target : null;
+            },
+        }),
+        async () => undefined,
+    );
+    t.after(async () => {
+        await service.stop();
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    await request(service, 'targetUsage');
+    await request(service, 'targetUsageReferences', { targetId });
+    service.start();
+    await complete(service);
+
+    assert.equal(scheduled, 3);
+    assert.equal(cleared, scheduled);
 });
 
 void test('serves every exact target reference in bounded pages and preserves reference counts', async t => {

@@ -62,6 +62,7 @@ export interface ObjectCollection {
 
 export interface ScanContext {
     signal: AbortSignal;
+    timeout(callback: () => void, milliseconds: number): () => void;
     objects(type: string, prefix: string): Promise<ioBroker.Object[]>;
     allObjects(): Promise<ObjectCollection>;
     object(id: string): Promise<ioBroker.Object | null>;

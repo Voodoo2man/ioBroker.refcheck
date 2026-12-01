@@ -44,6 +44,7 @@ function context(
     const states = options.states ?? {};
     return {
         signal: new AbortController().signal,
+        timeout: () => () => undefined,
         objects: async (type, prefix) => {
             if (type === 'instance') {
                 return (options.instances ?? []).map(id =>

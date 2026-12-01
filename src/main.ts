@@ -273,17 +273,17 @@ class Refcheck extends Adapter {
         if (this.interval !== undefined) {
             this.clearInterval(this.interval);
         }
-        let timeout: NodeJS.Timeout | undefined;
+        let timeout: ioBroker.Timeout | undefined;
         try {
             const cleanup = Promise.allSettled([this.service?.stop(), this.initialization]);
             await Promise.race([
                 cleanup,
                 new Promise<void>(resolve => {
-                    timeout = setTimeout(resolve, 1500);
+                    timeout = this.setTimeout(resolve, 1500);
                 }),
             ]);
         } finally {
-            clearTimeout(timeout);
+            this.clearTimeout(timeout);
         }
     }
 }

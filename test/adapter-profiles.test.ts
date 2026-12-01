@@ -38,6 +38,7 @@ async function queriedPrefixes(source: Source): Promise<string[]> {
     const prefixes: string[] = [];
     const ctx: ScanContext = {
         signal: new AbortController().signal,
+        timeout: () => () => undefined,
         objects: (_type, prefix) => {
             prefixes.push(prefix);
             return Promise.resolve([]);

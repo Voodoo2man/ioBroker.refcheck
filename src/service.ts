@@ -407,10 +407,11 @@ export class ScanService {
         const abort = new AbortController();
         const stop = (): void => abort.abort(new Error('Adapter stopping'));
         this.lifecycle.signal.addEventListener('abort', stop, { once: true });
-        const timer = setTimeout(() => abort.abort(new Error('Target usage check time limit')), scanTimeout);
+        let clearTimer: (() => void) | undefined;
         const references = new TargetReferenceIndex();
         try {
             const ctx = this.context(abort.signal);
+            clearTimer = ctx.timeout(() => abort.abort(new Error('Target usage check time limit')), scanTimeout);
             const families: TargetFamily[] = ['alias', 'user-data'];
             const objectPrefixes: Record<TargetFamily, string> = {
                 alias: 'alias.0.',
@@ -539,7 +540,7 @@ export class ScanService {
                 diagnostics,
             };
         } finally {
-            clearTimeout(timer);
+            clearTimer?.();
             this.lifecycle.signal.removeEventListener('abort', stop);
         }
     }
@@ -562,12 +563,13 @@ export class ScanService {
         const abort = new AbortController();
         const stop = (): void => abort.abort(new Error('Adapter stopping'));
         this.lifecycle.signal.addEventListener('abort', stop, { once: true });
-        const timer = setTimeout(() => abort.abort(new Error('Target usage check time limit')), scanTimeout);
+        let clearTimer: (() => void) | undefined;
         const page = new TargetUsageReferencePage(targetId, offset, limit);
         let sources: Source[] = [];
         let report: Report | undefined;
         try {
             const ctx = this.context(abort.signal);
+            clearTimer = ctx.timeout(() => abort.abort(new Error('Target usage check time limit')), scanTimeout);
             const target = await abortable(abort.signal, () => ctx.object(targetId));
             if (!target || target._id !== targetId || target.type !== 'state') {
                 badRequest('Unknown target state');
@@ -634,7 +636,7 @@ export class ScanService {
                 diagnostics,
             };
         } finally {
-            clearTimeout(timer);
+            clearTimer?.();
             this.lifecycle.signal.removeEventListener('abort', stop);
         }
     }
@@ -662,25 +664,26 @@ export class ScanService {
 
     private async run(job: Job, waitForUsage?: Promise<unknown>): Promise<void> {
         const { signal } = job.abort;
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        let clearTimer: (() => void) | undefined;
         try {
-            timer = setTimeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
+            const ctx = this.context(signal);
+            clearTimer = ctx.timeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
             await abortable(signal, this.changed);
             if (waitForUsage) {
-                clearTimeout(timer);
-                timer = undefined;
+                clearTimer();
+                clearTimer = undefined;
                 await abortable(signal, () =>
                     waitForUsage.then(
                         () => undefined,
                         () => undefined,
                     ),
                 );
-                timer = setTimeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
+                clearTimer = ctx.timeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
             }
             const { report: previous } = this.storage.current;
             const sources = await this.activeSources();
             const result = await abortable(signal, () =>
-                scan(this.context(signal), sources, previous, sourceId => {
+                scan(ctx, sources, previous, sourceId => {
                     job.sourceId = sourceId;
                 }),
             );
@@ -703,9 +706,7 @@ export class ScanService {
                 this.lastError = job.abort.signal.aborted ? 'scan-timeout' : 'scan-failed';
             }
         } finally {
-            if (timer) {
-                clearTimeout(timer);
-            }
+            clearTimer?.();
             this.job = undefined;
             if (!this.closing) {
                 await this.changed().catch(() => undefined);

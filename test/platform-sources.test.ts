@@ -24,6 +24,8 @@ function scanContextForFixture(): { context: () => ScanContext; setTargets: (pre
     const states = new Map(Object.entries(fixture.states));
     const content = JSON.stringify(fixture.vis);
     const adapter = {
+        setTimeout: () => undefined,
+        clearTimeout: () => undefined,
         getObjectViewAsync: (design: string, type: string, params: ioBroker.GetObjectListParams) => {
             assert.equal(design, 'system');
             return Promise.resolve(list(params, type));
@@ -67,12 +69,36 @@ void test('allObjects caps its result and reports when the object database is la
         return { id, value: { _id: id, type: 'state' } };
     });
     const adapter = {
+        setTimeout: () => undefined,
+        clearTimeout: () => undefined,
         getObjectListAsync: async () => ({ rows }),
     } as unknown as ioBroker.Adapter;
     const result = await platformContext(adapter, new AbortController().signal).allObjects();
 
     assert.equal(result.objects.length, 20_000);
     assert.equal(result.complete, false);
+});
+
+void test('database timeouts use adapter timers and clear them after aborting an operation', async () => {
+    let expire: (() => void) | undefined;
+    let cleared = false;
+    const adapter = {
+        setTimeout: (callback: () => void) => {
+            expire = callback;
+            return undefined;
+        },
+        clearTimeout: (timer: undefined) => {
+            assert.equal(timer, undefined);
+            cleared = true;
+        },
+        getObjectViewAsync: () => new Promise(() => undefined),
+    } as unknown as ioBroker.Adapter;
+    const pending = platformContext(adapter, new AbortController().signal).objects('state', 'fixture.0');
+
+    assert.ok(expire);
+    expire();
+    await assert.rejects(pending, /Database timeout/);
+    assert.equal(cleared, true);
 });
 
 void test('all nine stored formats detect removal and recreation through the platform APIs', async () => {
