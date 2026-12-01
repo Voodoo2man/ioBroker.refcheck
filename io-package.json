@@ -52,6 +52,8 @@
         "tier": 3,
         "mode": "daemon",
         "type": "general",
+        "connectionType": "local",
+        "dataSource": "poll",
         "compact": false,
         "adminUI": {
             "config": "json",

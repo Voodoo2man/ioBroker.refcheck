@@ -36,6 +36,7 @@ function context(
         states?: Record<string, unknown>;
         project?: unknown;
         instances?: string[];
+        disabledInstances?: string[];
     } = {},
 ): ScanContext {
     const objects = options.objects ?? [];
@@ -46,7 +47,14 @@ function context(
         objects: async (type, prefix) => {
             if (type === 'instance') {
                 return (options.instances ?? []).map(id =>
-                    fixtureObject({ _id: `system.adapter.${id}`, common: {}, native: {} }, 'instance'),
+                    fixtureObject(
+                        {
+                            _id: `system.adapter.${id}`,
+                            common: options.disabledInstances?.includes(id) ? { enabled: false } : {},
+                            native: {},
+                        },
+                        'instance',
+                    ),
                 );
             }
             return objects.filter(o => o._id.startsWith(prefix) && (type === 'object' || o.type === type));
@@ -84,6 +92,9 @@ function javascriptScript(id: string, instanceId: string, source: string): ioBro
         'script',
     );
 }
+function vis2Chart(data: Record<string, unknown>): unknown {
+    return { main: { widgets: { chart: { tpl: 'tplEchartsChart', data } } } };
+}
 
 void test('registers all nine stable builtin source ids', () => {
     assert.deepEqual(
@@ -114,6 +125,19 @@ void test('JavaScript parses literal API references, preserves inactive scripts 
         false,
     );
     assert.ok(refs.every(ref => ref.inactive === true));
+});
+
+void test('marks JavaScript references inactive when their adapter instance is disabled', async () => {
+    const [extraction] = await collect(
+        javascriptSource,
+        context({
+            instances: ['javascript.0'],
+            disabledInstances: ['javascript.0'],
+            objects: [javascriptScript('script.js.enabled', 'javascript.0', "getState('hm-rpc.0.state');")],
+        }),
+    );
+    assert.equal(extraction.candidates.length, 1);
+    assert.equal(extraction.candidates[0].inactive, true);
 });
 
 void test('JavaScript extracts supported foreign State and Object APIs without adding the instance prefix', async () => {
@@ -553,6 +577,130 @@ void test('vis-2 extracts direct fields and bindings but excludes quoted values'
     );
 });
 
+void test('vis-2 ECharts charts report an explicitly configured history pair once', async () => {
+    const [extraction] = await collect(
+        vis2Source,
+        context({
+            instances: ['vis-2.0'],
+            project: vis2Chart({ history_oid: 'hm-rpc.0.temperature', history_instance: 'history.3' }),
+        }),
+    );
+    const provider = extraction.candidates.filter(ref => ref.targetId === 'system.adapter.history.3');
+    const historyId = extraction.candidates.filter(ref => ref.targetId === 'hm-rpc.0.temperature');
+    assert.equal(provider.length, 1);
+    assert.deepEqual(provider[0].expected, ['instance']);
+    assert.equal(provider[0].usage, 'link');
+    assert.equal(provider[0].kind, 'history-instance');
+    assert.deepEqual(provider[0].location.path, ['main', 'widgets', 'chart', 'data', 'history_instance']);
+    assert.equal(historyId.length, 1);
+    assert.deepEqual(historyId[0].expected, ['state']);
+    assert.deepEqual(historyId[0].location.path, ['main', 'widgets', 'chart', 'data', 'history_oid']);
+    assert.equal(extraction.coverage, 'complete');
+});
+
+void test('vis-2 ECharts charts ignore incomplete history pairs without using the default provider', async () => {
+    const [extraction] = await collect(
+        vis2Source,
+        context({
+            instances: ['vis-2.0'],
+            project: {
+                main: {
+                    widgets: {
+                        missing: { tpl: 'tplEchartsChart', data: { history_oid: 'demo.0.missing-provider' } },
+                        empty: {
+                            tpl: 'tplEchartsChart',
+                            data: { history_oid: 'demo.0.empty-provider', history_instance: '' },
+                        },
+                        instanceOnly: { tpl: 'tplEchartsChart', data: { history_instance: 'history.9' } },
+                        dynamic: { tpl: 'tplEchartsChart', data: { history_oid: '{demo.0.dynamic-history}' } },
+                    },
+                },
+            },
+            objectMap: {
+                'system.config': fixtureObject(
+                    { _id: 'system.config', common: { defaultHistory: 'history.0' } },
+                    'config',
+                ),
+            },
+        }),
+    );
+    assert.deepEqual(extraction.candidates, []);
+    assert.deepEqual(extraction.diagnostics, []);
+    assert.equal(extraction.coverage, 'complete');
+});
+
+void test('vis-2 ECharts preset mode suppresses configured history candidates', async () => {
+    const [extraction] = await collect(
+        vis2Source,
+        context({
+            instances: ['vis-2.0'],
+            project: {
+                main: {
+                    widgets: {
+                        chart: {
+                            tpl: 'tplEchartsChart',
+                            data: {
+                                echart_oid: 'temperature',
+                                history_oid: 'hm-rpc.0.temperature',
+                                history_instance: 'history.bad',
+                            },
+                        },
+                        dynamicChart: {
+                            tpl: 'tplEchartsChart',
+                            data: {
+                                echart_oid: 'humidity',
+                                history_oid: '{demo.0.preset-dynamic}',
+                                history_instance: 'history.0',
+                            },
+                        },
+                    },
+                },
+            },
+        }),
+    );
+    assert.deepEqual(extraction.candidates.map(ref => ref.targetId).sort(), [
+        'echarts.0.humidity',
+        'echarts.0.temperature',
+    ]);
+    assert.deepEqual(extraction.diagnostics, []);
+    assert.equal(extraction.coverage, 'complete');
+});
+
+void test('vis-2 reports malformed explicit providers only for an active history pair', async () => {
+    const [extraction] = await collect(
+        vis2Source,
+        context({
+            instances: ['vis-2.0'],
+            project: {
+                main: {
+                    widgets: {
+                        active: {
+                            tpl: 'tplEchartsChart',
+                            data: { history_oid: 'demo.0.history', history_instance: 'history.bad' },
+                        },
+                        inactive: { tpl: 'tplEchartsChart', data: { history_instance: 'history.also-bad' } },
+                    },
+                },
+            },
+        }),
+    );
+    assert.equal(extraction.coverage, 'partial');
+    assert.ok(extraction.candidates.some(ref => ref.targetId === 'demo.0.history'));
+    assert.deepEqual(extraction.diagnostics, [
+        {
+            code: 'unresolved-history-provider',
+            location: {
+                file: 'project/vis-views.json',
+                project: 'project',
+                view: 'main',
+                widget: 'active',
+                path: ['main', 'widgets', 'active', 'data', 'history_instance'],
+            },
+        },
+    ]);
+    assert.doesNotMatch(JSON.stringify(extraction.diagnostics), /history\.bad/u);
+});
+
 void test('text2command checks only declared ID argument positions and flags unknown templates', async () => {
     const cfg = fixtureObject(
         { ...commands, _id: 'system.adapter.text2command.0', type: 'instance', native: commands },
@@ -794,6 +942,39 @@ void test('aliases without a target or with an empty direction are configuration
         'id',
         'write',
     ]);
+});
+
+void test('marks built-in adapter references inactive when their instance is disabled', async () => {
+    const [extraction] = await collect(
+        text2commandSource,
+        context({
+            instances: ['text2command.0'],
+            disabledInstances: ['text2command.0'],
+            objectMap: {
+                'system.adapter.text2command.0': fixtureObject(
+                    {
+                        _id: 'system.adapter.text2command.0',
+                        common: { enabled: false },
+                        native: { processorId: '0_userdata.0.processor' },
+                    },
+                    'instance',
+                ),
+            },
+        }),
+    );
+    assert.equal(extraction.candidates.length, 1);
+    assert.equal(extraction.candidates[0].inactive, true);
+});
+
+void test('marks references from disabled alias objects inactive', async () => {
+    const [extraction] = await collect(
+        aliasSource,
+        context({
+            objects: [fixtureObject({ ...aliases[0], common: { ...aliases[0].common, enabled: false } }, 'state')],
+        }),
+    );
+    assert.equal(extraction.candidates.length, 1);
+    assert.equal(extraction.candidates[0].inactive, true);
 });
 
 void test('deleted then recreated JavaScript/vis shared targets produce two distinct uses', async () => {

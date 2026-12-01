@@ -1,6 +1,6 @@
 import ts from 'typescript';
 import type { Candidate, Diagnostic, Extraction, Source, SourceCollectionOptions, TargetType, Usage } from '../model';
-import { diagnostic, enabled, isRecord, makeCandidate, type Obj } from './shared';
+import { diagnostic, enabled, isRecord, makeCandidate, markInstanceInactive, type Obj } from './shared';
 
 const sourceId = 'javascript';
 const MAX_SCRIPT_SOURCE_BYTES = 2 * 1024 * 1024;
@@ -668,7 +668,10 @@ export const javascriptSource: Source = {
                 );
             });
             try {
-                yield extractJavascript(instanceId, eligible, budget, options?.targetUsage === true);
+                yield markInstanceInactive(
+                    extractJavascript(instanceId, eligible, budget, options?.targetUsage === true),
+                    instance,
+                );
             } catch {
                 yield {
                     instanceId,

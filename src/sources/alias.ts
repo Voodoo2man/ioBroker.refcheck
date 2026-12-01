@@ -1,5 +1,5 @@
 import type { Candidate, Extraction, ScanContext } from '../model';
-import { makeCandidate } from './shared';
+import { enabled, makeCandidate } from './shared';
 
 export const aliasSource = {
     id: 'alias',
@@ -25,7 +25,7 @@ export const aliasSource = {
                         direction ?? 'link',
                         id ? 'alias-target' : 'alias-target-unconfigured',
                         { objectId: obj._id, path },
-                        { invalid: !id || id.startsWith('alias.') },
+                        { invalid: !id || id.startsWith('alias.'), inactive: !enabled(obj) },
                     ),
                 );
             };

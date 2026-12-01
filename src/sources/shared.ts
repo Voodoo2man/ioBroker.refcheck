@@ -53,7 +53,7 @@ export function source(
                 const instanceId = obj._id.slice('system.adapter.'.length);
                 try {
                     const objects = collectionType ? await ctx.objects(collectionType, `${instanceId}.`) : [];
-                    yield await extract(ctx, instanceId, objects);
+                    yield markInstanceInactive(await extract(ctx, instanceId, objects), obj);
                 } catch {
                     yield {
                         instanceId,
@@ -75,6 +75,12 @@ export function asString(value: unknown): string | undefined {
 }
 export function enabled(o: Obj): boolean {
     return o.common?.enabled !== false && o.native?.enabled !== false && o.native?.deleted !== true;
+}
+export function markInstanceInactive(extraction: Extraction, instance: Obj): Extraction {
+    if (enabled(instance)) {
+        return extraction;
+    }
+    return { ...extraction, candidates: extraction.candidates.map(candidate => ({ ...candidate, inactive: true })) };
 }
 export function instanceNumber(instanceId: string, namespace: string): string {
     return instanceId.startsWith(`${namespace}.`) ? instanceId.slice(namespace.length + 1) : instanceId;

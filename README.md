@@ -7,7 +7,7 @@ Refcheck scans stored ioBroker configurations for references to missing or incom
 ## Requirements and installation
 
 - Node.js **22.19.0** or later, js-controller **7.2.5** or later, and Admin **8.3.15** or later.
-- This version is not published yet. To install it locally, run `npm ci`, `npm run build`, and `npm pack`, then install the resulting `iobroker.refcheck-0.0.1.tgz` with `iobroker url /absolute/path/to/iobroker.refcheck-0.0.1.tgz` and add an instance in Admin.
+- After the 0.0.1 npm release is published, and until Refcheck is available in the ioBroker repository, install it with `npm pack iobroker.refcheck@0.0.1`, then install the resulting `iobroker.refcheck-0.0.1.tgz` with `iobroker url /absolute/path/to/iobroker.refcheck-0.0.1.tgz` and add an instance in Admin.
 - With Admin authentication disabled, only an enabled, running Admin instance can access the dashboard. When authentication is enabled, sign in as an enabled `admin` or administrator-group member.
 
 ## Use Refcheck
@@ -48,13 +48,15 @@ All paths are relative to `refcheck.<n>`. Output states are acknowledged.
 | `findings` | number | Non-ignored issue findings on active configurations; stale issues remain counted until verified again. |
 | `hints` | number | Non-ignored dynamic or unresolved findings on active configurations. |
 
+References from disabled adapter instances and disabled alias objects are retained as inactive findings for review and are excluded from the active finding and hint counts.
+
 ## Custom profiles
 
-Use **Profiles → Import profile** to check additional local IDs from stored adapter configuration. Enable the profile and start a scan. Adapter packages can also provide profiles that Refcheck discovers automatically. Start with the [example profile](profiles/example.json); the [profile schema](profiles/profile.schema.json) lists supported options. Refcheck does not execute profile code or call URLs, and rejects secret-like state IDs. Profiles and scan reports are stored separately for each Refcheck instance.
+Use **Profiles → Import profile** to check additional local IDs from stored adapter configuration. Enable the profile and start a scan. Adapter packages can also provide profiles that Refcheck discovers automatically. Start with the [example profile](profiles/example.json); the [profile schema](profiles/profile.schema.json) lists supported options. Refcheck does not execute profile code or call URLs. Profile rules may read selected configuration fields, files, or state values; those selected reference values can appear in findings and exports. Refcheck excludes fields marked protected or encrypted and rejects secret-like field paths and state IDs, but cannot reliably identify arbitrary secret values stored under ordinary names. Only use profiles from trusted sources, and never select credentials. Profiles and scan reports are stored separately for each Refcheck instance.
 
 ## Privacy
 
-Scanning and object lookup stay inside ioBroker; Refcheck does not transmit configuration data externally. Reports and logs do not contain configuration dumps, script bodies, conversion expressions, or credentials. Finding IDs and locations may reveal the structure of your installation, so share JSON exports only with intended recipients.
+Scanning and object lookup stay inside ioBroker; Refcheck does not transmit configuration data externally. Reports and logs do not contain raw configuration dumps, script bodies, or conversion expressions. Profile-selected reference values are an exception: they may be included as finding IDs, so review trusted profiles and their results before exporting. Finding IDs and locations may reveal the structure of your installation, so share JSON exports only with intended recipients.
 
 ## License
 
@@ -68,10 +70,4 @@ MIT. See [LICENSE](LICENSE).
 
 ### **WORK IN PROGRESS**
 
-- (Voodoo2man) Added an on-demand review of custom data point references under alias.0.* and 0_userdata.0.*, with exact recursive `common`/`native` object checks, enum member locations, and separate no-reference-found/unknown statuses.
-- (Voodoo2man) Deduplicated identical custom data point reference locations in the detail view.
-- (Voodoo2man) Added built-in checks for nine ioBroker sources and support for declarative JSON profiles.
-- (Voodoo2man) Improved findings with clear, collapsible guidance, source context, new-tab navigation for JavaScript, Blockly, and IoT settings, direct alias-target repair, confirmed deletion of invalid alias objects, and grouped finding actions.
-- (Voodoo2man) Classified missing IoT enum members as Enum errors and added confirmed removal of the exact stale member.
-- (Voodoo2man) Improved dashboard search, filtering, scan history, JSON export, translations, and responsive layout, including wrapped source coverage diagnostics.
-- (Voodoo2man) Refined JavaScript and Blockly reference detection, increased bounded scan limits, and rejected secret-like profile IDs.
+- (Voodoo2man) Initial Version

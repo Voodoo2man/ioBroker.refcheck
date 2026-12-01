@@ -277,6 +277,43 @@ void test('validates declarative profiles and extracts only namespace-scoped con
     );
 });
 
+void test('marks profile references inactive when the source adapter instance is disabled', async () => {
+    const profile = validateProfile({
+        id: 'disabled-profile',
+        version: 1,
+        adapter: 'samplelamp',
+        collection: { type: 'instance-config' },
+        rules: [{ id: 'target', path: ['target'], format: 'id', expected: ['state'] }],
+    });
+    const src = profileSource(profile);
+    const profileContext = context(
+        {},
+        {
+            objects: () =>
+                Promise.resolve([
+                    { _id: 'system.adapter.samplelamp.0', common: { enabled: false } } as ioBroker.Object,
+                ]),
+            object: id =>
+                Promise.resolve(
+                    id === 'system.adapter.samplelamp.0'
+                        ? ({
+                              _id: id,
+                              type: 'instance',
+                              common: { enabled: false },
+                              native: { target: 'device.0.state' },
+                          } as unknown as ioBroker.Object)
+                        : null,
+                ),
+        },
+    );
+    const extractions = [];
+    for await (const extraction of src.collect(profileContext)) {
+        extractions.push(extraction);
+    }
+    assert.equal(extractions[0].candidates.length, 1);
+    assert.equal(extractions[0].candidates[0].inactive, true);
+});
+
 void test('rejects secret-like state profile IDs while accepting ordinary state IDs', () => {
     const profile = {
         id: 'state-profile',

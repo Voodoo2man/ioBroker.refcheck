@@ -18,6 +18,14 @@ function isLiteralId(id: string): boolean {
     );
 }
 
+function historyProviderId(value: unknown): string | undefined {
+    if (typeof value !== 'string' || !value) {
+        return undefined;
+    }
+    const id = value.startsWith('system.adapter.') ? value.slice('system.adapter.'.length) : value;
+    return /^[A-Za-z0-9_-]+\.\d+$/u.test(id) ? `system.adapter.${id}` : undefined;
+}
+
 function bindingIds(text: string, widgetOid: unknown): { id: string; column: number }[] {
     const found: { id: string; column: number }[] = [];
     let tokens = 0;
@@ -84,11 +92,15 @@ export const vis2Source = source(sourceId, 'vis-2', async (ctx, instanceId): Pro
             for (const [widget, wdata] of Object.entries(widgets)) {
                 const fields = wdata?.data;
                 const style = wdata?.style;
-                if (
-                    wdata?.tpl === 'tplEchartsChart' &&
-                    typeof fields?.echart_oid === 'string' &&
-                    isLiteralId(fields.echart_oid)
-                ) {
+                const isEchartsWidget = wdata?.tpl === 'tplEchartsChart';
+                const echartPresetSelected =
+                    isEchartsWidget && typeof fields?.echart_oid === 'string' && isLiteralId(fields.echart_oid);
+                const historyPairConfigured =
+                    typeof fields?.history_oid === 'string' &&
+                    Boolean(fields.history_oid) &&
+                    typeof fields?.history_instance === 'string' &&
+                    Boolean(fields.history_instance);
+                if (echartPresetSelected) {
                     const preset =
                         fields.echart_oid.startsWith('echarts.') || fields.echart_oid.startsWith('flot.')
                             ? fields.echart_oid
@@ -103,23 +115,49 @@ export const vis2Source = source(sourceId, 'vis-2', async (ctx, instanceId): Pro
                         }),
                     );
                 }
-                if (
-                    wdata?.tpl === 'tplEchartsChart' &&
-                    typeof fields?.history_oid === 'string' &&
-                    isLiteralId(fields.history_oid) &&
-                    typeof fields.history_instance === 'string' &&
-                    isLiteralId(fields.history_instance)
-                ) {
-                    candidates.push(
-                        makeCandidate(sourceId, instanceId, fields.history_oid, ['state'], 'read', 'chart-history', {
-                            file: path,
-                            project: dir.name,
-                            view,
-                            widget,
-                            path: [view, 'widgets', widget, 'data', 'history_oid'],
-                            label: fields.history_instance,
-                        }),
-                    );
+                if (isEchartsWidget && historyPairConfigured && !echartPresetSelected) {
+                    const historyId =
+                        typeof fields.history_oid === 'string' && isLiteralId(fields.history_oid)
+                            ? fields.history_oid
+                            : undefined;
+                    const provider = historyProviderId(fields.history_instance);
+                    const providerLocation = {
+                        file: path,
+                        project: dir.name,
+                        view,
+                        widget,
+                        path: [view, 'widgets', widget, 'data', 'history_instance'],
+                    };
+
+                    if (historyId) {
+                        candidates.push(
+                            makeCandidate(sourceId, instanceId, historyId, ['state'], 'read', 'chart-history', {
+                                file: path,
+                                project: dir.name,
+                                view,
+                                widget,
+                                path: [view, 'widgets', widget, 'data', 'history_oid'],
+                                label: fields.history_instance,
+                            }),
+                        );
+                    }
+
+                    if (provider) {
+                        candidates.push(
+                            makeCandidate(
+                                sourceId,
+                                instanceId,
+                                provider,
+                                ['instance'],
+                                'link',
+                                'history-instance',
+                                providerLocation,
+                            ),
+                        );
+                    } else {
+                        coverage = 'partial';
+                        diagnostics.push(diagnostic('unresolved-history-provider', providerLocation));
+                    }
                 }
                 for (const [groupName, group] of [
                     ['data', fields],
@@ -140,15 +178,19 @@ export const vis2Source = source(sourceId, 'vis-2', async (ctx, instanceId): Pro
                             path: [view, 'widgets', widget, groupName, field],
                         };
                         const chartField =
-                            wdata?.tpl === 'tplEchartsChart' &&
+                            isEchartsWidget &&
                             (field === 'echart_oid' || field === 'history_oid' || field === 'history_instance');
+                        const chartHistoryField =
+                            isEchartsWidget && (field === 'history_oid' || field === 'history_instance');
+                        const chartHistoryEnabled =
+                            !chartHistoryField || (historyPairConfigured && !echartPresetSelected);
                         const knownDirect =
                             groupName === 'data' &&
                             field !== 'oidTrueValue' &&
                             field !== 'oidFalseValue' &&
                             (/oid\d{0,2}$/u.test(field) || field.startsWith('oid') || field.startsWith('signals-oid-'));
                         const dynamic = raw.includes('{') || groupPlaceholder.test(raw);
-                        const bindings = bindingIds(raw, fields?.oid);
+                        const bindings = chartHistoryEnabled ? bindingIds(raw, fields?.oid) : [];
                         for (const { id, column } of bindings) {
                             candidates.push(
                                 makeCandidate(sourceId, instanceId, id, ['state'], 'read', 'binding', {
@@ -157,7 +199,7 @@ export const vis2Source = source(sourceId, 'vis-2', async (ctx, instanceId): Pro
                                 }),
                             );
                         }
-                        if ((knownDirect || chartField) && dynamic) {
+                        if ((knownDirect || chartField) && dynamic && chartHistoryEnabled) {
                             const expected =
                                 field === 'echart_oid' ? 'chart' : field === 'history_instance' ? 'instance' : 'state';
                             candidates.push(

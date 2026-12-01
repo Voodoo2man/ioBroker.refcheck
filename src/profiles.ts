@@ -1,4 +1,5 @@
 import type { Candidate, Coverage, Diagnostic, ScanContext, Source, TargetType, Usage } from './model';
+import { markInstanceInactive } from './sources/shared';
 
 export interface ProfileRule {
     id: string;
@@ -538,7 +539,10 @@ export function profileSource(profile: Profile): Source {
                     coverage = 'partial';
                     diagnostics.push({ code: 'profile-collection-error' });
                 }
-                yield { instanceId, coverage, candidates, diagnostics: [...diagnostics] };
+                yield markInstanceInactive(
+                    { instanceId, coverage, candidates, diagnostics: [...diagnostics] },
+                    instance,
+                );
                 diagnostics.length = 0;
             }
         },
