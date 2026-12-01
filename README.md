@@ -59,8 +59,7 @@ Use **Profiles → Import profile** to check additional local IDs from stored ad
 Scanning and object lookup stay inside ioBroker; Refcheck does not transmit configuration data externally. Reports and logs do not contain raw configuration dumps, script bodies, or conversion expressions. Profile-selected reference values are an exception: they may be included as finding IDs, so review trusted profiles and their results before exporting. Finding IDs and locations may reveal the structure of your installation, so share JSON exports only with intended recipients.
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 0.0.1 (2026-12-01)
 
 - (Voodoo2man) Initial Version
 
