@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import {
     Adapter,
     commonTools,
@@ -273,17 +274,12 @@ class Refcheck extends Adapter {
         if (this.interval !== undefined) {
             this.clearInterval(this.interval);
         }
-        let timeout: ioBroker.Timeout | undefined;
+        const timeout = new AbortController();
         try {
             const cleanup = Promise.allSettled([this.service?.stop(), this.initialization]);
-            await Promise.race([
-                cleanup,
-                new Promise<void>(resolve => {
-                    timeout = this.setTimeout(resolve, 1500);
-                }),
-            ]);
+            await Promise.race([cleanup, delay(1500, undefined, { signal: timeout.signal }).catch(() => undefined)]);
         } finally {
-            this.clearTimeout(timeout);
+            timeout.abort();
         }
     }
 }
