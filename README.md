@@ -7,7 +7,7 @@ Refcheck scans stored ioBroker configurations for references to missing or incom
 ## Requirements and installation
 
 - Node.js **22.19.0** or later, js-controller **7.2.5** or later, and Admin **8.3.15** or later.
-- After the 0.0.1 npm release is published, and until Refcheck is available in the ioBroker repository, install it with `npm pack iobroker.refcheck@0.0.1`, then install the resulting `iobroker.refcheck-0.0.1.tgz` with `iobroker url /absolute/path/to/iobroker.refcheck-0.0.1.tgz` and add an instance in Admin.
+- Install the published npm package via Admin UI or the command line with `iob url iobroker.refcheck`, then create an instance in Admin.
 - With Admin authentication disabled, only an enabled, running Admin instance can access the dashboard. When authentication is enabled, sign in as an enabled `admin` or administrator-group member.
 
 ## Use Refcheck
