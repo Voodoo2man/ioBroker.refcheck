@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dashboardMessageAllowed as checkDashboardMessage } from '../src/dashboard-auth.js';
+import { dashboardMessageUser } from '../src/dashboard-auth.js';
 import type { DashboardAuthAccess } from '../src/dashboard-auth';
 
 const adminId = 'system.adapter.admin.0';
-function dashboardMessageAllowed(
-    message: Pick<ioBroker.Message, 'from' | 'user'>,
-    authAccess: DashboardAuthAccess,
-): Promise<boolean> {
-    return checkDashboardMessage(message, authAccess);
-}
+const adminUser = 'system.user.admin';
+const administratorGroupId = 'system.group.administrator';
 
 function adminInstance(auth: unknown, id = adminId, enabled = true): ioBroker.Object {
     return {
@@ -20,11 +16,15 @@ function adminInstance(auth: unknown, id = adminId, enabled = true): ioBroker.Ob
     } as unknown as ioBroker.Object;
 }
 
-function userAccount(id: string, enabled = true): ioBroker.Object {
+function userObject(id: string): ioBroker.Object {
+    return { _id: id, type: 'user', common: { name: id, enabled: true }, native: {} } as unknown as ioBroker.Object;
+}
+
+function administratorGroup(members: unknown[]): ioBroker.Object {
     return {
-        _id: id,
-        type: 'user',
-        common: { enabled },
+        _id: administratorGroupId,
+        type: 'group',
+        common: { name: 'administrator', members },
         native: {},
     } as unknown as ioBroker.Object;
 }
@@ -33,18 +33,16 @@ function access(
     options: {
         admin?: ioBroker.Object | null;
         alive?: ioBroker.State | null;
-        users?: ioBroker.Object[];
-        administrators?: string[];
+        user?: ioBroker.Object | null;
+        group?: ioBroker.Object | null;
     } = {},
 ): DashboardAuthAccess {
     const instance = options.admin === undefined ? adminInstance(false) : options.admin;
-    const objects = new Map<string, ioBroker.Object>();
-    if (instance) {
-        objects.set(adminId, instance);
-    }
-    for (const account of options.users ?? []) {
-        objects.set(account._id, account);
-    }
+    const objects = new Map<string, ioBroker.Object | null>([
+        [adminId, instance],
+        ...(options.user ? [[options.user._id, options.user] as [string, ioBroker.Object]] : []),
+        ...(options.group ? [[administratorGroupId, options.group] as [string, ioBroker.Object]] : []),
+    ]);
     return {
         async getObject(id) {
             return objects.get(id) ?? null;
@@ -56,54 +54,54 @@ function access(
                     : options.alive
                 : null;
         },
-        async isAdministrator(user) {
-            return options.administrators?.includes(user) ?? false;
-        },
     };
 }
 
-void test('allows an active Admin instance without a user when Admin authentication is disabled', async () => {
-    assert.equal(await dashboardMessageAllowed({ from: adminId }, access()), true);
+void test('allows the admin identity with or without Admin authentication', async () => {
+    for (const auth of [undefined, false, true]) {
+        assert.equal(
+            await dashboardMessageUser({ from: adminId, user: adminUser }, access({ admin: adminInstance(auth) })),
+            adminUser,
+        );
+    }
 });
 
-void test('requires the exact enabled, active Admin instance', async () => {
+void test('allows a user who belongs to the administrator group and returns that ACL principal', async () => {
+    const user = 'system.user.operator';
     assert.equal(
-        await dashboardMessageAllowed(
-            { from: adminId },
-            access({ alive: { val: false, ack: true } as ioBroker.State }),
+        await dashboardMessageUser(
+            { from: adminId, user },
+            access({
+                admin: adminInstance(true),
+                user: userObject(user),
+                group: administratorGroup([user]),
+            }),
         ),
-        false,
+        user,
     );
-    assert.equal(await dashboardMessageAllowed({ from: adminId }, access({ admin: adminInstance(undefined) })), false);
-    assert.equal(
-        await dashboardMessageAllowed({ from: adminId }, access({ admin: adminInstance(false, adminId, false) })),
-        false,
-    );
-    assert.equal(
-        await dashboardMessageAllowed(
-            { from: adminId },
-            access({ admin: adminInstance(false, 'system.adapter.other.0') }),
-        ),
-        false,
-    );
-    assert.equal(await dashboardMessageAllowed({ from: 'system.adapter.admin.01' }, access()), false);
 });
 
-void test('keeps user and administrator authorization when Admin authentication is enabled', async () => {
-    const admin = adminInstance(true);
-    const administrator = 'system.user.alice';
-    const ordinaryUser = 'system.user.bob';
-    const users = [userAccount(administrator), userAccount(ordinaryUser)];
-    const enabledAccess = access({ admin, users, administrators: [administrator] });
+void test('denies non-admin, missing, and unknown identities even when Admin authentication is disabled', async () => {
+    const ordinaryUser = 'system.user.ordinary';
+    const authAccess = access({
+        admin: adminInstance(false),
+        user: userObject(ordinaryUser),
+        group: administratorGroup([]),
+    });
+    assert.equal(await dashboardMessageUser({ from: adminId, user: ordinaryUser }, authAccess), undefined);
+    assert.equal(await dashboardMessageUser({ from: adminId }, authAccess), undefined);
+    assert.equal(await dashboardMessageUser({ from: adminId, user: 'system.user.' }, authAccess), undefined);
+    assert.equal(await dashboardMessageUser({ from: adminId, user: 'system.user.unknown' }, authAccess), undefined);
+});
 
-    assert.equal(await dashboardMessageAllowed({ from: adminId }, enabledAccess), false);
-    assert.equal(await dashboardMessageAllowed({ from: adminId, user: administrator }, enabledAccess), true);
-    assert.equal(await dashboardMessageAllowed({ from: adminId, user: ordinaryUser }, enabledAccess), false);
-    assert.equal(
-        await dashboardMessageAllowed(
-            { from: adminId, user: ordinaryUser },
-            access({ admin, users: [userAccount(ordinaryUser, false)], administrators: [ordinaryUser] }),
-        ),
-        false,
-    );
+void test('requires the exact enabled, active Admin instance for every identity', async () => {
+    for (const options of [
+        { alive: { val: false, ack: true } as ioBroker.State },
+        { alive: { val: true, ack: false } as ioBroker.State },
+        { admin: adminInstance(false, adminId, false) },
+        { admin: adminInstance(false, 'system.adapter.other.0') },
+    ]) {
+        assert.equal(await dashboardMessageUser({ from: adminId, user: adminUser }, access(options)), undefined);
+    }
+    assert.equal(await dashboardMessageUser({ from: 'system.adapter.admin.01', user: adminUser }, access()), undefined);
 });

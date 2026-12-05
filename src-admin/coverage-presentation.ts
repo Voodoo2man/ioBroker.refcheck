@@ -1,8 +1,43 @@
 export interface CoverageDiagnostic {
     code: string;
     location?: {
+        objectId?: string;
         path?: readonly (string | number)[];
+        line?: number;
+        column?: number;
         label?: string;
+    };
+}
+
+export type IntegrationCoverage = 'complete' | 'partial' | 'not-installed' | 'skipped' | 'error';
+
+export function integrationStatusCounts(sources: readonly { coverage: IntegrationCoverage }[]): {
+    succeeded: number;
+    failed: number;
+} {
+    return sources.reduce(
+        (counts, source) => {
+            if (source.coverage === 'not-installed') {
+                return counts;
+            }
+            if (source.coverage === 'complete') {
+                counts.succeeded++;
+            } else {
+                counts.failed++;
+            }
+            return counts;
+        },
+        { succeeded: 0, failed: 0 },
+    );
+}
+
+export function integrationStatusPillCounts(counts: { succeeded: number; failed: number }): {
+    succeeded: number;
+    failed?: number;
+} {
+    return {
+        succeeded: counts.succeeded,
+        ...(counts.failed > 0 ? { failed: counts.failed } : {}),
     };
 }
 
@@ -24,8 +59,20 @@ function formatPath(path?: readonly (string | number)[]): string | undefined {
 }
 
 export function formatCoverageDiagnostic(instanceId: string, diagnostic: CoverageDiagnostic): string {
-    const label = typeof diagnostic.location?.label === 'string' ? diagnostic.location.label.trim() : '';
-    const path = formatPath(diagnostic.location?.path);
-    const context = [label, path].filter(Boolean).join(' · ');
-    return `${instanceId}: ${diagnostic.code}${context ? ` — ${context}` : ''}`;
+    const location = diagnostic.location;
+    const objectId = typeof location?.objectId === 'string' ? location.objectId.trim() : '';
+    const label = typeof location?.label === 'string' ? location.label.trim() : '';
+    const path = formatPath(location?.path);
+    const lineValue = location?.line;
+    const columnValue = location?.column;
+    const line =
+        typeof lineValue === 'number' && Number.isSafeInteger(lineValue) && lineValue > 0 ? lineValue : undefined;
+    const column =
+        typeof columnValue === 'number' && Number.isSafeInteger(columnValue) && columnValue > 0
+            ? columnValue
+            : undefined;
+    const position = line === undefined ? '' : `line ${line}${column === undefined ? '' : `:${column}`}`;
+    const context = [label, path, position].filter(Boolean).join(' · ');
+    const owner = objectId && objectId !== instanceId ? `${instanceId} · ${objectId}` : instanceId;
+    return `${owner}: ${diagnostic.code}${context ? ` — ${context}` : ''}`;
 }

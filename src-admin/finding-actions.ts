@@ -18,11 +18,30 @@ export function opensAdminDestinationInNewTab(destination: AdminDestination): bo
     return (
         destination.openInNewTab === true ||
         destination.label === 'openScriptObject' ||
-        destination.label === 'openScriptsTab'
+        destination.label === 'openScriptsTab' ||
+        destination.label === 'openYahkaSettings'
     );
 }
 
+export function renderPreservingPageScroll(
+    render: () => void,
+    page: {
+        scrollX: number;
+        scrollY: number;
+        scrollTo(options: { left: number; top: number; behavior: 'instant' }): void;
+    },
+): void {
+    const { scrollX, scrollY } = page;
+    try {
+        render();
+    } finally {
+        page.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });
+    }
+}
+
 const SAFE_OBJECT_ID = /^[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*(?:\.[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*)*$/u;
+const SAFE_ALIAS_OBJECT_ID =
+    /^[\p{L}\p{N}_$-](?:[\p{L}\p{M}\p{N}_$ -]*[\p{L}\p{M}\p{N}_$-])?(?:\.[\p{L}\p{N}_$-](?:[\p{L}\p{M}\p{N}_$ -]*[\p{L}\p{M}\p{N}_$-])?)*$/u;
 const SAFE_ENUM_OBJECT_ID =
     /^enum\.(?:rooms|functions)\.[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*(?:\.[\p{L}\p{N}_$-][\p{L}\p{M}\p{N}_$-]*)*$/u;
 const SAFE_INSTANCE_ID = /^[A-Za-z0-9_$-]+\.\d+$/u;
@@ -95,10 +114,14 @@ export function aliasDeletionId(finding: FindingActionInput): string | undefined
         typeof aliasId === 'string' &&
         aliasId.length <= 2048 &&
         aliasId.startsWith('alias.0.') &&
-        SAFE_OBJECT_ID.test(aliasId) &&
+        SAFE_ALIAS_OBJECT_ID.test(aliasId) &&
         validPath
         ? aliasId
         : undefined;
+}
+
+export function aliasBatchSelectable(finding: FindingActionInput & { ignored?: boolean }): boolean {
+    return !finding.ignored && !!aliasDeletionId(finding);
 }
 
 export function findingId(finding: FindingActionInput): string {
@@ -175,7 +198,7 @@ export function findingAdminDestination(finding: FindingActionInput): AdminDesti
         instanceId === 'alias.0' &&
         typeof objectId === 'string' &&
         objectId.startsWith('alias.0.') &&
-        SAFE_OBJECT_ID.test(objectId)
+        SAFE_ALIAS_OBJECT_ID.test(objectId)
     ) {
         return objectDestination(objectId, 'openFindingObject');
     }
@@ -201,4 +224,49 @@ export function findingAdminDestination(finding: FindingActionInput): AdminDesti
     }
 
     return undefined;
+}
+
+export function validAliasDeletionPreparation(value: unknown, reportId: string, keys: string[]): boolean {
+    if (!value || typeof value !== 'object') {
+        return false;
+    }
+    const data = value as Record<string, any>;
+    const coverage = ['complete', 'partial', 'not-installed', 'skipped', 'error'];
+    return (
+        typeof data.preparationId === 'string' &&
+        data.preparationId.length > 0 &&
+        data.reportId === reportId &&
+        coverage.includes(data.reportCoverage) &&
+        coverage.includes(data.inboundCoverage) &&
+        Array.isArray(data.inboundDiagnostics) &&
+        data.inboundDiagnostics.every((item: unknown) => typeof item === 'string') &&
+        Number.isInteger(data.count) &&
+        data.count > 0 &&
+        data.count <= keys.length &&
+        Array.isArray(data.items) &&
+        data.items.length === data.count &&
+        data.items.every(
+            (item: any) =>
+                item &&
+                keys.includes(item.key) &&
+                typeof item.aliasId === 'string' &&
+                typeof item.targetId === 'string' &&
+                item.inbound &&
+                Number.isInteger(item.inbound.count) &&
+                Array.isArray(item.inbound.references) &&
+                item.inbound.references.every(
+                    (ref: any) =>
+                        ref &&
+                        typeof ref.sourceId === 'string' &&
+                        typeof ref.usage === 'string' &&
+                        typeof ref.kind === 'string' &&
+                        ref.location &&
+                        typeof ref.location === 'object',
+                ),
+        ) &&
+        data.backup?.ready === true &&
+        typeof data.backup.backupId === 'string' &&
+        typeof data.backup.fileName === 'string' &&
+        typeof data.backup.byteLength === 'number'
+    );
 }

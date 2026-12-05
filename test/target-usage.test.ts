@@ -48,6 +48,20 @@ void test('matches confident references by exact IDs for both target families', 
     });
 });
 
+void test('tracks explicitly discovered manually created States outside the built-in namespaces', () => {
+    const targetId = 'javascript.0.created-manually';
+    const index = new TargetReferenceIndex();
+    index.addCustomTargets([targetId]);
+    index.add(candidate(targetId, { sourceId: 'scenes', instanceId: 'scenes.0', kind: 'scene-member' }));
+    index.add(candidate('javascript.0.not-a-custom-target'));
+
+    const [item] = index.rows([state(targetId)]);
+    assert.equal(item.family, 'custom-data');
+    assert.equal(item.status, 'used');
+    assert.equal(item.references[0].sourceId, 'scenes');
+    assert.equal(isTargetUsageId(targetId), true);
+});
+
 void test('deduplicates the same object field found by multiple scanners', () => {
     const index = new TargetReferenceIndex();
     const enumReference = {
@@ -202,7 +216,10 @@ void test('collects only the selected target and returns a bounded reference pag
     );
     assert.equal(isTargetUsageId('alias.0.selected'), true);
     assert.equal(isTargetUsageId('0_userdata.0.preference'), true);
-    assert.equal(isTargetUsageId('alias.1.selected'), false);
+    assert.equal(isTargetUsageId('alias.1.selected'), true);
+    assert.equal(isTargetUsageId('javascript.0.custom'), true);
+    assert.equal(isTargetUsageId('javascript.0.Manual point/temperature'), true);
+    assert.equal(isTargetUsageId('javascript.0.control\n'), false);
     assert.equal(isTargetUsageId('alias.0.'), false);
     assert.equal(isTargetUsageId('alias.0.pattern*'), false);
     assert.equal(isTargetUsageId(`alias.0.${'x'.repeat(2048)}`), false);

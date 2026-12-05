@@ -90,9 +90,35 @@ export function platformContext(adapter: ioBroker.Adapter, signal: AbortSignal):
                 }),
             );
             return {
-                objects: result.rows.slice(0, maxObjects).flatMap(({ value }) => (value ? [value] : [])),
-                complete: result.rows.length <= maxObjects,
+                objects: result.rows.flatMap(({ value }) => (value ? [value] : [])),
+                complete: true,
             };
+        },
+        async objectIds(type, prefix, limit) {
+            if (
+                !prefix ||
+                prefix.length > 400 ||
+                !Number.isSafeInteger(limit) ||
+                limit < 1 ||
+                limit > 20 ||
+                !/^[a-z][a-z0-9_-]*$/u.test(type)
+            ) {
+                throw new Error('Invalid object ID query');
+            }
+            const params = {
+                startkey: prefix,
+                endkey: `${prefix}\u{10ffff}`,
+                include_docs: false,
+            };
+            const result = systemViews.has(type)
+                ? await bounded(() => adapter.getObjectViewAsync('system', type, params))
+                : await bounded(() => adapter.getObjectListAsync(params));
+            if (result.rows.length > maxObjects) {
+                throw new Error('Object ID query limit');
+            }
+            return result.rows
+                .flatMap(row => (typeof row.id === 'string' && row.id.startsWith(prefix) ? [row.id] : []))
+                .slice(0, limit);
         },
         object: async id => (await bounded(() => adapter.getForeignObjectAsync(id))) ?? null,
         state: async id => (await bounded(() => adapter.getForeignStateAsync(id))) ?? null,

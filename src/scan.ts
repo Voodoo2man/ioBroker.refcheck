@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto';
-import type { Candidate, Coverage, Finding, FindingKind, Report, ScanContext, Source, SourceReport } from './model';
+import type {
+    Candidate,
+    Coverage,
+    Diagnostic,
+    Finding,
+    FindingKind,
+    Report,
+    ScanContext,
+    Source,
+    SourceReport,
+} from './model';
 
 const BATCH_SIZE = 32;
 const MAX_CANDIDATES_PER_SOURCE = 80_000;
@@ -9,6 +19,10 @@ const MAX_FINDINGS = 50_000;
 
 export interface ScanOptions {
     collectOnly?: boolean;
+    targetUsage?: boolean;
+    targetUsageIds?: readonly string[];
+    referenceSearch?: boolean;
+    referenceSearchTargetId?: string;
     onCandidate?: (candidate: Candidate) => void;
 }
 
@@ -146,7 +160,14 @@ export async function scan(
         onProgress?.(source.id);
         let produced = false;
         try {
-            for await (const extraction of source.collect(ctx, { targetUsage: options.collectOnly === true })) {
+            for await (const extraction of source.collect(ctx, {
+                targetUsage: options.targetUsage ?? options.collectOnly === true,
+                targetUsageIds: options.targetUsageIds,
+                referenceSearch: options.referenceSearch === true,
+                ...(options.referenceSearchTargetId
+                    ? { referenceSearchTargetId: options.referenceSearchTargetId }
+                    : {}),
+            })) {
                 produced = true;
                 if (ctx.signal.aborted) {
                     sourceReports.push({
@@ -165,17 +186,13 @@ export async function scan(
                     instanceId: extraction.instanceId,
                     coverage: usageUncertain ? 'partial' : extraction.coverage,
                     checked: 0,
-                    diagnostics: [...extraction.diagnostics].map(({ code, location }) => ({
-                        code: sanitizeCode(code),
-                        ...(source.id === 'yahka' && location
-                            ? {
-                                  location: {
-                                      ...(location.path ? { path: location.path } : {}),
-                                      ...(location.label ? { label: location.label } : {}),
-                                  },
-                              }
-                            : {}),
-                    })),
+                    diagnostics: [...extraction.diagnostics].map(({ code, location }) => {
+                        const publicLocation = publicDiagnosticLocation(source.id, code, location);
+                        return {
+                            code: sanitizeCode(code),
+                            ...(publicLocation ? { location: publicLocation } : {}),
+                        };
+                    }),
                 };
                 if (usageUncertain) {
                     report.diagnostics.push({ code: 'dynamic-target-usage' });
@@ -337,6 +354,97 @@ export async function scan(
         sources: sourceReports,
         findings: sortedFindings,
     };
+}
+
+function publicDiagnosticLocation(
+    sourceId: string,
+    code: string,
+    location: Diagnostic['location'],
+): Diagnostic['location'] | undefined {
+    if (!location) {
+        return undefined;
+    }
+    if (sourceId === 'yahka') {
+        return {
+            ...(location.path ? { path: location.path } : {}),
+            ...(location.label ? { label: location.label } : {}),
+        };
+    }
+    if (sourceId === 'javascript' && (code === 'script-byte-limit' || code === 'script-parse-error')) {
+        const objectId =
+            typeof location.objectId === 'string' &&
+            location.objectId.startsWith('script.js.') &&
+            location.objectId.length <= 512 &&
+            !containsControlCharacters(location.objectId)
+                ? location.objectId
+                : undefined;
+        const line = Number.isSafeInteger(location.line) && (location.line ?? 0) > 0 ? location.line : undefined;
+        const column =
+            Number.isSafeInteger(location.column) && (location.column ?? 0) > 0 ? location.column : undefined;
+        const label = sanitizeDiagnosticLabel(location.label);
+        return {
+            ...(objectId ? { objectId } : {}),
+            ...(line ? { line } : {}),
+            ...(column ? { column } : {}),
+            ...(label ? { label } : {}),
+        };
+    }
+    if (sourceId === 'echarts' && code === 'invalid-chart-line') {
+        const objectId =
+            typeof location.objectId === 'string' &&
+            location.objectId.startsWith('echarts.') &&
+            location.objectId.length <= 512 &&
+            !containsControlCharacters(location.objectId)
+                ? location.objectId
+                : undefined;
+        const path = sanitizeDiagnosticPath(location.path);
+        const label = sanitizeDiagnosticLabel(location.label);
+        return {
+            ...(objectId ? { objectId } : {}),
+            ...(path ? { path } : {}),
+            ...(label ? { label } : {}),
+        };
+    }
+    return undefined;
+}
+
+function containsControlCharacters(value: string): boolean {
+    for (const character of value) {
+        const code = character.charCodeAt(0);
+        if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function sanitizeDiagnosticLabel(value: string | undefined): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const clean = [...value]
+        .map(character => {
+            const code = character.charCodeAt(0);
+            return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? ' ' : character;
+        })
+        .join('');
+    const label = clean.replace(/\s+/gu, ' ').trim().slice(0, 200);
+    return label || undefined;
+}
+
+function sanitizeDiagnosticPath(
+    path: readonly (string | number)[] | undefined,
+): readonly (string | number)[] | undefined {
+    if (!Array.isArray(path) || path.length > 32) {
+        return undefined;
+    }
+    return path.every(
+        segment =>
+            (typeof segment === 'number' && Number.isSafeInteger(segment) && segment >= 0) ||
+            (typeof segment === 'string' && /^[A-Za-z_$][A-Za-z0-9_$-]*$/u.test(segment)),
+    )
+        ? [...path]
+        : undefined;
 }
 
 function sanitizeCode(code: string): string {

@@ -48,6 +48,9 @@ export interface Extraction {
 
 export interface SourceCollectionOptions {
     targetUsage?: boolean;
+    targetUsageIds?: readonly string[];
+    referenceSearch?: boolean;
+    referenceSearchTargetId?: string;
 }
 
 export interface Source {
@@ -66,6 +69,7 @@ export interface ScanContext {
     objects(type: string, prefix: string): Promise<ioBroker.Object[]>;
     allObjects(): Promise<ObjectCollection>;
     object(id: string): Promise<ioBroker.Object | null>;
+    objectIds?(type: string, prefix: string, limit: number): Promise<string[]>;
     state(id: string): Promise<ioBroker.State | null>;
     directory(
         namespace: string,

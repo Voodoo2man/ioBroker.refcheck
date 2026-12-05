@@ -4,24 +4,31 @@ import type { AdminConnection } from '@iobroker/socket-client';
 import { createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-type AliasPickerOptions = {
+type ObjectPickerOptions = {
     connection: AdminConnection;
     currentId?: string;
     lang: ioBroker.Languages;
     title: string;
-    isSelectable: (selected: string | string[], objects: Record<string, unknown>) => Promise<boolean>;
+    types: ioBroker.ObjectType[];
+    dialogName?: string;
+    filters?: { id?: string };
+    isSelectable?: (selected: string | string[], objects: Record<string, unknown>) => Promise<boolean>;
     onSelect: (id: string) => void;
+};
+
+type AliasPickerOptions = Omit<ObjectPickerOptions, 'types' | 'isSelectable'> & {
+    isSelectable: NonNullable<ObjectPickerOptions['isSelectable']>;
 };
 
 I18n.extendTranslations(dictionary);
 
 let pickerRoot: Root | undefined;
 
-export function isAliasTargetPickerOpen(): boolean {
+export function isObjectPickerOpen(): boolean {
     return pickerRoot !== undefined;
 }
 
-export function closeAliasTargetPicker(): boolean {
+export function closeObjectPicker(): boolean {
     if (!pickerRoot) {
         return false;
     }
@@ -31,13 +38,13 @@ export function closeAliasTargetPicker(): boolean {
     return true;
 }
 
-export function openAliasTargetPicker(options: AliasPickerOptions): void {
+export function openAdminObjectPicker(options: ObjectPickerOptions): void {
     const container = document.getElementById('alias-picker-root');
     if (!container) {
         throw new Error('The Admin object picker mount point is missing');
     }
 
-    closeAliasTargetPicker();
+    closeObjectPicker();
     I18n.setLanguage(options.lang);
 
     const storedThemeType = window.localStorage.getItem('App.themeType');
@@ -65,13 +72,14 @@ export function openAliasTargetPicker(options: AliasPickerOptions): void {
             { theme },
             createElement(DialogSelectID, {
                 imagePrefix: '../..',
-                dialogName: 'refcheck-alias-target',
+                dialogName: options.dialogName ?? 'refcheck-object-picker',
                 title: options.title,
                 theme,
                 themeName,
                 themeType,
                 socket: options.connection,
-                types: ['state'],
+                types: options.types,
+                filters: options.filters,
                 multiSelect: false,
                 notEditable: true,
                 selected: options.currentId,
@@ -86,4 +94,8 @@ export function openAliasTargetPicker(options: AliasPickerOptions): void {
             }),
         ),
     );
+}
+
+export function openAliasTargetPicker(options: AliasPickerOptions): void {
+    openAdminObjectPicker({ ...options, dialogName: 'refcheck-alias-target', types: ['state'] });
 }

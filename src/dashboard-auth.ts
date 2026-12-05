@@ -1,47 +1,54 @@
 const ADMIN_INSTANCE_ID = /^system\.adapter\.admin\.(?:0|[1-9]\d*)$/u;
-const USER_ID = /^system\.user\.[\w-]+$/u;
+const ADMIN_USER_ID = 'system.user.admin';
+const ADMIN_GROUP_ID = 'system.group.administrator';
+const USER_ID_PREFIX = 'system.user.';
 
 export interface DashboardAuthAccess {
     getObject(id: string): Promise<ioBroker.Object | null | undefined>;
     getState(id: string): Promise<ioBroker.State | null | undefined>;
-    isAdministrator(user: string): Promise<boolean>;
 }
 
-export async function dashboardMessageAllowed(
+export async function dashboardMessageUser(
     message: Pick<ioBroker.Message, 'from' | 'user'>,
     access: DashboardAuthAccess,
-): Promise<boolean> {
+): Promise<string | undefined> {
     const { from, user } = message;
     if (typeof from !== 'string' || !ADMIN_INSTANCE_ID.test(from)) {
-        return false;
+        return undefined;
     }
 
     const admin = await access.getObject(from);
-    const auth = (admin?.native as Record<string, unknown> | undefined)?.auth;
-    if (
-        !admin ||
-        admin._id !== from ||
-        admin.type !== 'instance' ||
-        admin.common?.enabled !== true ||
-        (auth !== true && auth !== false)
-    ) {
-        return false;
+    if (!admin || admin._id !== from || admin.type !== 'instance' || admin.common?.enabled !== true) {
+        return undefined;
     }
 
     const alive = await access.getState(`${from}.alive`);
     if (alive?.val !== true || alive.ack !== true) {
-        return false;
-    }
-    if (auth === false) {
-        return true;
+        return undefined;
     }
 
-    if (typeof user !== 'string' || !USER_ID.test(user)) {
-        return false;
+    if (
+        typeof user !== 'string' ||
+        !user.startsWith(USER_ID_PREFIX) ||
+        user.length === USER_ID_PREFIX.length ||
+        /[*?]/u.test(user)
+    ) {
+        return undefined;
     }
-    const account = await access.getObject(user);
-    if (account?._id !== user || account.type !== 'user' || account.common?.enabled !== true) {
-        return false;
+    if (user === ADMIN_USER_ID) {
+        return user;
     }
-    return access.isAdministrator(user);
+
+    const [userObject, administratorGroup] = await Promise.all([
+        access.getObject(user),
+        access.getObject(ADMIN_GROUP_ID),
+    ]);
+    if (!userObject || userObject._id !== user || userObject.type !== 'user') {
+        return undefined;
+    }
+    if (!administratorGroup || administratorGroup._id !== ADMIN_GROUP_ID || administratorGroup.type !== 'group') {
+        return undefined;
+    }
+    const members = (administratorGroup.common as Record<string, unknown> | undefined)?.members;
+    return Array.isArray(members) && members.includes(user) ? user : undefined;
 }

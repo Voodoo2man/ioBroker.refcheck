@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Finding } from '../src/model';
 import {
+    aliasBatchSelectable,
+    validAliasDeletionPreparation,
     aliasDeletionId,
     enumMemberDetails,
     enumMemberRemovable,
@@ -9,6 +11,7 @@ import {
     findingId,
     findingSecondaryField,
     opensAdminDestinationInNewTab,
+    renderPreservingPageScroll,
 } from '../src-admin/finding-actions';
 
 function finding(overrides: Partial<Finding> = {}): Finding {
@@ -25,6 +28,27 @@ function finding(overrides: Partial<Finding> = {}): Finding {
         ...overrides,
     };
 }
+
+void test('restores the page position after an alias selection render resets it', () => {
+    const page = {
+        scrollX: 24,
+        scrollY: 780,
+        scrollTo(options: { left: number; top: number; behavior: 'instant' }) {
+            this.scrollX = options.left;
+            this.scrollY = options.top;
+        },
+    };
+    let rendered = false;
+
+    renderPreservingPageScroll(() => {
+        rendered = true;
+        page.scrollX = 0;
+        page.scrollY = 0;
+    }, page);
+
+    assert.equal(rendered, true);
+    assert.deepEqual({ x: page.scrollX, y: page.scrollY }, { x: 24, y: 780 });
+});
 
 void test('alias target details show and copy the alias ID while keeping its target secondary', () => {
     const alias = finding({
@@ -73,6 +97,9 @@ void test('alias deletion is offered only for current alias errors with a safe f
         location: { objectId: aliasId, path: ['common', 'alias', 'id'] },
     });
     assert.equal(aliasDeletionId(unconfiguredAlias), aliasId);
+    assert.equal(aliasBatchSelectable(unconfiguredAlias), true);
+    assert.equal(aliasBatchSelectable({ ...directionalAlias, ignored: true }), false);
+    assert.equal(aliasBatchSelectable({ ...alias, stale: true }), false);
     assert.equal(aliasDeletionId({ ...alias, targetId: '' }), undefined);
     assert.equal(aliasDeletionId({ ...unconfiguredAlias, targetId: 'stale.state' }), undefined);
     assert.equal(aliasDeletionId({ ...alias, stale: true }), undefined);
@@ -84,6 +111,31 @@ void test('alias deletion is offered only for current alias errors with a safe f
     assert.equal(
         aliasDeletionId({ ...alias, location: { ...alias.location, path: ['native', 'alias', 'id'] } }),
         undefined,
+    );
+});
+
+void test('allows safe alias findings with an internal ASCII space to be batch-selected', () => {
+    const aliasId = 'alias.0.Sensoren.Bewegungsmelder.Katzenklo Bewegungsmelder.occupancy_timeout';
+    const alias = finding({
+        sourceId: 'alias',
+        instanceId: 'alias.0',
+        targetId: 'device.0.missing',
+        kind: 'alias-target',
+        location: { objectId: aliasId, path: ['common', 'alias', 'id'] },
+    });
+
+    assert.equal(aliasDeletionId(alias), aliasId);
+    assert.equal(aliasBatchSelectable(alias), true);
+    assert.deepEqual(findingAdminDestination(alias), {
+        hash: '#tab-objects/edit/alias.0.Sensoren.Bewegungsmelder.Katzenklo%20Bewegungsmelder.occupancy_timeout',
+        label: 'openFindingObject',
+    });
+    assert.equal(
+        aliasBatchSelectable({
+            ...alias,
+            location: { ...alias.location, objectId: 'alias.0.Sensoren.Bewegungsmelder. Katzenklo.occupancy_timeout' },
+        }),
+        false,
     );
 });
 
@@ -125,7 +177,7 @@ void test('JavaScript findings open the script object while Blockly findings ope
     );
 });
 
-void test('JavaScript script and Blockly Scripts-tab destinations open in a new Admin tab', () => {
+void test('JavaScript, Blockly, and Yahka destinations open in a new Admin tab', () => {
     const scriptDestination = findingAdminDestination(finding());
     assert.ok(scriptDestination);
     assert.equal(opensAdminDestinationInNewTab(scriptDestination), true);
@@ -145,7 +197,7 @@ void test('JavaScript script and Blockly Scripts-tab destinations open in a new 
         }),
     );
     assert.ok(yahkaDestination);
-    assert.equal(opensAdminDestinationInNewTab(yahkaDestination), false);
+    assert.equal(opensAdminDestinationInNewTab(yahkaDestination), true);
 });
 
 void test('Yahka findings open the matching adapter configuration', () => {
@@ -295,4 +347,33 @@ void test('navigation omits missing, unsafe, or mismatched destinations', () => 
         ),
         undefined,
     );
+});
+
+void test('rejects incomplete or stale batch preparation responses before displaying them', () => {
+    const item = {
+        key: 'a',
+        aliasId: 'alias.0.a',
+        targetId: 'x.0.a',
+        inbound: { count: 0, references: [], truncated: false, uncertain: false },
+    };
+    const data = {
+        preparationId: 'token',
+        reportId: 'report',
+        reportCoverage: 'complete',
+        inboundCoverage: 'partial',
+        inboundDiagnostics: [],
+        count: 1,
+        items: [item],
+        backup: { ready: true, backupId: 'backup', fileName: 'backup.json', byteLength: 2 },
+    };
+    assert.equal(validAliasDeletionPreparation(data, 'report', ['a']), true);
+    assert.equal(validAliasDeletionPreparation({}, 'report', ['a']), false);
+    assert.equal(validAliasDeletionPreparation({ ...data, items: undefined }, 'report', ['a']), false);
+    assert.equal(validAliasDeletionPreparation({ ...data, inboundDiagnostics: undefined }, 'report', ['a']), false);
+    assert.equal(
+        validAliasDeletionPreparation({ ...data, items: [{ ...item, inbound: undefined }] }, 'report', ['a']),
+        false,
+    );
+    assert.equal(validAliasDeletionPreparation(data, 'other', ['a']), false);
+    assert.equal(validAliasDeletionPreparation(data, 'report', ['b']), false);
 });

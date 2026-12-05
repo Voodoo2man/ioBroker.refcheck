@@ -7,6 +7,11 @@ import { yahkaSource } from './yahka';
 import { alexa2Source } from './alexa2';
 import { echartsSource } from './echarts';
 import { aliasSource } from './alias';
+import { scenesSource } from './scenes';
+import { schedulerSource } from './scheduler';
+import { eventlistSource } from './eventlist';
+import { iqontrolSource } from './iqontrol';
+import { auraSource } from './aura';
 import type { Source } from '../model';
 
 export const builtInSources: readonly Source[] = [
@@ -19,6 +24,11 @@ export const builtInSources: readonly Source[] = [
     alexa2Source,
     echartsSource,
     aliasSource,
+    scenesSource,
+    schedulerSource,
+    eventlistSource,
+    iqontrolSource,
+    auraSource,
 ];
 
 export {
@@ -31,4 +41,9 @@ export {
     alexa2Source,
     echartsSource,
     aliasSource,
+    scenesSource,
+    schedulerSource,
+    eventlistSource,
+    iqontrolSource,
+    auraSource,
 };

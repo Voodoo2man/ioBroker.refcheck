@@ -3,8 +3,20 @@ import type { Candidate, Location } from './model';
 const maxTrackedTargets = 5000;
 const maxTargetIdLength = 2048;
 const maxLocationsPerTarget = 2;
+function isConcreteStateId(value: string): boolean {
+    if (['*', '?', '[', ']'].some(character => value.includes(character))) {
+        return false;
+    }
+    for (const character of value) {
+        const code = character.codePointAt(0);
+        if (code === undefined || code < 32 || (code >= 127 && code <= 159)) {
+            return false;
+        }
+    }
+    return true;
+}
 
-export type TargetFamily = 'alias' | 'user-data';
+export type TargetFamily = 'alias' | 'user-data' | 'custom-data';
 export type TargetUsageStatus = 'used' | 'not-referenced' | 'unknown';
 
 export interface TargetUsageLocation {
@@ -170,8 +182,11 @@ export function isTargetUsageId(value: unknown): value is string {
         typeof value === 'string' &&
         value.length <= maxTargetIdLength &&
         value.trim() === value &&
-        !Array.from(value).some(character => character.charCodeAt(0) < 32 || character === '*' || character === '?') &&
-        targetFamily(value) !== undefined
+        value.includes('.') &&
+        !value.startsWith('.') &&
+        !value.endsWith('.') &&
+        !value.includes('..') &&
+        isConcreteStateId(value)
     );
 }
 
@@ -181,6 +196,7 @@ function isTargetFamilyPrefix(id: string): boolean {
 }
 
 export class TargetReferenceIndex {
+    private readonly customTargets = new Set<string>();
     private readonly references = new Map<
         string,
         {
@@ -202,6 +218,19 @@ export class TargetReferenceIndex {
         return this.uncertainSource || this.uncertain.size > 0;
     }
 
+    addCustomTargets(targetIds: readonly string[]): void {
+        for (const targetId of targetIds) {
+            if (!isConcreteStateId(targetId) || targetFamily(targetId)) {
+                continue;
+            }
+            if (this.customTargets.size >= maxTrackedTargets) {
+                this.limited = true;
+                return;
+            }
+            this.customTargets.add(targetId);
+        }
+    }
+
     markUncertainSource(): void {
         this.uncertainSource = true;
     }
@@ -213,7 +242,7 @@ export class TargetReferenceIndex {
             this.uncertainSource ||= dynamic;
             return;
         }
-        if (targetId.trim() !== targetId || !targetFamily(targetId)) {
+        if (targetId.trim() !== targetId || (!targetFamily(targetId) && !this.customTargets.has(targetId))) {
             this.uncertainSource ||= isTargetFamilyPrefix(targetId);
             return;
         }
@@ -275,7 +304,8 @@ export class TargetReferenceIndex {
                 if (object.type !== 'state' || typeof object._id !== 'string') {
                     return [];
                 }
-                const family = targetFamily(object._id);
+                const family =
+                    targetFamily(object._id) ?? (this.customTargets.has(object._id) ? 'custom-data' : undefined);
                 if (!family) {
                     return [];
                 }

@@ -1,18 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import {
-    Adapter,
-    commonTools,
-    getAbsoluteInstanceDataDir,
-    type AdapterOptions as CoreAdapterOptions,
-} from '@iobroker/adapter-core';
-import { discoverAdapterProfiles } from './adapter-profiles';
+import { Adapter, getAbsoluteInstanceDataDir, type AdapterOptions as CoreAdapterOptions } from '@iobroker/adapter-core';
 import { deleteAliasObjectSafely } from './alias-deletion';
 import { removeEnumMemberSafely } from './enum-members';
 import { platformContext } from './scan-context';
-import { counts, RequestError, ScanService } from './service';
+import { counts, RequestError, ScanService, type AliasDeletionAuthorization } from './service';
 import { builtInSources } from './sources';
 import { Storage } from './storage';
-import { dashboardMessageAllowed } from './dashboard-auth';
+import { dashboardMessageUser } from './dashboard-auth';
 
 type AdapterOptions = Partial<CoreAdapterOptions>;
 
@@ -89,10 +83,6 @@ class Refcheck extends Adapter {
                 builtInSources,
                 signal => platformContext(this, signal),
                 () => this.publish(),
-                async () => {
-                    const installedAdapters = Object.keys(commonTools.getInstalledInfo());
-                    return discoverAdapterProfiles(installedAdapters, name => commonTools.getAdapterDir(name));
-                },
                 async ({ aliasId, direction, expectedTargetId, targetId }) => {
                     const aliasObject = await this.getForeignObjectAsync(aliasId);
                     const currentTarget = aliasObject
@@ -147,6 +137,11 @@ class Refcheck extends Adapter {
                             await this.delForeignObjectAsync(id);
                         },
                     ),
+                {
+                    instanceId: this.namespace,
+                    getObject: (id, user) => this.getForeignObjectAsync(id, { user }),
+                    deleteObject: (id, user) => this.delForeignObjectAsync(id, { recursive: false, user }),
+                },
             );
             await this.subscribeStatesAsync('scan');
             await this.publish();
@@ -221,12 +216,10 @@ class Refcheck extends Adapter {
         }
     }
 
-    private dashboardAllowed(message: ioBroker.Message): Promise<boolean> {
-        return dashboardMessageAllowed(message, {
+    private dashboardUser(message: ioBroker.Message): Promise<string | undefined> {
+        return dashboardMessageUser(message, {
             getObject: id => this.getForeignObjectAsync(id),
             getState: id => this.getForeignStateAsync(id),
-            isAdministrator: async user =>
-                user === 'system.user.admin' || (await this.checkGroupAsync(user, 'system.group.administrator')),
         });
     }
 
@@ -251,12 +244,25 @@ class Refcheck extends Adapter {
         }
         this.pendingRequests++;
         try {
-            if (!(await this.dashboardAllowed(message))) {
+            const user = await this.dashboardUser(message);
+            if (!user) {
                 reply({ ok: false, error: 'forbidden' });
                 return;
             }
+            const request = isRecord(message.message) ? message.message : undefined;
+            const batchAction = request?.action;
+            let authorization: AliasDeletionAuthorization | undefined;
+            if (
+                batchAction === 'aliasDeletionCandidates' ||
+                batchAction === 'prepareAliasDeletion' ||
+                batchAction === 'confirmAliasDeletion' ||
+                batchAction === 'cancelAliasDeletion' ||
+                batchAction === 'downloadAliasDeletionBackup'
+            ) {
+                authorization = { user, instanceId: this.namespace };
+            }
             if (!this.stopping) {
-                reply({ ok: true, data: await this.service.request(message.message) });
+                reply({ ok: true, data: await this.service.request(message.message, authorization) });
             }
         } catch (error) {
             reply(
