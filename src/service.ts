@@ -1734,6 +1734,7 @@ export class ScanService {
                 }
             }
 
+            let backupVerified = false;
             for (let index = 0; index < preparation.items.length; index++) {
                 if (!preflight[index]) {
                     continue;
@@ -1787,6 +1788,32 @@ export class ScanService {
                 if (item.finding.outcome === 'missing' && targetObject) {
                     outcomes[index].reason = 'target-present';
                     continue;
+                }
+                if (!backupVerified) {
+                    try {
+                        const backup = await this.storage.readAliasDeletionBackup(preparation.backupId);
+                        const backupObjects = JSON.parse(backup.contents) as Record<string, ioBroker.Object>;
+                        if (
+                            backup.fileName !== preparation.backupFileName ||
+                            backup.byteLength !== preparation.backupByteLength ||
+                            Object.keys(backupObjects).length !== preparation.items.length ||
+                            preparation.items.some(preparedItem => {
+                                const backupObject = backupObjects[preparedItem.aliasId];
+                                return (
+                                    !backupObject || aliasObjectFingerprint(backupObject) !== preparedItem.fingerprint
+                                );
+                            })
+                        ) {
+                            throw new Error('Alias deletion backup changed after preparation');
+                        }
+                        backupVerified = true;
+                    } catch {
+                        outcomes.forEach(outcome => {
+                            outcome.status = 'failed';
+                            outcome.reason = 'backup-not-verified';
+                        });
+                        break;
+                    }
                 }
                 try {
                     deleteAttempted = true;

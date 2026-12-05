@@ -399,6 +399,48 @@ void test('deletes selected simple missing aliases only after a private Admin-im
     await fixture.service.stop();
 });
 
+void test('refuses batch deletion when the recovery backup is no longer private and verified', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-backup-changed-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = batchAliasDeletionFixture(directory);
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+    assert.ok(finding);
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: [finding.key] },
+        batchAuthorization,
+    )) as { preparationId: string };
+    fixture.storage.readAliasDeletionBackup = async () => {
+        throw new Error('Backup ACL or contents changed');
+    };
+
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 1,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { status: string; reason?: string }[]; followUpScan?: unknown };
+
+    assert.deepEqual(result.outcomes, [
+        {
+            aliasId: 'alias.0.room.lamp',
+            targetId: 'device.0.missing',
+            status: 'failed',
+            reason: 'backup-not-verified',
+        },
+    ]);
+    assert.equal(result.followUpScan, undefined);
+    assert.equal(fixture.deleteAttempts, 0);
+    assert.notEqual(fixture.aliases.get('alias.0.room.lamp'), null);
+    await fixture.service.stop();
+});
+
 void test('batch deletion accepts safe alias IDs with internal ASCII spaces through preparation and confirmation', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-spaces-'));
     t.after(() => rm(directory, { recursive: true, force: true }));

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { renameSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -22,6 +23,186 @@ const aliasDeletionBackupPattern = /^alias-deletion-([a-f0-9-]{36})\.json$/u;
 const aliasDeletionBackupObjectLimit = 25;
 const aliasDeletionBackupFileLimit = 32;
 const aliasDeletionBackupByteLimit = 1024 * 1024;
+const isWindows = process.platform === 'win32';
+
+// Windows PowerShell applies and verifies a single-user DACL, then uses MOVEFILE_WRITE_THROUGH for the final rename.
+const windowsBackupSecurityScript = String.raw`$ErrorActionPreference = 'Stop'
+$moveFileExSource = @'
+using System.Runtime.InteropServices;
+public static class RefcheckWindowsMoveFile {
+    public const int MoveFileWriteThrough = 0x8;
+    [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    public static extern bool MoveFileEx(string existingFileName, string newFileName, int flags);
+}
+'@
+
+function Assert-PrivateDacl {
+    param($security, $sid, [bool]$isDirectory)
+
+    if ($security.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+        throw 'Backup ACL owner mismatch'
+    }
+    $rules = @($security.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    if ($rules.Count -ne 1) {
+        throw 'Unexpected backup ACL entries'
+    }
+    $rule = $rules[0]
+    if (
+        $rule.IdentityReference.Value -ne $sid.Value -or
+        $rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or
+        $rule.FileSystemRights -ne $expectedRights -or
+        $rule.PropagationFlags -ne [System.Security.AccessControl.PropagationFlags]::None
+    ) {
+        throw 'Unexpected backup ACL rule'
+    }
+    if ($isDirectory) {
+        if (
+            -not $security.AreAccessRulesProtected -or
+            $rule.IsInherited -or
+            $rule.InheritanceFlags -ne $directoryInheritance
+        ) {
+            throw 'Backup directory ACL is not explicitly private'
+        }
+    } elseif (
+        -not $security.AreAccessRulesProtected -or
+        $rule.IsInherited -or
+        $rule.InheritanceFlags -ne [System.Security.AccessControl.InheritanceFlags]::None
+    ) {
+        throw 'Backup file ACL is not explicitly private'
+    }
+}
+
+try {
+    $operation = $env:IOBROKER_REFCHECK_BACKUP_OPERATION
+    $directoryPath = $env:IOBROKER_REFCHECK_BACKUP_DIRECTORY
+    $temporaryPath = $env:IOBROKER_REFCHECK_BACKUP_TEMPORARY
+    $filePath = $env:IOBROKER_REFCHECK_BACKUP_FILE
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    $expectedRights = [System.Security.AccessControl.FileSystemRights]::FullControl
+    $directoryInheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $ownerAndAccessSections = [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Access
+    if (
+        $null -eq $identity -or
+        [string]::IsNullOrWhiteSpace($directoryPath)
+    ) {
+        throw 'Windows backup identity or directory is unavailable'
+    }
+
+    if ($operation -eq 'prepare') {
+        $directoryAcl = [System.Security.AccessControl.DirectorySecurity]::new()
+        $directoryAcl.SetAccessRuleProtection($true, $false)
+        $directoryAcl.SetOwner($identity)
+        $directoryRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $identity,
+            $expectedRights,
+            $directoryInheritance,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$directoryAcl.AddAccessRule($directoryRule)
+        [System.IO.Directory]::SetAccessControl($directoryPath, $directoryAcl)
+    } elseif ($operation -eq 'rename') {
+        if ([string]::IsNullOrWhiteSpace($temporaryPath) -or [string]::IsNullOrWhiteSpace($filePath)) {
+            throw 'Windows backup rename paths are unavailable'
+        }
+        $fileAcl = [System.Security.AccessControl.FileSecurity]::new()
+        $fileAcl.SetAccessRuleProtection($true, $false)
+        $fileAcl.SetOwner($identity)
+        $fileRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $identity,
+            $expectedRights,
+            [System.Security.AccessControl.InheritanceFlags]::None,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$fileAcl.AddAccessRule($fileRule)
+        [System.IO.File]::SetAccessControl($temporaryPath, $fileAcl)
+        Assert-PrivateDacl $fileAcl $identity $false
+        $fileStream = [System.IO.File]::Open(
+            $temporaryPath,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::ReadWrite,
+            [System.IO.FileShare]::Read
+        )
+        try {
+            $fileStream.Flush($true)
+        } finally {
+            $fileStream.Dispose()
+        }
+        [void](Add-Type -TypeDefinition $moveFileExSource -ErrorAction Stop)
+        if (
+            -not [RefcheckWindowsMoveFile]::MoveFileEx(
+                $temporaryPath,
+                $filePath,
+                [RefcheckWindowsMoveFile]::MoveFileWriteThrough
+            )
+        ) {
+            $win32Error = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw [System.ComponentModel.Win32Exception]::new($win32Error)
+        }
+    } elseif ($operation -ne 'verify') {
+        throw 'Invalid Windows backup operation'
+    }
+
+    if ($operation -eq 'prepare' -or $operation -eq 'verify') {
+        $directoryAcl = [System.IO.Directory]::GetAccessControl($directoryPath, $ownerAndAccessSections)
+        Assert-PrivateDacl $directoryAcl $identity $true
+        if ($operation -eq 'verify') {
+            if ([string]::IsNullOrWhiteSpace($filePath)) {
+                throw 'Windows backup file path is unavailable'
+            }
+            $fileAcl = [System.IO.File]::GetAccessControl($filePath, $ownerAndAccessSections)
+            Assert-PrivateDacl $fileAcl $identity $false
+        }
+    }
+    exit 0
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+}`;
+
+type WindowsBackupOperation = 'prepare' | 'rename' | 'verify';
+
+async function runWindowsBackupOperation(
+    operation: WindowsBackupOperation,
+    directory: string,
+    temporaryPath?: string,
+    filePath?: string,
+): Promise<void> {
+    if (!isWindows) {
+        return;
+    }
+    const systemRoot = process.env.SystemRoot;
+    if (!systemRoot) {
+        throw new Error('Windows system directory is unavailable');
+    }
+    const powershellPath = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    await new Promise<void>((resolve, reject) => {
+        execFile(
+            powershellPath,
+            ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', windowsBackupSecurityScript],
+            {
+                windowsHide: true,
+                timeout: 15_000,
+                maxBuffer: 16 * 1024,
+                env: {
+                    ...process.env,
+                    IOBROKER_REFCHECK_BACKUP_OPERATION: operation,
+                    IOBROKER_REFCHECK_BACKUP_DIRECTORY: directory,
+                    IOBROKER_REFCHECK_BACKUP_TEMPORARY: temporaryPath ?? '',
+                    IOBROKER_REFCHECK_BACKUP_FILE: filePath ?? '',
+                },
+            },
+            error => {
+                if (error) {
+                    reject(new Error('Windows alias backup security or durability operation failed', { cause: error }));
+                } else {
+                    resolve();
+                }
+            },
+        );
+    });
+}
 
 export interface AliasDeletionBackup {
     backupId: string;
@@ -256,7 +437,9 @@ export class Storage {
         if (!instanceDirectoryInfo.isDirectory() || instanceDirectoryInfo.isSymbolicLink()) {
             throw new Error('Instance data directory is not private storage');
         }
-        await chmod(this.directory, 0o700);
+        if (!isWindows) {
+            await chmod(this.directory, 0o700);
+        }
         await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
             if (error.code !== 'EEXIST') {
                 throw error;
@@ -266,7 +449,11 @@ export class Storage {
         if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink()) {
             throw new Error('Alias backup directory is not private storage');
         }
-        await chmod(directory, 0o700);
+        if (isWindows) {
+            await runWindowsBackupOperation('prepare', directory);
+        } else {
+            await chmod(directory, 0o700);
+        }
         const existing = (await readdir(directory)).filter(name => aliasDeletionBackupPattern.test(name));
         if (existing.length >= aliasDeletionBackupFileLimit) {
             throw new Error('Alias backup retention limit reached');
@@ -285,17 +472,30 @@ export class Storage {
             } finally {
                 await handle.close();
             }
-            await chmod(tempPath, 0o600);
-            await rename(tempPath, filePath);
-            finalCreated = true;
-            const directoryHandle = await open(directory, 'r');
-            try {
-                await directoryHandle.sync();
-            } finally {
-                await directoryHandle.close();
+            if (!isWindows) {
+                await chmod(tempPath, 0o600);
+            }
+            if (isWindows) {
+                await runWindowsBackupOperation('rename', directory, tempPath, filePath);
+                finalCreated = true;
+                await runWindowsBackupOperation('verify', directory, undefined, filePath);
+            } else {
+                await rename(tempPath, filePath);
+                finalCreated = true;
+                const directoryHandle = await open(directory, 'r');
+                try {
+                    await directoryHandle.sync();
+                } finally {
+                    await directoryHandle.close();
+                }
             }
             const info = await lstat(filePath);
-            if (!info.isFile() || info.isSymbolicLink() || info.size !== byteLength || (info.mode & 0o077) !== 0) {
+            if (
+                !info.isFile() ||
+                info.isSymbolicLink() ||
+                info.size !== byteLength ||
+                (!isWindows && (info.mode & 0o077) !== 0)
+            ) {
                 throw new Error('Alias backup permissions or size could not be verified');
             }
             const readBack = await readFile(filePath, 'utf8');
@@ -321,16 +521,20 @@ export class Storage {
             throw new Error('Invalid alias backup identifier');
         }
         const fileName = `alias-deletion-${backupId}.json`;
-        const filePath = join(this.directory, aliasDeletionBackupDirectory, fileName);
+        const backupDirectory = join(this.directory, aliasDeletionBackupDirectory);
+        const filePath = join(backupDirectory, fileName);
         const info = await lstat(filePath);
         if (
             !info.isFile() ||
             info.isSymbolicLink() ||
             info.size < 2 ||
             info.size > aliasDeletionBackupByteLimit ||
-            (info.mode & 0o077) !== 0
+            (!isWindows && (info.mode & 0o077) !== 0)
         ) {
             throw new Error('Alias backup is unavailable or not private');
+        }
+        if (isWindows) {
+            await runWindowsBackupOperation('verify', backupDirectory, undefined, filePath);
         }
         const contents = await readFile(filePath, 'utf8');
         if (Buffer.byteLength(contents) !== info.size) {
