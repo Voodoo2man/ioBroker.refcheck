@@ -1,7 +1,13 @@
 import { AdminConnection, isPermissionError } from '@iobroker/socket-client';
-import { closeAliasTargetPicker, isAliasTargetPickerOpen, openAliasTargetPicker } from './alias-picker';
-import { formatCoverageDiagnostic } from './coverage-presentation';
+import { closeObjectPicker, isObjectPickerOpen, openAdminObjectPicker, openAliasTargetPicker } from './alias-picker';
 import {
+    formatCoverageDiagnostic,
+    integrationStatusCounts,
+    integrationStatusPillCounts,
+} from './coverage-presentation';
+import {
+    aliasBatchSelectable,
+    validAliasDeletionPreparation,
     aliasDeletionId,
     enumMemberDetails,
     enumMemberRemovable,
@@ -9,14 +15,32 @@ import {
     findingId,
     findingSecondaryField,
     opensAdminDestinationInNewTab,
+    renderPreservingPageScroll,
 } from './finding-actions';
-import { findingActionKey, findingGuidanceKeys, findingLabelKey } from './finding-presentation';
+import {
+    findingActionKey,
+    findingGuidanceKeys,
+    findingLabelKey,
+    formatJavaScriptScriptPath,
+    javascriptSourceLineLocation,
+} from './finding-presentation';
 import {
     targetUsageFamilyDiagnostic,
     targetUsageFilterMatches,
     targetUsageSourceDiagnostic,
     type TargetUsageFilter,
 } from './target-usage-presentation';
+import {
+    adjustReferenceGraphZoom,
+    clampReferenceNodeX,
+    formatReferenceGraphSummary,
+    REFERENCE_GRAPH_NODE_HEIGHT,
+    REFERENCE_GRAPH_NODE_WIDTH,
+    REFERENCE_GRAPH_WIDTH,
+    REFERENCE_GRAPH_ZOOM_MAX,
+    REFERENCE_GRAPH_ZOOM_MIN,
+    referenceEdgeRoute,
+} from './reference-graph-layout';
 type Coverage = 'complete' | 'partial' | 'not-installed' | 'skipped' | 'error';
 type Outcome = 'missing' | 'type-conflict' | 'dynamic' | 'unresolved' | 'invalid';
 type FindingLocation = {
@@ -45,6 +69,53 @@ type Finding = {
     stale?: boolean;
     ignored?: boolean;
 };
+type AliasDeletionBatchPreparation = {
+    preparationId: string;
+    reportId: string;
+    instanceId: string;
+    reportCoverage: Coverage;
+    expiresAt: number;
+    count: number;
+    items: {
+        key: string;
+        aliasId: string;
+        targetId: string;
+        inbound?: {
+            count: number;
+            references: {
+                sourceId: string;
+                instanceId: string;
+                kind: string;
+                usage: string;
+                location: FindingLocation;
+                inactive: boolean;
+            }[];
+            truncated: boolean;
+            uncertain: boolean;
+        };
+    }[];
+    inboundCoverage: Coverage;
+    inboundDiagnostics: string[];
+    backup: {
+        ready: boolean;
+        backupId: string;
+        fileName: string;
+        byteLength: number;
+        format: string;
+        retention: string;
+        restore: string;
+    };
+    confirmation: string;
+};
+type AliasDeletionBatchResult = {
+    reportId: string;
+    backupId: string;
+    outcomes: { aliasId: string; targetId: string; status: 'deleted' | 'skipped' | 'failed'; reason?: string }[];
+    followUpScan?: { running: boolean; scanId?: string; alreadyRunning: boolean };
+};
+type AliasDeletionDialog =
+    | { phase: 'confirm'; preparation: AliasDeletionBatchPreparation }
+    | { phase: 'result'; preparation: AliasDeletionBatchPreparation; result: AliasDeletionBatchResult };
 type SourceReport = {
     sourceId: string;
     instanceId: string;
@@ -73,7 +144,7 @@ type TargetUsageState = 'used' | 'not-referenced' | 'unknown';
 type TargetUsageLocation = FindingLocation;
 type TargetUsageItem = {
     targetId: string;
-    family: 'alias' | 'user-data';
+    family: 'alias' | 'user-data' | 'custom-data';
     status: TargetUsageState;
     references: { sourceId: string; instanceId: string; location: TargetUsageLocation }[];
     referenceCount: number;
@@ -81,7 +152,10 @@ type TargetUsageItem = {
 type TargetUsageReport = {
     coverage: 'complete' | 'partial';
     sources: { sourceId: string; instanceId: string; coverage: Coverage; diagnostics: string[] }[];
-    families: Record<'alias' | 'user-data', { coverage: 'complete' | 'partial' | 'error'; diagnostics: string[] }>;
+    families: Record<
+        'alias' | 'user-data' | 'custom-data',
+        { coverage: 'complete' | 'partial' | 'error'; diagnostics: string[] }
+    >;
     items: TargetUsageItem[];
     diagnostics: string[];
 };
@@ -95,6 +169,89 @@ type TargetUsageReferencePage = {
     references: TargetUsageItem['references'];
     diagnostics: string[];
 };
+type ReferenceHit = {
+    id: string;
+    targetId: string;
+    sourceId: string;
+    instanceId: string;
+    usage: 'read' | 'write' | 'trigger' | 'link';
+    kind: string;
+    confidence: 'confirmed' | 'uncertain';
+    inactive: boolean;
+    location: FindingLocation;
+};
+type ReferenceNode = { id: string; kind: string; label: string; target: boolean };
+type ReferenceEdge = {
+    id: string;
+    source: string;
+    target: string;
+    usage: ReferenceHit['usage'];
+    confidence: ReferenceHit['confidence'];
+    inactive: boolean;
+    referenceCount: number;
+    references: { id: string; location: FindingLocation }[];
+};
+type ReferenceSearchResult = {
+    scanId: string;
+    createdAt: number;
+    targetId: string;
+    targetExists: boolean;
+    targetType?: string;
+    offset: number;
+    limit: number;
+    total: number;
+    coverage: Coverage;
+    sources: TargetUsageReport['sources'];
+    diagnostics: string[];
+    references: ReferenceHit[];
+    graph: {
+        nodes: ReferenceNode[];
+        edges: ReferenceEdge[];
+        coverage: Coverage;
+        truncated: boolean;
+        nextPage?: number;
+        scanId: string;
+        createdAt: number;
+    };
+    truncated: boolean;
+    nextPage?: number;
+};
+type ReferenceSearchView = {
+    result: ReferenceSearchResult;
+    targetQuery: string;
+    sourceFilter: string;
+    usageFilter: string;
+    resultQuery: string;
+    sort: string;
+    selectedNode: string;
+    selectedHit: string;
+    zoom: number;
+};
+type ReferenceSuggestions = {
+    prefix: string;
+    objectType: string;
+    available: boolean;
+    suggestions: string[];
+    truncated: boolean;
+};
+type FindingChange = {
+    key: string;
+    status: 'new' | 'resolved' | 'unchanged' | 'not-verifiable';
+    sourceId?: string;
+    targetId?: string;
+    outcome?: string;
+};
+type HistoryComparison = {
+    fromId: string;
+    toId: string;
+    fromFinishedAt: number;
+    toFinishedAt: number;
+    coverageComparable: boolean;
+    historyDataAvailable: boolean;
+    truncated: boolean;
+    counts: Record<FindingChange['status'], number>;
+    changes: FindingChange[];
+};
 type Envelope<T> =
     { ok: true; data: T } | { ok: false; error: 'forbidden' | 'offline' | 'invalid' | 'failed'; detail?: string };
 type Instance = { _id: string; common?: { enabled?: boolean; name?: string; title?: string }; native?: unknown };
@@ -107,16 +264,39 @@ const TEXT: Record<string, Record<string, string>> = {
     en: {
         title: 'Reference check',
         subtitle: 'Find and follow broken references across your ioBroker setup.',
-        dashboard: 'Overview',
-        targetUsage: 'Unused custom data points',
+        targetUsage: 'Custom data points',
+        referenceSearch: 'Reference search',
+        referenceSearchIntro:
+            'Search exact object IDs across stored configuration and supported static sources. Results describe inspected configuration, not runtime access. Partial coverage or no matches do not prove an object is unused.',
+        referenceSearchTarget: 'Enter an exact object ID or prefix…',
+        referenceSearchBrowse: 'Browse objects…',
+        referencePickerUnavailable: 'The Admin object list is unavailable. Reconnect to Admin and try again.',
+        referenceSearchType: 'Suggestion object type',
+        referenceSearchRun: 'Search references',
+        referenceSearchNoResults: 'No matching references were found in the inspected data.',
+        referenceSearchConfirmed: 'Static reference',
+        referenceSearchUncertain: 'Uncertain text match',
+        referenceSearchGraph: 'Dependency explorer · known incoming references',
+        referenceSearchZoomIn: 'Zoom in',
+        referenceSearchZoomOut: 'Zoom out',
+        referenceSearchZoomFit: 'Fit width',
+        referenceSuggestionsLimited: 'Showing at most 20 object ID suggestions.',
+        referenceSearchTargetMissing: 'This object ID does not currently resolve to an object.',
+        historyCompare: 'Compare scans',
+        historyCompareFrom: 'Earlier scan',
+        historyCompareTo: 'Later scan',
+        historyCompareRun: 'Compare selected scans',
+        historyUnchanged: 'Unchanged',
+        historyNotVerifiable: 'Not verifiable',
         targetUsageIntro:
-            'Check exact IDs under alias.0.* and 0_userdata.0.* in stored common/native object values (including enum members), scanned JavaScript/Blockly scripts, and recognized adapter configuration. The default review list distinguishes “No reference found” from “Unknown”: the first means no exact match in inspected data, not confirmed unused; the second marks a possible reference associated with this data point but not resolved. Use the Referenced filter to inspect found matches. Overall partial coverage is shown separately. This checks stored data, not runtime access. Results are not saved.',
+            'Checks saved configurations and scripts, not runtime access. Partial coverage may miss matches.',
         targetUsageCheck: 'Check configuration',
         targetUsageLoading: 'Checking configuration…',
         targetUsageAwaiting:
             'Run a check to see current objects and the configuration locations where their IDs are found.',
         targetUsageIncomplete:
             'Overall coverage is partial. An item without an exact match is shown as “No reference found,” not as confirmed unused. “Unknown” marks a possible reference associated with that specific data point but not resolved. Partial coverage is shown separately, and listed matches may also be incomplete.',
+        targetUsageUnsupportedTarget: 'Some target IDs cannot be searched in script text.',
         targetUsageDynamicTargetUsage:
             'Some JavaScript/Blockly IDs are built at runtime (for example, getState(prefix + name)). A targetless dynamic candidate stays unknown because it may point to an ID that cannot be determined; other items without an exact match show “No reference found”.',
         targetUsageSources: 'Source coverage',
@@ -139,22 +319,27 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'The configuration listing check could not be completed.',
         targetUsageMoreLocations: 'more matches',
         targetUsageReferenceDetails: 'Configuration matches for data point',
+        targetUsageReferenceSearch: 'Show in reference search',
+        targetUsageGraphShow: 'Show dependency graph',
+        targetUsageGraphHide: 'Hide dependency graph',
         targetUsageReferenceCount: 'Known configuration matches',
         targetUsageObjectConfiguration: 'Object configuration',
         targetUsageObjectScanIncomplete: 'Object configuration scan is incomplete; some matches may be missing.',
         targetUsageNoReferences: 'No matching IDs were found in the inspected configuration.',
         targetUsageStateListLimit: 'The state list was limited to 2,000 items; counts include only returned items.',
+        targetUsageManualObjects: 'Manually created custom data points',
+        referenceIssuesTab: 'Reference issues',
         findings: 'Findings',
         history: 'History',
-        profiles: 'Profiles',
+        historyIntro: 'Review completed scans and compare saved finding summaries.',
         start: 'Start scan',
         scanning: 'Scan in progress',
         lastScan: 'Last scan',
         coverage: 'Coverage',
-        checked: 'Sources checked',
-        partialSources: 'Limited sources',
         issues: 'Findings',
         sources: 'Sources',
+        integrationSucceeded: 'succeeded',
+        integrationFailed: 'failed',
         recent: 'Recent findings',
         all: 'View all findings',
         noReport: 'Run your first scan to see the reference health of your system.',
@@ -204,7 +389,43 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectSuccess: 'Alias object deleted. A new scan has started.',
         aliasObjectStale: 'The alias or report changed. Refresh the finding and try again.',
         aliasObjectFailure: 'Could not delete the alias object. It may have changed; refresh the finding and retry.',
-        aliasObjectForbidden: 'Admin denied the deletion. Sign in with an administrator account and retry.',
+        aliasBatchTitle: 'Review alias deletion',
+        aliasBatchIntro:
+            'Only current, active alias findings that can also be deleted from their detail dialog can be selected. Each alias is rechecked before deletion.',
+        aliasBatchSelectVisible: 'Select eligible shown',
+        aliasBatchSelectHint:
+            'Use the checkboxes beside eligible alias findings to select their Alias objects for deletion review.',
+        aliasBatchSelectAll: 'Select all eligible in filter (all pages)',
+        aliasBatchClear: 'Clear selection',
+        aliasBatchSelected: 'Selected aliases',
+        aliasBatchPrepare: 'Review deletion',
+        aliasBatchBackupReady: 'Verified private backup is ready',
+        aliasBatchBackupDownload: 'Download backup copy',
+        aliasBatchBackupFormat: 'Admin Object Browser JSON import map with complete object definitions.',
+        aliasBatchBackupRetention:
+            'Stored privately in the instance data directory; retained until manually removed or instance data is removed. Up to 32 backups; no automatic cleanup.',
+        aliasBatchBackupRestore:
+            'Restore through Admin > Objects > Import. This restores object definitions only, not state/history values, and may recreate the alias configuration that prompted deletion. Review Admin’s import preview first: an existing object with the same ID may be overwritten.',
+        aliasBatchCoverageWarning:
+            'Inbound-reference coverage is incomplete. No-reference results do not prove safety or non-use. Deletion may break dependent configuration.',
+        aliasBatchKnownReferences: 'Known incoming references found',
+        aliasBatchNoReferences:
+            'No exact incoming references were found in inspected configuration; this does not prove there are no dependents.',
+
+        aliasBatchRiskAcknowledgement:
+            'I reviewed the listed IDs and known references and understand incomplete coverage may hide dependents.',
+        aliasBatchReviewWarning:
+            'Review the complete alias/target list, verified backup, and coverage warning before confirming.',
+        aliasBatchConfirm: 'Delete selected aliases',
+        aliasBatchDeleting: 'Deleting…',
+        aliasBatchResult: 'Deletion results',
+        aliasBatchDeleted: 'Deleted',
+        aliasBatchSkipped: 'Skipped',
+        aliasBatchFailed: 'Failed',
+        aliasBatchError: 'The batch could not be prepared or confirmed. Refresh the findings and try again.',
+        aliasBatchSelectLimitExceeded: 'The batch limit is 25. Narrow the filter or select fewer shown findings.',
+        aliasBatchNoEligible: 'No eligible alias findings are in this filter.',
+        aliasObjectForbidden: 'Admin denied the request. Log in to Admin as an administrator to use dashboard actions.',
         aliasObjectOffline:
             'The Admin connection or Refcheck instance is unavailable. Refresh Admin and confirm Refcheck is running.',
         enumSource: 'Enum',
@@ -229,7 +450,7 @@ const TEXT: Record<string, Record<string, string>> = {
             "Could not open Admin's object picker. Refresh the Refcheck tab; if it repeats, check the browser console for picker asset errors.",
         aliasRepairFailure:
             'Could not save the alias target. Confirm the target is an existing non-alias state, then refresh and retry.',
-        aliasRepairForbidden: 'Admin denied the save. Sign in with an administrator account and retry.',
+        aliasRepairForbidden: 'Admin denied the save. Log in to Admin as an administrator to use dashboard actions.',
         aliasRepairOffline:
             'The Admin connection or Refcheck instance is unavailable. Refresh Admin and confirm Refcheck is running.',
         aliasRepairTargetInvalid:
@@ -247,8 +468,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'Export JSON',
         retry: 'Retry',
         incomparable: 'No comparable previous scan',
-        offline: 'No Refcheck instance is available. Select or start an instance in ioBroker Admin.',
-        acl: 'Access denied. Enable authentication in ioBroker Admin and sign in as an administrator.',
+        offline: 'No Refcheck instance is available. Enable or start the instance in ioBroker Admin.',
+        acl: 'Access denied. Log in to Admin as an administrator to use dashboard actions.',
         failed: 'Request failed. Please try again.',
         loading: 'Loading Refcheck…',
         started: 'Scan started.',
@@ -258,16 +479,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'new',
         resolved: 'resolved',
         historyEmpty: 'Completed scans will appear here.',
-        profilesEmpty: 'No profile information is available.',
-        builtIn: 'Built-in sources',
-        automatic: 'Automatically discovered adapter profiles',
-        automaticProfilesEmpty: 'No installed adapters provide a Refcheck profile.',
-        custom: 'Custom profiles',
-        profileImport: 'Import profile',
-        exportProfile: 'Export profile',
-        profileError: 'Could not import profile.',
-        enabled: 'Enabled',
-        disabled: 'Disabled',
         settings: 'Choose an instance',
         disabledInstance: 'Disabled',
         noFindings: 'No findings in this report.',
@@ -340,7 +551,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Selected instance',
         problem: 'Service status',
         durationSeconds: 's',
-        importOk: 'Profile imported.',
         ignoreFailure: 'Could not update ignore status.',
         exportFailure: 'Export could not be completed because scan results changed or a request failed.',
         unknown: 'Unknown',
@@ -348,15 +558,39 @@ const TEXT: Record<string, Record<string, string>> = {
     de: {
         title: 'Referenzprüfung',
         subtitle: 'Finde und verfolge fehlerhafte Referenzen in deinem ioBroker-System.',
-        dashboard: 'Übersicht',
-        targetUsage: 'Unbenutzte Custom-Datenpunkte',
+        targetUsage: 'Custom Datenpunkte',
+        referenceSearch: 'Referenzsuche',
+        referenceSearchIntro:
+            'Suche exakte Objekt-IDs in gespeicherten Konfigurationen und unterstützten statischen Quellen. Die Ergebnisse zeigen geprüfte Konfiguration, nicht Laufzeit-Zugriffe. Teilabdeckung oder fehlende Treffer beweisen nicht, dass ein Objekt unbenutzt ist.',
+        referenceSearchTarget: 'Exakte Objekt-ID oder Präfix eingeben…',
+        referenceSearchBrowse: 'Objekte durchsuchen…',
+        referencePickerUnavailable:
+            'Die Admin-Objektliste ist nicht verfügbar. Stelle die Verbindung zu Admin wieder her und versuche es erneut.',
+        referenceSearchType: 'Objekttyp für Vorschläge',
+        referenceSearchRun: 'Referenzen suchen',
+        referenceSearchNoResults: 'In den geprüften Daten wurden keine passenden Referenzen gefunden.',
+        referenceSearchConfirmed: 'Statische Referenz',
+        referenceSearchUncertain: 'Unsicherer Texttreffer',
+        referenceSearchGraph: 'Dependency Explorer · bekannte eingehende Referenzen',
+        referenceSearchZoomIn: 'Vergrößern',
+        referenceSearchZoomOut: 'Verkleinern',
+        referenceSearchZoomFit: 'Breite einpassen',
+        referenceSuggestionsLimited: 'Es werden höchstens 20 Objekt-ID-Vorschläge angezeigt.',
+        referenceSearchTargetMissing: 'Unter dieser Objekt-ID ist derzeit kein Objekt vorhanden.',
+        historyCompare: 'Scans vergleichen',
+        historyCompareFrom: 'Früherer Scan',
+        historyCompareTo: 'Späterer Scan',
+        historyCompareRun: 'Ausgewählte Scans vergleichen',
+        historyUnchanged: 'Unverändert',
+        historyNotVerifiable: 'Nicht verifizierbar',
         targetUsageIntro:
-            'Prüfe exakte IDs unter alias.0.* und 0_userdata.0.* in gespeicherten common-/native-Werten aller Objekte (einschließlich Enum-Mitgliedern), gescannten JavaScript-/Blockly-Skripten und erkannten Adapterkonfigurationen. Die Standardansicht unterscheidet „Keine Referenz/Verbindung gefunden“ von „Unbekannt“: Ersteres bedeutet, dass in den geprüften Daten kein exakter Treffer vorliegt, nicht dass der Datenpunkt bestätigt unbenutzt ist; Letzteres steht für eine diesem Datenpunkt zugeordnete, aber nicht verifizierte mögliche Referenz. Bestätigte Treffer findest du über den Filter „Verwendet“. Eine teilweise Gesamtabdeckung wird separat angezeigt. Geprüft werden gespeicherte Daten, nicht die Laufzeitnutzung. Ergebnisse werden nicht gespeichert.',
+            'Prüft gespeicherte Konfigurationen und Skripte, nicht die Laufzeit. Teilabdeckung kann Treffer übersehen.',
         targetUsageCheck: 'Referenzen prüfen',
         targetUsageLoading: 'Referenzen werden geprüft…',
         targetUsageAwaiting: 'Starte eine Prüfung, um aktuelle Objekte und Fundorte der Referenzen anzuzeigen.',
         targetUsageIncomplete:
             'Die Gesamtabdeckung ist teilweise. Ohne exakten Treffer wird „Keine Referenz/Verbindung gefunden“ angezeigt, nicht „bestätigt unbenutzt“. „Unbekannt“ kennzeichnet eine diesem Datenpunkt zugeordnete, aber nicht verifizierte mögliche Referenz. Die Teilabdeckung wird separat angezeigt; auch angezeigte Treffer können unvollständig sein.',
+        targetUsageUnsupportedTarget: 'Einige Ziel-IDs können im Skripttext nicht gesucht werden.',
         targetUsageDynamicTargetUsage:
             'Einige JavaScript-/Blockly-Ziel-IDs werden zur Laufzeit zusammengesetzt (z. B. getState(prefix + name)). Eine dynamische Referenz ohne konkretes Ziel bleibt unbekannt, weil die tatsächliche ID nicht ermittelt werden kann; bei anderen Datenpunkten ohne exakten Treffer wird „Keine Referenz/Verbindung gefunden“ angezeigt.',
         targetUsageSources: 'Quellenabdeckung',
@@ -379,6 +613,9 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'Die Prüfung der Zielreferenzen konnte nicht abgeschlossen werden.',
         targetUsageMoreLocations: 'weitere Referenzen',
         targetUsageReferenceDetails: 'Referenzen für Datenpunkt',
+        targetUsageReferenceSearch: 'In Referenzsuche anzeigen',
+        targetUsageGraphShow: 'Abhängigkeitsdiagramm anzeigen',
+        targetUsageGraphHide: 'Abhängigkeitsdiagramm ausblenden',
         targetUsageReferenceCount: 'Bekannte Anzahl der Referenzen',
         targetUsageObjectConfiguration: 'Objektkonfiguration',
         targetUsageObjectScanIncomplete:
@@ -386,17 +623,19 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageNoReferences: 'In den geprüften Quellen wurden keine Referenzen gefunden.',
         targetUsageStateListLimit:
             'Die Objektliste wurde auf 2.000 Einträge begrenzt; die Zählung umfasst nur zurückgegebene Einträge.',
+        targetUsageManualObjects: 'Manuell erzeugte Custom-Datenpunkte',
+        referenceIssuesTab: 'Referenzprobleme',
         findings: 'Befunde',
         history: 'Verlauf',
-        profiles: 'Profile',
+        historyIntro: 'Prüfe abgeschlossene Scans und vergleiche gespeicherte Befundübersichten.',
         start: 'Scan starten',
         scanning: 'Scan läuft',
         lastScan: 'Letzter Scan',
         coverage: 'Abdeckung',
-        checked: 'Geprüfte Quellen',
-        partialSources: 'Eingeschränkte Quellen',
         issues: 'Befunde',
         sources: 'Quellen',
+        integrationSucceeded: 'erfolgreich',
+        integrationFailed: 'fehlgeschlagen',
         recent: 'Neue Befunde',
         all: 'Alle Befunde',
         noReport: 'Starte deinen ersten Scan für eine Übersicht der Referenzen.',
@@ -405,7 +644,7 @@ const TEXT: Record<string, Record<string, string>> = {
         search: 'ID oder Fundort suchen…',
         source: 'Alle Quellen',
         sourceName: 'Quelle',
-        aliases: 'Aliase',
+        aliases: 'Alias',
         generatedBlockly: 'Generierter Blockly-Code',
         outcome: 'Alle Befundarten',
         outcomeMenuLabel: 'Befundarten auswählen',
@@ -449,8 +688,46 @@ const TEXT: Record<string, Record<string, string>> = {
             'Das Alias oder der Bericht hat sich geändert. Aktualisiere den Befund und versuche es erneut.',
         aliasObjectFailure:
             'Das Alias-Objekt konnte nicht gelöscht werden. Es wurde möglicherweise geändert; aktualisiere den Befund und versuche es erneut.',
+        aliasBatchTitle: 'Alias-Löschung prüfen',
+        aliasBatchIntro:
+            'Ausgewählt werden nur aktuelle, aktive Alias-Befunde, die auch im Detaildialog einzeln gelöscht werden können. Jedes Alias wird vor dem Löschen erneut geprüft.',
+        aliasBatchSelectVisible: 'Angezeigte geeignete auswählen',
+        aliasBatchSelectHint:
+            'Verwenden Sie die Kontrollkästchen neben geeigneten Alias-Befunden, um die zugehörigen Alias-Objekte zur Löschprüfung auszuwählen.',
+        aliasBatchSelectAll: 'Alle geeigneten im Filter auswählen (alle Seiten)',
+        aliasBatchClear: 'Auswahl aufheben',
+        aliasBatchSelected: 'Ausgewählte Aliase',
+        aliasBatchPrepare: 'Löschung prüfen',
+        aliasBatchBackupReady: 'Verifiziertes privates Backup ist bereit',
+        aliasBatchBackupDownload: 'Backup-Kopie herunterladen',
+        aliasBatchBackupFormat: 'JSON-Importformat des Admin-Objektbrowsers mit vollständigen Objektdefinitionen.',
+        aliasBatchBackupRetention:
+            'Privat im Instanzdatenverzeichnis gespeichert; bleibt bis zur manuellen Löschung oder Entfernung der Instanzdaten erhalten. Maximal 32 Backups, keine automatische Bereinigung.',
+        aliasBatchBackupRestore:
+            'Wiederherstellung über Admin > Objekte > Import. Enthält nur Objektdefinitionen, keine Zustands-/Verlaufswerte, und kann die gelöschte Alias-Konfiguration wiederherstellen. Prüfe vorher die Admin-Importvorschau: Ein vorhandenes Objekt mit derselben ID kann überschrieben werden.',
+        aliasBatchCoverageWarning:
+            'Die Abdeckung eingehender Referenzen ist unvollständig. Keine Treffer beweisen weder Sicherheit noch Nichtverwendung. Das Löschen kann abhängige Konfigurationen beeinträchtigen.',
+        aliasBatchKnownReferences: 'Bekannte eingehende Referenzen',
+        aliasBatchNoReferences:
+            'In der geprüften Konfiguration wurden keine exakten Referenzen gefunden; das beweist nicht, dass keine Abhängigkeiten bestehen.',
+
+        aliasBatchRiskAcknowledgement:
+            'Ich habe IDs und Referenzen geprüft und verstanden, dass unvollständige Abdeckung Abhängigkeiten übersehen kann.',
+        aliasBatchReviewWarning:
+            'Prüfe vor der Bestätigung alle Alias-/Ziel-IDs, das verifizierte Backup und den Abdeckungshinweis.',
+        aliasBatchConfirm: 'Ausgewählte Aliase löschen',
+        aliasBatchDeleting: 'Wird gelöscht…',
+        aliasBatchResult: 'Löschresultate',
+        aliasBatchDeleted: 'Gelöscht',
+        aliasBatchSkipped: 'Übersprungen',
+        aliasBatchFailed: 'Fehlgeschlagen',
+        aliasBatchError:
+            'Der Stapel konnte nicht vorbereitet oder bestätigt werden. Aktualisiere die Befunde und versuche es erneut.',
+        aliasBatchSelectLimitExceeded:
+            'Das Stapellimit beträgt 25. Grenze den Filter ein oder wähle weniger angezeigte Befunde.',
+        aliasBatchNoEligible: 'Dieser Filter enthält keine geeigneten Alias-Befunde.',
         aliasObjectForbidden:
-            'Admin hat das Löschen verweigert. Melde dich mit einem Administratorkonto an und versuche es erneut.',
+            'Admin hat die Anfrage abgelehnt. Melde dich als Administrator in Admin an, um Dashboard-Aktionen zu verwenden.',
         aliasObjectOffline:
             'Die Admin-Verbindung oder die Refcheck-Instanz ist nicht verfügbar. Aktualisiere Admin und prüfe, ob Refcheck läuft.',
         enumSource: 'Enum',
@@ -479,7 +756,7 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasRepairFailure:
             'Alias-Ziel konnte nicht gespeichert werden. Prüfe, ob das Ziel ein vorhandener Nicht-Alias-Datenpunkt ist, und versuche es erneut.',
         aliasRepairForbidden:
-            'Admin hat das Speichern abgelehnt. Melde dich mit einem Administratorkonto an und versuche es erneut.',
+            'Admin hat das Speichern abgelehnt. Melde dich als Administrator in Admin an, um Dashboard-Aktionen zu verwenden.',
         aliasRepairOffline:
             'Die Admin-Verbindung oder Refcheck-Instanz ist nicht verfügbar. Lade Admin neu und prüfe, ob Refcheck läuft.',
         aliasRepairTargetInvalid:
@@ -498,8 +775,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'JSON exportieren',
         retry: 'Erneut versuchen',
         incomparable: 'Kein vergleichbarer vorheriger Scan',
-        offline: 'Keine Refcheck-Instanz verfügbar. Wähle oder starte eine Instanz in ioBroker Admin.',
-        acl: 'Zugriff verweigert. Aktiviere die Authentifizierung in ioBroker Admin und melde dich als Administrator an.',
+        offline: 'Keine Refcheck-Instanz verfügbar. Aktiviere oder starte die Instanz in ioBroker Admin.',
+        acl: 'Zugriff verweigert. Melde dich als Administrator in Admin an, um Dashboard-Aktionen zu verwenden.',
         failed: 'Anfrage fehlgeschlagen. Bitte erneut versuchen.',
         loading: 'Refcheck wird geladen…',
         started: 'Scan gestartet.',
@@ -509,16 +786,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'neu',
         resolved: 'behoben',
         historyEmpty: 'Abgeschlossene Scans erscheinen hier.',
-        profilesEmpty: 'Keine Profilinformationen verfügbar.',
-        builtIn: 'Integrierte Quellen',
-        automatic: 'Automatisch erkannte Adapterprofile',
-        automaticProfilesEmpty: 'Kein installierter Adapter liefert ein Refcheck-Profil.',
-        custom: 'Eigene Profile',
-        profileImport: 'Profil importieren',
-        exportProfile: 'Profil exportieren',
-        profileError: 'Profil konnte nicht importiert werden.',
-        enabled: 'Aktiviert',
-        disabled: 'Deaktiviert',
         settings: 'Instanz wählen',
         disabledInstance: 'Deaktiviert',
         noFindings: 'Keine Befunde in diesem Bericht.',
@@ -584,7 +851,7 @@ const TEXT: Record<string, Record<string, string>> = {
         openScriptsTab: 'JavaScript-Skripte in Admin öffnen',
         openYahkaSettings: 'Yahka-Einstellungen in Admin öffnen',
         openSourceSettings: 'Quelleneinstellungen in Admin öffnen',
-        openFindingObject: 'Fehlerhaftes Objekt in Admin öffnen',
+        openFindingObject: 'Objekte in Admin öffnen',
         close: 'Schließen',
         openFinding: 'Details öffnen',
         loadingMore: 'Weitere werden geladen…',
@@ -592,7 +859,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Ausgewählte Instanz',
         problem: 'Dienststatus',
         durationSeconds: 's',
-        importOk: 'Profil importiert.',
         ignoreFailure: 'Ignorierstatus konnte nicht geändert werden.',
         exportFailure: 'Export fehlgeschlagen oder Scan-Ergebnisse haben sich geändert.',
         unknown: 'Unbekannt',
@@ -600,15 +866,39 @@ const TEXT: Record<string, Record<string, string>> = {
     ru: {
         title: 'Проверка ссылок',
         subtitle: 'Найдите и отслеживайте повреждённые ссылки в вашей системе ioBroker.',
-        dashboard: 'Обзор',
-        targetUsage: 'Неиспользуемые пользовательские точки данных',
+        targetUsage: 'Пользовательские точки данных',
+        referenceSearch: 'Поиск ссылок',
+        referenceSearchIntro:
+            'Поиск точных ID объектов в сохранённой конфигурации и поддерживаемых статических источниках. Результаты показывают проверенную конфигурацию, а не обращения во время выполнения. Частичное покрытие или отсутствие совпадений не доказывают, что объект не используется.',
+        referenceSearchTarget: 'Введите точный ID объекта или префикс…',
+        referenceSearchBrowse: 'Обзор объектов…',
+        referencePickerUnavailable:
+            'Список объектов Admin недоступен. Восстановите подключение к Admin и повторите попытку.',
+        referenceSearchType: 'Тип объекта для подсказок',
+        referenceSearchRun: 'Найти ссылки',
+        referenceSearchNoResults: 'В проверенных данных ссылки не найдены.',
+        referenceSearchConfirmed: 'Статическая ссылка',
+        referenceSearchUncertain: 'Неуверенное текстовое совпадение',
+        referenceSearchGraph: 'Обозреватель зависимостей · известные входящие ссылки',
+        referenceSearchZoomIn: 'Увеличить',
+        referenceSearchZoomOut: 'Уменьшить',
+        referenceSearchZoomFit: 'По ширине',
+        referenceSuggestionsLimited: 'Показано не более 20 вариантов ID объектов.',
+        referenceSearchTargetMissing: 'Объект с таким ID сейчас не найден.',
+        historyCompare: 'Сравнить сканирования',
+        historyCompareFrom: 'Предыдущее сканирование',
+        historyCompareTo: 'Последующее сканирование',
+        historyCompareRun: 'Сравнить выбранные сканирования',
+        historyUnchanged: 'Без изменений',
+        historyNotVerifiable: 'Нельзя проверить',
         targetUsageIntro:
-            'Проверьте точные ID из alias.0.* и 0_userdata.0.* в значениях common/native объектов (включая элементы enum), скриптах JavaScript/Blockly и распознанной конфигурации адаптеров. Список проверки различает «Ссылка не найдена» и «Неизвестно»: первое означает, что в проверенных данных нет точного совпадения, а не подтверждённое отсутствие использования; второе обозначает возможную ссылку на этот объект, которую не удалось проверить. Фильтр «Используется» показывает найденные совпадения. Частичное общее покрытие показывается отдельно. Проверяются сохранённые данные, а не выполнение во время работы. Результаты не сохраняются.',
+            'Проверяет сохранённые конфигурации и скрипты, а не доступ во время работы. Частичное покрытие может пропустить совпадения.',
         targetUsageCheck: 'Проверить ссылки',
         targetUsageLoading: 'Проверка ссылок…',
         targetUsageAwaiting: 'Запустите проверку, чтобы увидеть текущие объекты и места ссылок.',
         targetUsageIncomplete:
             'Общее покрытие частичное. Для элемента без точного совпадения отображается «Ссылка не найдена», а не подтверждённое отсутствие использования. Статус «Неизвестно» обозначает возможную ссылку, относящуюся к этому объекту, которую не удалось проверить. Частичное покрытие показано отдельно; список найденных ссылок тоже может быть неполным.',
+        targetUsageUnsupportedTarget: 'Некоторые ID нельзя найти в тексте скрипта.',
         targetUsageDynamicTargetUsage:
             'Некоторые ID JavaScript/Blockly формируются во время выполнения (например, getState(prefix + name)). Динамический кандидат без конкретной цели остаётся неизвестным, поскольку фактический ID определить нельзя; для остальных элементов без точного совпадения отображается «Ссылка не найдена».',
         targetUsageSources: 'Покрытие источников',
@@ -631,6 +921,9 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'Не удалось завершить проверку ссылок на объекты.',
         targetUsageMoreLocations: 'других ссылок',
         targetUsageReferenceDetails: 'Ссылки на точку данных',
+        targetUsageReferenceSearch: 'Показать в поиске ссылок',
+        targetUsageGraphShow: 'Показать граф зависимостей',
+        targetUsageGraphHide: 'Скрыть граф зависимостей',
         targetUsageReferenceCount: 'Количество найденных ссылок',
         targetUsageObjectConfiguration: 'Конфигурация объектов',
         targetUsageObjectScanIncomplete:
@@ -638,17 +931,19 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageNoReferences: 'В проверенных источниках ссылки не найдены.',
         targetUsageStateListLimit:
             'Список состояний ограничен 2 000 элементами; подсчёты включают только возвращённые элементы.',
+        targetUsageManualObjects: 'Вручную созданные пользовательские точки данных',
+        referenceIssuesTab: 'Проблемы со ссылками',
         findings: 'Результаты',
         history: 'История',
-        profiles: 'Профили',
+        historyIntro: 'Просматривайте завершённые сканирования и сравнивайте сохранённые сводки результатов.',
         start: 'Начать сканирование',
         scanning: 'Сканирование выполняется',
         lastScan: 'Последнее сканирование',
         coverage: 'Охват проверки',
-        checked: 'Проверенные источники',
-        partialSources: 'Источники с ограниченной проверкой',
         issues: 'Результаты',
         sources: 'Источники',
+        integrationSucceeded: 'успешно',
+        integrationFailed: 'с ошибкой',
         recent: 'Последние результаты',
         all: 'Все результаты',
         noReport: 'Запустите первое сканирование, чтобы проверить ссылки в системе.',
@@ -699,8 +994,44 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: 'Псевдоним или отчёт изменился. Обновите результат и повторите попытку.',
         aliasObjectFailure:
             'Не удалось удалить объект псевдонима. Возможно, он изменился. Обновите результат и повторите попытку.',
+        aliasBatchTitle: 'Проверка удаления псевдонимов',
+        aliasBatchIntro:
+            'Можно выбрать только актуальные активные результаты для псевдонимов, которые также можно удалить из окна подробностей. Перед удалением каждый псевдоним проверяется повторно.',
+        aliasBatchSelectVisible: 'Выбрать подходящие видимые',
+        aliasBatchSelectHint:
+            'Используйте флажки рядом с подходящими результатами по псевдонимам, чтобы выбрать соответствующие объекты Alias для проверки перед удалением.',
+        aliasBatchSelectAll: 'Выбрать все подходящие в фильтре (все страницы)',
+        aliasBatchClear: 'Сбросить выбор',
+        aliasBatchSelected: 'Выбрано псевдонимов',
+        aliasBatchPrepare: 'Проверить удаление',
+        aliasBatchBackupReady: 'Проверенная приватная резервная копия готова',
+        aliasBatchBackupDownload: 'Скачать копию резервной копии',
+        aliasBatchBackupFormat: 'Формат импорта JSON из браузера объектов Admin с полными определениями объектов.',
+        aliasBatchBackupRetention:
+            'Хранится приватно в каталоге данных экземпляра до ручного удаления или удаления данных экземпляра. До 32 копий; автоматической очистки нет.',
+        aliasBatchBackupRestore:
+            'Восстановление через Admin > Объекты > Импорт. Сохраняются только определения объектов, не значения состояний и история; импорт может восстановить удалённую конфигурацию псевдонима. Перед импортом проверьте его предварительный просмотр: существующий объект с тем же ID может быть перезаписан.',
+        aliasBatchCoverageWarning:
+            'Покрытие входящих ссылок неполное. Отсутствие найденных ссылок не доказывает безопасность или неиспользование. Удаление может нарушить зависимую конфигурацию.',
+        aliasBatchKnownReferences: 'Найденные известные входящие ссылки',
+        aliasBatchNoReferences:
+            'В проверенной конфигурации точные ссылки не найдены; это не доказывает отсутствие зависимостей.',
+
+        aliasBatchRiskAcknowledgement:
+            'Я проверил список ID и ссылки и понимаю, что неполное покрытие может скрыть зависимости.',
+        aliasBatchReviewWarning:
+            'Перед подтверждением проверьте все ID псевдонимов и целей, резервную копию и предупреждение о покрытии.',
+        aliasBatchConfirm: 'Удалить выбранные псевдонимы',
+        aliasBatchDeleting: 'Удаление…',
+        aliasBatchResult: 'Результаты удаления',
+        aliasBatchDeleted: 'Удалён',
+        aliasBatchSkipped: 'Пропущен',
+        aliasBatchFailed: 'Ошибка',
+        aliasBatchError: 'Не удалось подготовить или подтвердить пакет. Обновите результаты и повторите попытку.',
+        aliasBatchSelectLimitExceeded: 'Лимит пакета — 25. Уточните фильтр или выберите меньше видимых результатов.',
+        aliasBatchNoEligible: 'В этом фильтре нет подходящих результатов по псевдонимам.',
         aliasObjectForbidden:
-            'Admin запретил удаление. Войдите под учётной записью администратора и повторите попытку.',
+            'Admin отклонил запрос. Войдите в Admin как администратор, чтобы использовать действия панели.',
         aliasObjectOffline:
             'Нет связи с Admin или экземпляр Refcheck недоступен. Обновите Admin и проверьте, запущен ли Refcheck.',
         enumSource: 'Перечисление',
@@ -727,7 +1058,7 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasRepairFailure:
             'Не удалось сохранить цель псевдонима. Убедитесь, что цель — существующее состояние, не являющееся псевдонимом, затем обновите страницу и повторите попытку.',
         aliasRepairForbidden:
-            'Admin запретил сохранение. Войдите с учётной записью администратора и повторите попытку.',
+            'Admin отклонил сохранение. Войдите в Admin как администратор, чтобы использовать действия панели.',
         aliasRepairOffline:
             'Подключение Admin или экземпляр Refcheck недоступны. Обновите Admin и убедитесь, что Refcheck запущен.',
         aliasRepairTargetInvalid:
@@ -745,8 +1076,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'Экспорт JSON',
         retry: 'Повторить',
         incomparable: 'Нет сопоставимого предыдущего сканирования',
-        offline: 'Нет доступных экземпляров Refcheck. Выберите или запустите экземпляр в ioBroker Admin.',
-        acl: 'Доступ запрещён. Включите аутентификацию в ioBroker Admin и войдите как администратор.',
+        offline: 'Нет доступного экземпляра Refcheck. Включите или запустите его в ioBroker Admin.',
+        acl: 'Доступ запрещён. Войдите в Admin как администратор, чтобы использовать действия панели.',
         failed: 'Запрос не выполнен. Повторите попытку.',
         loading: 'Загрузка Refcheck…',
         started: 'Сканирование запущено.',
@@ -756,16 +1087,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'новых',
         resolved: 'устранено',
         historyEmpty: 'Завершённые сканирования появятся здесь.',
-        profilesEmpty: 'Информация о профилях недоступна.',
-        builtIn: 'Встроенные источники',
-        automatic: 'Автоматически обнаруженные профили адаптеров',
-        automaticProfilesEmpty: 'Ни один установленный адаптер не предоставляет профиль Refcheck.',
-        custom: 'Пользовательские профили',
-        profileImport: 'Импортировать профиль',
-        exportProfile: 'Экспортировать профиль',
-        profileError: 'Не удалось импортировать профиль.',
-        enabled: 'Включено',
-        disabled: 'Отключено',
         settings: 'Выберите экземпляр',
         disabledInstance: 'Отключён',
         noFindings: 'В этом отчёте нет результатов.',
@@ -838,7 +1159,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Выбранный экземпляр',
         problem: 'Состояние службы',
         durationSeconds: 'с',
-        importOk: 'Профиль импортирован.',
         ignoreFailure: 'Не удалось изменить статус игнорирования.',
         exportFailure: 'Не удалось завершить экспорт: результаты сканирования изменились или произошла ошибка запроса.',
         unknown: 'Неизвестно',
@@ -846,15 +1166,39 @@ const TEXT: Record<string, Record<string, string>> = {
     pt: {
         title: 'Verificação de referências',
         subtitle: 'Encontre e acompanhe referências quebradas em todo o seu sistema ioBroker.',
-        dashboard: 'Visão geral',
-        targetUsage: 'Pontos de dados personalizados não utilizados',
+        targetUsage: 'Pontos de dados personalizados',
+        referenceSearch: 'Pesquisa de referências',
+        referenceSearchIntro:
+            'Pesquise IDs exatos de objetos em configurações armazenadas e fontes estáticas compatíveis. Os resultados mostram a configuração inspecionada, não o acesso em tempo de execução. Cobertura parcial ou ausência de resultados não prova que um objeto não é usado.',
+        referenceSearchTarget: 'Insira um ID de objeto exato ou prefixo…',
+        referenceSearchBrowse: 'Procurar objetos…',
+        referencePickerUnavailable:
+            'A lista de objetos do Admin não está disponível. Restabeleça a ligação ao Admin e tente novamente.',
+        referenceSearchType: 'Tipo de objeto das sugestões',
+        referenceSearchRun: 'Pesquisar referências',
+        referenceSearchNoResults: 'Nenhuma referência correspondente foi encontrada nos dados inspecionados.',
+        referenceSearchConfirmed: 'Referência estática',
+        referenceSearchUncertain: 'Correspondência de texto incerta',
+        referenceSearchGraph: 'Explorador de dependências · referências recebidas conhecidas',
+        referenceSearchZoomIn: 'Ampliar',
+        referenceSearchZoomOut: 'Reduzir',
+        referenceSearchZoomFit: 'Ajustar largura',
+        referenceSuggestionsLimited: 'São apresentadas no máximo 20 sugestões de IDs de objetos.',
+        referenceSearchTargetMissing: 'Este ID de objeto não corresponde atualmente a um objeto.',
+        historyCompare: 'Comparar verificações',
+        historyCompareFrom: 'Verificação anterior',
+        historyCompareTo: 'Verificação posterior',
+        historyCompareRun: 'Comparar verificações selecionadas',
+        historyUnchanged: 'Sem alterações',
+        historyNotVerifiable: 'Não verificável',
         targetUsageIntro:
-            'Verifique IDs exatos de alias.0.* e 0_userdata.0.* nos valores common/native guardados dos objetos (incluindo membros enum), nos scripts JavaScript/Blockly analisados e nas configurações reconhecidas dos adaptadores. A lista de revisão distingue “Nenhuma referência encontrada” de “Desconhecido”: o primeiro significa que não há correspondência exata nos dados verificados, não que o ponto esteja confirmado como não utilizado; o segundo indica uma possível referência associada a este ponto de dados, mas não verificada. Use o filtro Referenciado para ver as correspondências encontradas. A cobertura parcial geral é mostrada separadamente. Verifica dados guardados, não o acesso em tempo de execução. Os resultados não são guardados.',
+            'Verifica referências em configurações e scripts. A cobertura parcial pode omitir resultados.',
         targetUsageCheck: 'Verificar referências',
         targetUsageLoading: 'A verificar referências…',
         targetUsageAwaiting: 'Execute uma verificação para ver os objetos atuais e a localização das referências.',
         targetUsageIncomplete:
             'A cobertura geral é parcial. Sem correspondência exata, o item é mostrado como “Nenhuma referência encontrada”, não como confirmado sem uso. “Desconhecido” indica uma possível referência associada a este ponto de dados, mas não verificada. A cobertura parcial é mostrada separadamente; as referências listadas também podem estar incompletas.',
+        targetUsageUnsupportedTarget: 'Alguns IDs não podem ser pesquisados no texto do script.',
         targetUsageDynamicTargetUsage:
             'Alguns IDs JavaScript/Blockly são construídos durante a execução (por exemplo, getState(prefix + name)). Um candidato dinâmico sem destino concreto permanece desconhecido, pois o ID real não pode ser determinado; para os outros itens sem correspondência exata, aparece “Nenhuma referência encontrada”.',
         targetUsageSources: 'Cobertura das fontes',
@@ -877,6 +1221,9 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'Não foi possível concluir a verificação de referências.',
         targetUsageMoreLocations: 'mais referências',
         targetUsageReferenceDetails: 'Referências do ponto de dados',
+        targetUsageReferenceSearch: 'Mostrar na pesquisa de referências',
+        targetUsageGraphShow: 'Mostrar gráfico de dependências',
+        targetUsageGraphHide: 'Ocultar gráfico de dependências',
         targetUsageReferenceCount: 'Número de referências encontradas',
         targetUsageObjectConfiguration: 'Configuração de objetos',
         targetUsageObjectScanIncomplete:
@@ -884,17 +1231,19 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageNoReferences: 'Não foram encontradas referências nas fontes verificadas.',
         targetUsageStateListLimit:
             'A lista de estados foi limitada a 2.000 itens; as contagens incluem apenas os itens devolvidos.',
+        targetUsageManualObjects: 'Pontos de dados personalizados criados manualmente',
+        referenceIssuesTab: 'Problemas de referência',
         findings: 'Resultados',
         history: 'Histórico',
-        profiles: 'Perfis',
+        historyIntro: 'Consulte as análises concluídas e compare os resumos guardados dos resultados.',
         start: 'Iniciar análise',
         scanning: 'Análise em curso',
         lastScan: 'Última análise',
         coverage: 'Cobertura',
-        checked: 'Fontes verificadas',
-        partialSources: 'Fontes com verificação limitada',
         issues: 'Resultados',
         sources: 'Fontes',
+        integrationSucceeded: 'concluídas',
+        integrationFailed: 'com falha',
         recent: 'Resultados recentes',
         all: 'Ver todos os resultados',
         noReport: 'Inicie a primeira análise para ver a integridade das referências do sistema.',
@@ -946,8 +1295,46 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: 'O alias ou o relatório foi alterado. Atualize o resultado e tente novamente.',
         aliasObjectFailure:
             'Não foi possível eliminar o objeto de alias. Pode ter sido alterado; atualize o resultado e tente novamente.',
+        aliasBatchTitle: 'Rever eliminação de aliases',
+        aliasBatchIntro:
+            'Só podem ser selecionados resultados atuais e ativos de aliases que também possam ser eliminados individualmente nos detalhes. Cada alias será verificado novamente antes da eliminação.',
+        aliasBatchSelectVisible: 'Selecionar elegíveis visíveis',
+        aliasBatchSelectHint:
+            'Use as caixas ao lado dos resultados elegíveis de aliases para selecionar os objetos Alias correspondentes para revisão da exclusão.',
+        aliasBatchSelectAll: 'Selecionar todos os elegíveis no filtro (todas as páginas)',
+        aliasBatchClear: 'Limpar seleção',
+        aliasBatchSelected: 'Aliases selecionados',
+        aliasBatchPrepare: 'Rever eliminação',
+        aliasBatchBackupReady: 'Cópia de segurança privada verificada pronta',
+        aliasBatchBackupDownload: 'Transferir cópia de segurança',
+        aliasBatchBackupFormat:
+            'Formato de importação JSON do navegador de objetos do Admin, com definições completas dos objetos.',
+        aliasBatchBackupRetention:
+            'Guardada em privado na pasta de dados da instância até ser removida manualmente ou os dados da instância serem eliminados. Máximo de 32 cópias; sem limpeza automática.',
+        aliasBatchBackupRestore:
+            'Restaure através de Admin > Objetos > Importar. Inclui apenas definições de objetos, não valores/histórico de estados, e pode recriar a configuração do alias que motivou a eliminação. Antes, reveja a pré-visualização de importação do Admin: um objeto existente com o mesmo ID pode ser substituído.',
+        aliasBatchCoverageWarning:
+            'A cobertura das referências recebidas é incompleta. A ausência de resultados não prova segurança nem falta de utilização. A eliminação pode afetar configurações dependentes.',
+        aliasBatchKnownReferences: 'Referências recebidas conhecidas',
+        aliasBatchNoReferences:
+            'Não foram encontradas referências exatas na configuração inspecionada; isto não prova que não existam dependências.',
+
+        aliasBatchRiskAcknowledgement:
+            'Revisei os IDs e referências e compreendo que a cobertura incompleta pode ocultar dependências.',
+        aliasBatchReviewWarning:
+            'Antes de confirmar, reveja todos os IDs de alias/destino, a cópia verificada e o aviso de cobertura.',
+        aliasBatchConfirm: 'Eliminar aliases selecionados',
+        aliasBatchDeleting: 'A eliminar…',
+        aliasBatchResult: 'Resultados da eliminação',
+        aliasBatchDeleted: 'Eliminado',
+        aliasBatchSkipped: 'Ignorado',
+        aliasBatchFailed: 'Falhou',
+        aliasBatchError: 'Não foi possível preparar ou confirmar o lote. Atualize os resultados e tente novamente.',
+        aliasBatchSelectLimitExceeded:
+            'O limite do lote é 25. Restrinja o filtro ou selecione menos resultados visíveis.',
+        aliasBatchNoEligible: 'Este filtro não contém resultados elegíveis de aliases.',
         aliasObjectForbidden:
-            'O Admin recusou a eliminação. Inicie sessão com uma conta de administrador e tente novamente.',
+            'O Admin recusou o pedido. Inicie sessão no Admin como administrador para usar as ações do painel.',
         aliasObjectOffline:
             'A ligação ao Admin ou a instância Refcheck não está disponível. Atualize o Admin e confirme que o Refcheck está em execução.',
         enumSource: 'Enumeração',
@@ -974,7 +1361,7 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasRepairFailure:
             'Não foi possível guardar o destino do alias. Confirme que o destino é um estado existente que não seja um alias e, em seguida, atualize e tente novamente.',
         aliasRepairForbidden:
-            'O Admin recusou a gravação. Inicie sessão com uma conta de administrador e tente novamente.',
+            'O Admin recusou a gravação. Inicie sessão no Admin como administrador para usar as ações do painel.',
         aliasRepairOffline:
             'A ligação ao Admin ou a instância Refcheck está indisponível. Atualize o Admin e confirme que o Refcheck está em execução.',
         aliasRepairTargetInvalid:
@@ -993,8 +1380,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'Exportar JSON',
         retry: 'Tentar novamente',
         incomparable: 'Não existe uma análise anterior comparável',
-        offline: 'Não está disponível nenhuma instância Refcheck. Selecione ou inicie uma instância no ioBroker Admin.',
-        acl: 'Acesso negado. Ative a autenticação no ioBroker Admin e inicie sessão como administrador.',
+        offline: 'Não está disponível nenhuma instância Refcheck. Ative ou inicie a instância no ioBroker Admin.',
+        acl: 'Acesso negado. Inicie sessão no Admin como administrador para usar as ações do painel.',
         failed: 'O pedido falhou. Tente novamente.',
         loading: 'A carregar Refcheck…',
         started: 'Análise iniciada.',
@@ -1004,16 +1391,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'novos',
         resolved: 'resolvidos',
         historyEmpty: 'As análises concluídas serão apresentadas aqui.',
-        profilesEmpty: 'Não estão disponíveis informações sobre perfis.',
-        builtIn: 'Fontes integradas',
-        automatic: 'Perfis de adaptador detetados automaticamente',
-        automaticProfilesEmpty: 'Nenhum adaptador instalado fornece um perfil Refcheck.',
-        custom: 'Perfis personalizados',
-        profileImport: 'Importar perfil',
-        exportProfile: 'Exportar perfil',
-        profileError: 'Não foi possível importar o perfil.',
-        enabled: 'Ativado',
-        disabled: 'Desativado',
         settings: 'Escolher uma instância',
         disabledInstance: 'Desativada',
         noFindings: 'Não há resultados neste relatório.',
@@ -1086,7 +1463,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Instância selecionada',
         problem: 'Estado do serviço',
         durationSeconds: 's',
-        importOk: 'Perfil importado.',
         ignoreFailure: 'Não foi possível atualizar o estado de ignorado.',
         exportFailure:
             'Não foi possível concluir a exportação porque os resultados da análise foram alterados ou ocorreu uma falha no pedido.',
@@ -1095,15 +1471,39 @@ const TEXT: Record<string, Record<string, string>> = {
     nl: {
         title: 'Referentiecontrole',
         subtitle: 'Vind en volg defecte verwijzingen in uw ioBroker-systeem.',
-        dashboard: 'Overzicht',
-        targetUsage: 'Ongebruikte aangepaste gegevenspunten',
+        targetUsage: 'Aangepaste gegevenspunten',
+        referenceSearch: 'Referenties zoeken',
+        referenceSearchIntro:
+            'Zoek exacte object-ID’s in opgeslagen configuratie en ondersteunde statische bronnen. Resultaten tonen onderzochte configuratie, geen runtimegebruik. Gedeeltelijke dekking of geen treffers bewijst niet dat een object ongebruikt is.',
+        referenceSearchTarget: 'Voer een exacte object-ID of prefix in…',
+        referenceSearchBrowse: 'Objecten doorzoeken…',
+        referencePickerUnavailable:
+            'De Admin-objectenlijst is niet beschikbaar. Herstel de verbinding met Admin en probeer het opnieuw.',
+        referenceSearchType: 'Objecttype voor suggesties',
+        referenceSearchRun: 'Referenties zoeken',
+        referenceSearchNoResults: 'Geen overeenkomende referenties gevonden in de onderzochte gegevens.',
+        referenceSearchConfirmed: 'Statische referentie',
+        referenceSearchUncertain: 'Onzekere teksttreffer',
+        referenceSearchGraph: 'Dependency Explorer · bekende inkomende referenties',
+        referenceSearchZoomIn: 'Inzoomen',
+        referenceSearchZoomOut: 'Uitzoomen',
+        referenceSearchZoomFit: 'Breedte passend maken',
+        referenceSuggestionsLimited: 'Er worden maximaal 20 object-ID-suggesties getoond.',
+        referenceSearchTargetMissing: 'Deze object-ID verwijst momenteel niet naar een object.',
+        historyCompare: 'Scans vergelijken',
+        historyCompareFrom: 'Eerdere scan',
+        historyCompareTo: 'Latere scan',
+        historyCompareRun: 'Geselecteerde scans vergelijken',
+        historyUnchanged: 'Ongewijzigd',
+        historyNotVerifiable: 'Niet verifieerbaar',
         targetUsageIntro:
-            'Controleer exacte ID’s onder alias.0.* en 0_userdata.0.* in opgeslagen common-/native-waarden van objecten (inclusief enumleden), gescande JavaScript-/Blockly-scripts en herkende adapterconfiguraties. De standaardlijst onderscheidt “Geen verwijzing gevonden” van “Onbekend”: het eerste betekent dat er geen exacte overeenkomst in de gecontroleerde gegevens is, niet dat het datapunt bevestigd ongebruikt is; het tweede duidt op een mogelijke verwijzing naar dit datapunt die niet kon worden bevestigd. Gebruik de filter Gevonden om treffers te bekijken. De totale gedeeltelijke dekking wordt apart getoond. Dit controleert opgeslagen gegevens, geen runtimegebruik. Resultaten worden niet opgeslagen.',
+            'Controleert configuraties en scripts op verwijzingen. Bij gedeeltelijke dekking kunnen treffers ontbreken.',
         targetUsageCheck: 'Referenties controleren',
         targetUsageLoading: 'Referenties controleren…',
         targetUsageAwaiting: 'Start een controle om de huidige objecten en locaties van verwijzingen te bekijken.',
         targetUsageIncomplete:
             'De totale dekking is gedeeltelijk. Zonder exacte overeenkomst wordt “Geen verwijzing gevonden” getoond, niet bevestigd ongebruikt. “Onbekend” duidt op een mogelijke verwijzing naar dit datapunt die niet kon worden bevestigd. Gedeeltelijke dekking wordt apart getoond; ook de getoonde verwijzingen kunnen onvolledig zijn.',
+        targetUsageUnsupportedTarget: 'Sommige doel-ID’s kunnen niet in scripttekst worden gezocht.',
         targetUsageDynamicTargetUsage:
             'Sommige JavaScript-/Blockly-ID’s worden tijdens runtime samengesteld (bijvoorbeeld getState(prefix + name)). Een dynamische kandidaat zonder concreet doel blijft onbekend omdat de werkelijke ID niet kan worden bepaald; bij andere items zonder exacte overeenkomst wordt “Geen verwijzing gevonden” getoond.',
         targetUsageSources: 'Brondekking',
@@ -1126,6 +1526,9 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'De controle van doelverwijzingen kon niet worden voltooid.',
         targetUsageMoreLocations: 'meer verwijzingen',
         targetUsageReferenceDetails: 'Verwijzingen naar gegevenspunt',
+        targetUsageReferenceSearch: 'Tonen in referentiezoekopdracht',
+        targetUsageGraphShow: 'Afhankelijkheidsgrafiek tonen',
+        targetUsageGraphHide: 'Afhankelijkheidsgrafiek verbergen',
         targetUsageReferenceCount: 'Aantal gevonden verwijzingen',
         targetUsageObjectConfiguration: 'Objectconfiguratie',
         targetUsageObjectScanIncomplete:
@@ -1133,17 +1536,19 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageNoReferences: 'Er zijn geen verwijzingen gevonden in de gecontroleerde bronnen.',
         targetUsageStateListLimit:
             'De lijst met statusobjecten is beperkt tot 2.000 items; de telling omvat alleen geretourneerde items.',
+        targetUsageManualObjects: 'Handmatig aangemaakte aangepaste gegevenspunten',
+        referenceIssuesTab: 'Referentieproblemen',
         findings: 'Bevindingen',
         history: 'Geschiedenis',
-        profiles: 'Profielen',
+        historyIntro: 'Bekijk voltooide scans en vergelijk opgeslagen samenvattingen van bevindingen.',
         start: 'Scan starten',
         scanning: 'Scan wordt uitgevoerd',
         lastScan: 'Laatste scan',
         coverage: 'Dekking',
-        checked: 'Gecontroleerde bronnen',
-        partialSources: 'Beperkt gecontroleerde bronnen',
         issues: 'Bevindingen',
         sources: 'Bronnen',
+        integrationSucceeded: 'geslaagd',
+        integrationFailed: 'mislukt',
         recent: 'Recente bevindingen',
         all: 'Alle bevindingen bekijken',
         noReport: 'Voer de eerste scan uit om de status van verwijzingen in uw systeem te bekijken.',
@@ -1197,8 +1602,46 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: 'Het alias of rapport is gewijzigd. Vernieuw de bevinding en probeer het opnieuw.',
         aliasObjectFailure:
             'Het aliasobject kan niet worden verwijderd. Het is mogelijk gewijzigd; vernieuw de bevinding en probeer het opnieuw.',
+        aliasBatchTitle: 'Verwijdering van aliassen controleren',
+        aliasBatchIntro:
+            'Alleen actuele, actieve aliasbevindingen die ook afzonderlijk in de detailweergave kunnen worden verwijderd, kunnen worden geselecteerd. Elke alias wordt voor verwijdering opnieuw gecontroleerd.',
+        aliasBatchSelectVisible: 'Zichtbare geschikte selecteren',
+        aliasBatchSelectHint:
+            'Gebruik de selectievakjes naast geschikte aliasbevindingen om de bijbehorende Alias-objecten te selecteren voor verwijderingscontrole.',
+        aliasBatchSelectAll: 'Alle geschikte in filter selecteren (alle pagina’s)',
+        aliasBatchClear: 'Selectie wissen',
+        aliasBatchSelected: 'Geselecteerde aliassen',
+        aliasBatchPrepare: 'Verwijdering controleren',
+        aliasBatchBackupReady: 'Geverifieerde privéback-up is gereed',
+        aliasBatchBackupDownload: 'Back-upkopie downloaden',
+        aliasBatchBackupFormat: 'JSON-importformaat voor de Admin-objectbrowser met volledige objectdefinities.',
+        aliasBatchBackupRetention:
+            'Privé opgeslagen in de instantiemap totdat deze handmatig of samen met de instancedata wordt verwijderd. Maximaal 32 back-ups; geen automatische opschoning.',
+        aliasBatchBackupRestore:
+            'Herstel via Admin > Objecten > Importeren. Alleen objectdefinities worden hersteld, geen state-/historiewaarden; de verwijderde aliasconfiguratie kan terugkeren. Controleer eerst het importvoorbeeld in Admin: een bestaand object met dezelfde ID kan worden overschreven.',
+        aliasBatchCoverageWarning:
+            'De dekking van inkomende verwijzingen is onvolledig. Geen treffers bewijzen niet dat verwijderen veilig is of dat het object ongebruikt is. Verwijderen kan afhankelijke configuratie verbreken.',
+        aliasBatchKnownReferences: 'Bekende inkomende verwijzingen',
+        aliasBatchNoReferences:
+            'Geen exacte verwijzingen gevonden in de onderzochte configuratie; dit bewijst niet dat er geen afhankelijkheden zijn.',
+
+        aliasBatchRiskAcknowledgement:
+            'Ik heb de ID’s en verwijzingen bekeken en begrijp dat onvolledige dekking afhankelijkheden kan missen.',
+        aliasBatchReviewWarning:
+            'Controleer vóór bevestiging alle alias-/doel-ID’s, de geverifieerde back-up en de dekkingswaarschuwing.',
+        aliasBatchConfirm: 'Geselecteerde aliassen verwijderen',
+        aliasBatchDeleting: 'Verwijderen…',
+        aliasBatchResult: 'Verwijderresultaten',
+        aliasBatchDeleted: 'Verwijderd',
+        aliasBatchSkipped: 'Overgeslagen',
+        aliasBatchFailed: 'Mislukt',
+        aliasBatchError:
+            'De batch kon niet worden voorbereid of bevestigd. Vernieuw de bevindingen en probeer het opnieuw.',
+        aliasBatchSelectLimitExceeded:
+            'De batchlimiet is 25. Verfijn het filter of selecteer minder zichtbare meldingen.',
+        aliasBatchNoEligible: 'Dit filter bevat geen geschikte aliasbevindingen.',
         aliasObjectForbidden:
-            'Admin heeft de verwijdering geweigerd. Meld u aan met een beheerdersaccount en probeer het opnieuw.',
+            'Admin heeft het verzoek geweigerd. Meld je bij Admin aan als beheerder om dashboardacties te gebruiken.',
         aliasObjectOffline:
             'De Admin-verbinding of de Refcheck-instantie is niet beschikbaar. Vernieuw Admin en controleer of Refcheck actief is.',
         enumSource: 'Enum',
@@ -1225,7 +1668,7 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasRepairFailure:
             'Het aliasdoel kon niet worden opgeslagen. Controleer of het doel een bestaande toestand is die geen alias is, vernieuw daarna en probeer het opnieuw.',
         aliasRepairForbidden:
-            'Admin heeft het opslaan geweigerd. Meld u aan met een beheerdersaccount en probeer het opnieuw.',
+            'Admin heeft het opslaan geweigerd. Meld je bij Admin aan als beheerder om dashboardacties te gebruiken.',
         aliasRepairOffline:
             'De Admin-verbinding of Refcheck-instantie is niet beschikbaar. Vernieuw Admin en controleer of Refcheck actief is.',
         aliasRepairTargetInvalid:
@@ -1243,8 +1686,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'JSON exporteren',
         retry: 'Opnieuw proberen',
         incomparable: 'Geen vergelijkbare vorige scan',
-        offline: 'Er is geen Refcheck-instantie beschikbaar. Selecteer of start een instantie in ioBroker Admin.',
-        acl: 'Toegang geweigerd. Schakel authenticatie in ioBroker Admin in en meld u aan als beheerder.',
+        offline: 'Er is geen Refcheck-instantie beschikbaar. Schakel de instantie in of start deze in ioBroker Admin.',
+        acl: 'Toegang geweigerd. Meld je bij Admin aan als beheerder om dashboardacties te gebruiken.',
         failed: 'Verzoek mislukt. Probeer het opnieuw.',
         loading: 'Refcheck laden…',
         started: 'Scan gestart.',
@@ -1254,16 +1697,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'nieuw',
         resolved: 'opgelost',
         historyEmpty: 'Voltooide scans verschijnen hier.',
-        profilesEmpty: 'Er is geen profielinformatie beschikbaar.',
-        builtIn: 'Ingebouwde bronnen',
-        automatic: 'Automatisch gevonden adapterprofielen',
-        automaticProfilesEmpty: 'Geen geïnstalleerde adapters leveren een Refcheck-profiel.',
-        custom: 'Aangepaste profielen',
-        profileImport: 'Profiel importeren',
-        exportProfile: 'Profiel exporteren',
-        profileError: 'Het profiel kon niet worden geïmporteerd.',
-        enabled: 'Ingeschakeld',
-        disabled: 'Uitgeschakeld',
         settings: 'Een instantie kiezen',
         disabledInstance: 'Uitgeschakeld',
         noFindings: 'Geen bevindingen in dit rapport.',
@@ -1336,7 +1769,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Geselecteerde instantie',
         problem: 'Servicestatus',
         durationSeconds: 's',
-        importOk: 'Profiel geïmporteerd.',
         ignoreFailure: 'De negeerstatus kon niet worden bijgewerkt.',
         exportFailure:
             'De export kon niet worden voltooid omdat de scanresultaten zijn gewijzigd of een verzoek is mislukt.',
@@ -1345,16 +1777,40 @@ const TEXT: Record<string, Record<string, string>> = {
     fr: {
         title: 'Vérification des références',
         subtitle: 'Repérez et suivez les références rompues dans votre installation ioBroker.',
-        dashboard: 'Vue d’ensemble',
-        targetUsage: 'Points de données personnalisés inutilisés',
+        targetUsage: 'Points de données personnalisés',
+        referenceSearch: 'Recherche de références',
+        referenceSearchIntro:
+            'Recherchez des ID d’objet exacts dans les configurations enregistrées et les sources statiques prises en charge. Les résultats décrivent la configuration inspectée, pas l’accès à l’exécution. Une couverture partielle ou l’absence de résultat ne prouve pas qu’un objet est inutilisé.',
+        referenceSearchTarget: 'Saisissez un ID d’objet exact ou un préfixe…',
+        referenceSearchBrowse: 'Parcourir les objets…',
+        referencePickerUnavailable:
+            'La liste des objets Admin est indisponible. Rétablissez la connexion à Admin et réessayez.',
+        referenceSearchType: 'Type d’objet pour les suggestions',
+        referenceSearchRun: 'Rechercher des références',
+        referenceSearchNoResults: 'Aucune référence correspondante dans les données inspectées.',
+        referenceSearchConfirmed: 'Référence statique',
+        referenceSearchUncertain: 'Correspondance textuelle incertaine',
+        referenceSearchGraph: 'Explorateur de dépendances · références entrantes connues',
+        referenceSearchZoomIn: 'Agrandir',
+        referenceSearchZoomOut: 'Réduire',
+        referenceSearchZoomFit: 'Ajuster à la largeur',
+        referenceSuggestionsLimited: '20 suggestions d’ID d’objet au maximum sont affichées.',
+        referenceSearchTargetMissing: 'Cet ID d’objet ne correspond actuellement à aucun objet.',
+        historyCompare: 'Comparer les analyses',
+        historyCompareFrom: 'Analyse précédente',
+        historyCompareTo: 'Analyse suivante',
+        historyCompareRun: 'Comparer les analyses sélectionnées',
+        historyUnchanged: 'Inchangé',
+        historyNotVerifiable: 'Non vérifiable',
         targetUsageIntro:
-            'Vérifiez les ID exacts sous alias.0.* et 0_userdata.0.* dans les valeurs common/native des objets enregistrés (y compris les membres enum), les scripts JavaScript/Blockly analysés et les configurations reconnues des adaptateurs. La liste distingue « Aucune référence trouvée » de « Inconnu » : le premier signifie qu’aucune correspondance exacte n’a été trouvée dans les données inspectées, pas que le point est confirmé inutilisé ; le second indique une référence possible associée à ce point de données, mais non vérifiée. Utilisez le filtre Référencé pour voir les correspondances trouvées. La couverture globale partielle est indiquée séparément. Les données enregistrées sont vérifiées, pas l’accès à l’exécution. Les résultats ne sont pas sauvegardés.',
+            'Recherche les références dans les configurations et les scripts. Une couverture partielle peut manquer des résultats.',
         targetUsageCheck: 'Vérifier les références',
         targetUsageLoading: 'Vérification des références…',
         targetUsageAwaiting:
             'Lancez une vérification pour afficher les objets actuels et les emplacements des références.',
         targetUsageIncomplete:
             'La couverture globale est partielle. Sans correspondance exacte, l’élément est affiché comme « Aucune référence trouvée », et non comme confirmé inutilisé. « Inconnu » indique une référence possible associée à ce point de données, mais non vérifiée. La couverture partielle est indiquée séparément ; les correspondances affichées peuvent aussi être incomplètes.',
+        targetUsageUnsupportedTarget: 'Certains identifiants ne peuvent pas être recherchés dans le texte du script.',
         targetUsageDynamicTargetUsage:
             'Certaines cibles JavaScript/Blockly sont construites à l’exécution (par exemple getState(prefix + name)). Un candidat dynamique sans cible concrète reste inconnu, car son ID réel ne peut pas être déterminé ; les autres éléments sans correspondance exacte affichent « Aucune référence trouvée ».',
         targetUsageSources: 'Couverture des sources',
@@ -1377,6 +1833,9 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'La vérification des références de cible a échoué.',
         targetUsageMoreLocations: 'autres références',
         targetUsageReferenceDetails: 'Références du point de données',
+        targetUsageReferenceSearch: 'Afficher dans la recherche de références',
+        targetUsageGraphShow: 'Afficher le graphe des dépendances',
+        targetUsageGraphHide: 'Masquer le graphe des dépendances',
         targetUsageReferenceCount: 'Nombre de références trouvées',
         targetUsageObjectConfiguration: 'Configuration d’objet',
         targetUsageObjectScanIncomplete:
@@ -1384,17 +1843,19 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageNoReferences: 'Aucune référence n’a été trouvée dans les sources vérifiées.',
         targetUsageStateListLimit:
             'La liste des états a été limitée à 2 000 éléments ; les décomptes ne portent que sur les éléments renvoyés.',
+        targetUsageManualObjects: 'Points de données personnalisés créés manuellement',
+        referenceIssuesTab: 'Problèmes de référence',
         findings: 'Résultats',
         history: 'Historique',
-        profiles: 'Profils',
+        historyIntro: 'Consultez les analyses terminées et comparez les résumés enregistrés des résultats.',
         start: 'Lancer l’analyse',
         scanning: 'Analyse en cours',
         lastScan: 'Dernière analyse',
         coverage: 'Couverture',
-        checked: 'Sources vérifiées',
-        partialSources: 'Sources vérifiées partiellement',
         issues: 'Résultats',
         sources: 'Sources',
+        integrationSucceeded: 'réussies',
+        integrationFailed: 'en échec',
         recent: 'Résultats récents',
         all: 'Afficher tous les résultats',
         noReport: 'Lancez votre première analyse pour connaître l’état des références de votre système.',
@@ -1447,8 +1908,45 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: 'L’alias ou le rapport a changé. Actualisez le constat et réessayez.',
         aliasObjectFailure:
             'Impossible de supprimer l’objet alias. Il a peut-être changé ; actualisez le constat et réessayez.',
+        aliasBatchTitle: 'Vérifier la suppression des alias',
+        aliasBatchIntro:
+            'Seuls les constats d’alias actuels et actifs pouvant aussi être supprimés individuellement dans leurs détails peuvent être sélectionnés. Chaque alias est vérifié à nouveau avant sa suppression.',
+        aliasBatchSelectVisible: 'Sélectionner les éléments visibles admissibles',
+        aliasBatchSelectHint:
+            'Utilisez les cases à côté des constats d’alias admissibles pour sélectionner les objets Alias correspondants à examiner avant suppression.',
+        aliasBatchSelectAll: 'Sélectionner tous les éléments admissibles du filtre (toutes les pages)',
+        aliasBatchClear: 'Effacer la sélection',
+        aliasBatchSelected: 'Alias sélectionnés',
+        aliasBatchPrepare: 'Vérifier la suppression',
+        aliasBatchBackupReady: 'Sauvegarde privée vérifiée prête',
+        aliasBatchBackupDownload: 'Télécharger une copie de sauvegarde',
+        aliasBatchBackupFormat: 'Format JSON d’importation de l’explorateur d’objets Admin avec définitions complètes.',
+        aliasBatchBackupRetention:
+            'Stockée en privé dans le dossier de données de l’instance jusqu’à sa suppression manuelle ou celle des données. 32 sauvegardes maximum, sans nettoyage automatique.',
+        aliasBatchBackupRestore:
+            'Restauration via Admin > Objets > Importer. Seules les définitions sont restaurées, pas les valeurs ni l’historique des états ; la configuration d’alias supprimée peut être restaurée. Vérifiez d’abord l’aperçu d’importation Admin : un objet existant avec le même ID peut être écrasé.',
+        aliasBatchCoverageWarning:
+            'La couverture des références entrantes est incomplète. Aucun résultat ne prouve ni la sécurité ni l’absence d’utilisation. La suppression peut affecter des configurations dépendantes.',
+        aliasBatchKnownReferences: 'Références entrantes connues',
+        aliasBatchNoReferences:
+            'Aucune référence exacte trouvée dans la configuration inspectée ; cela ne prouve pas l’absence de dépendances.',
+
+        aliasBatchRiskAcknowledgement:
+            'J’ai vérifié les identifiants et références et comprends qu’une couverture incomplète peut masquer des dépendances.',
+        aliasBatchReviewWarning:
+            'Vérifiez tous les identifiants alias/cible, la sauvegarde et l’avertissement de couverture avant de confirmer.',
+        aliasBatchConfirm: 'Supprimer les alias sélectionnés',
+        aliasBatchDeleting: 'Suppression…',
+        aliasBatchResult: 'Résultats de suppression',
+        aliasBatchDeleted: 'Supprimé',
+        aliasBatchSkipped: 'Ignoré',
+        aliasBatchFailed: 'Échec',
+        aliasBatchError: 'Impossible de préparer ou confirmer le lot. Actualisez les constats et réessayez.',
+        aliasBatchSelectLimitExceeded:
+            'La limite du lot est de 25. Réduisez le filtre ou sélectionnez moins de constats visibles.',
+        aliasBatchNoEligible: 'Ce filtre ne contient aucun constat d’alias admissible.',
         aliasObjectForbidden:
-            'Admin a refusé la suppression. Connectez-vous avec un compte administrateur et réessayez.',
+            'Admin a refusé la requête. Connectez-vous à Admin en tant qu’administrateur pour utiliser les actions du tableau de bord.',
         aliasObjectOffline:
             'La connexion Admin ou l’instance Refcheck est indisponible. Actualisez Admin et vérifiez que Refcheck est actif.',
         enumSource: 'Énumération',
@@ -1475,7 +1973,7 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasRepairFailure:
             'Impossible d’enregistrer la cible de l’alias. Vérifiez qu’elle désigne un état existant qui n’est pas un alias, puis actualisez et réessayez.',
         aliasRepairForbidden:
-            'Admin a refusé l’enregistrement. Connectez-vous avec un compte administrateur et réessayez.',
+            'Admin a refusé l’enregistrement. Connectez-vous à Admin en tant qu’administrateur pour utiliser les actions du tableau de bord.',
         aliasRepairOffline:
             'La connexion Admin ou l’instance Refcheck est indisponible. Actualisez Admin et vérifiez que Refcheck est en cours d’exécution.',
         aliasRepairTargetInvalid:
@@ -1493,9 +1991,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'Exporter en JSON',
         retry: 'Réessayer',
         incomparable: 'Aucune analyse précédente comparable',
-        offline:
-            'Aucune instance Refcheck n’est disponible. Sélectionnez ou démarrez une instance dans ioBroker Admin.',
-        acl: 'Accès refusé. Activez l’authentification dans ioBroker Admin et connectez-vous en tant qu’administrateur.',
+        offline: 'Aucune instance Refcheck n’est disponible. Activez ou démarrez l’instance dans ioBroker Admin.',
+        acl: 'Accès refusé. Connectez-vous à Admin en tant qu’administrateur pour utiliser les actions du tableau de bord.',
         failed: 'La requête a échoué. Veuillez réessayer.',
         loading: 'Chargement de Refcheck…',
         started: 'Analyse lancée.',
@@ -1505,16 +2002,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'nouveaux',
         resolved: 'résolus',
         historyEmpty: 'Les analyses terminées apparaîtront ici.',
-        profilesEmpty: 'Aucune information sur les profils n’est disponible.',
-        builtIn: 'Sources intégrées',
-        automatic: 'Profils d’adaptateur détectés automatiquement',
-        automaticProfilesEmpty: 'Aucun adaptateur installé ne fournit de profil Refcheck.',
-        custom: 'Profils personnalisés',
-        profileImport: 'Importer un profil',
-        exportProfile: 'Exporter le profil',
-        profileError: 'Impossible d’importer le profil.',
-        enabled: 'Activé',
-        disabled: 'Désactivé',
         settings: 'Choisir une instance',
         disabledInstance: 'Désactivée',
         noFindings: 'Aucun résultat dans ce rapport.',
@@ -1587,7 +2074,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Instance sélectionnée',
         problem: 'État du service',
         durationSeconds: 's',
-        importOk: 'Profil importé.',
         ignoreFailure: 'Impossible de modifier l’état d’ignorance.',
         exportFailure:
             'L’export n’a pas pu aboutir, car les résultats de l’analyse ont changé ou une requête a échoué.',
@@ -1596,15 +2082,38 @@ const TEXT: Record<string, Record<string, string>> = {
     it: {
         title: 'Controllo dei riferimenti',
         subtitle: 'Trova e segui i riferimenti interrotti nel tuo sistema ioBroker.',
-        dashboard: 'Panoramica',
-        targetUsage: 'Punti dati personalizzati non utilizzati',
+        targetUsage: 'Punti dati personalizzati',
+        referenceSearch: 'Ricerca riferimenti',
+        referenceSearchIntro:
+            'Cerca ID esatti degli oggetti nelle configurazioni salvate e nelle fonti statiche supportate. I risultati descrivono la configurazione esaminata, non gli accessi a runtime. La copertura parziale o l’assenza di risultati non dimostrano che un oggetto sia inutilizzato.',
+        referenceSearchTarget: 'Inserisci un ID oggetto esatto o un prefisso…',
+        referenceSearchBrowse: 'Sfoglia oggetti…',
+        referencePickerUnavailable: 'L’elenco degli oggetti Admin non è disponibile. Riconnetti Admin e riprova.',
+        referenceSearchType: 'Tipo oggetto per i suggerimenti',
+        referenceSearchRun: 'Cerca riferimenti',
+        referenceSearchNoResults: 'Nessun riferimento corrispondente nei dati esaminati.',
+        referenceSearchConfirmed: 'Riferimento statico',
+        referenceSearchUncertain: 'Corrispondenza testuale incerta',
+        referenceSearchGraph: 'Esploratore delle dipendenze · riferimenti in ingresso noti',
+        referenceSearchZoomIn: 'Ingrandisci',
+        referenceSearchZoomOut: 'Riduci',
+        referenceSearchZoomFit: 'Adatta alla larghezza',
+        referenceSuggestionsLimited: 'Vengono mostrate al massimo 20 proposte di ID oggetto.',
+        referenceSearchTargetMissing: 'Questo ID oggetto non corrisponde attualmente a un oggetto.',
+        historyCompare: 'Confronta scansioni',
+        historyCompareFrom: 'Scansione precedente',
+        historyCompareTo: 'Scansione successiva',
+        historyCompareRun: 'Confronta le scansioni selezionate',
+        historyUnchanged: 'Invariato',
+        historyNotVerifiable: 'Non verificabile',
         targetUsageIntro:
-            'Verifica gli ID esatti in alias.0.* e 0_userdata.0.* nei valori common/native salvati degli oggetti (inclusi i membri enum), negli script JavaScript/Blockly analizzati e nelle configurazioni riconosciute degli adattatori. L’elenco distingue “Nessun riferimento trovato” da “Sconosciuto”: il primo indica che non è stata trovata una corrispondenza esatta nei dati controllati, non che il punto sia confermato come inutilizzato; il secondo indica un possibile riferimento associato a questo punto dati, ma non verificato. Usa il filtro Referenziato per visualizzare le corrispondenze trovate. La copertura parziale complessiva è mostrata separatamente. Vengono controllati i dati salvati, non l’accesso in esecuzione. I risultati non vengono salvati.',
+            'Cerca riferimenti nelle configurazioni e negli script. La copertura parziale può omettere risultati.',
         targetUsageCheck: 'Verifica i riferimenti',
         targetUsageLoading: 'Verifica dei riferimenti…',
         targetUsageAwaiting: 'Avvia una verifica per vedere gli oggetti correnti e le posizioni dei riferimenti.',
         targetUsageIncomplete:
             'La copertura complessiva è parziale. Senza una corrispondenza esatta, l’elemento è mostrato come “Nessun riferimento trovato”, non come confermato inutilizzato. “Sconosciuto” indica un possibile riferimento associato a questo punto dati, ma non verificato. La copertura parziale è mostrata separatamente; anche i riferimenti elencati potrebbero essere incompleti.',
+        targetUsageUnsupportedTarget: 'Alcuni ID non possono essere cercati nel testo dello script.',
         targetUsageDynamicTargetUsage:
             'Alcuni ID JavaScript/Blockly sono composti durante l’esecuzione (ad esempio getState(prefix + name)). Un candidato dinamico senza destinazione concreta resta sconosciuto, perché non è possibile determinare l’ID effettivo; per gli altri elementi senza corrispondenza esatta viene mostrato “Nessun riferimento trovato”.',
         targetUsageSources: 'Copertura delle fonti',
@@ -1627,6 +2136,9 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'Impossibile completare la verifica dei riferimenti di destinazione.',
         targetUsageMoreLocations: 'altri riferimenti',
         targetUsageReferenceDetails: 'Riferimenti al punto dati',
+        targetUsageReferenceSearch: 'Mostra nella ricerca dei riferimenti',
+        targetUsageGraphShow: 'Mostra grafico delle dipendenze',
+        targetUsageGraphHide: 'Nascondi grafico delle dipendenze',
         targetUsageReferenceCount: 'Numero di riferimenti trovati',
         targetUsageObjectConfiguration: 'Configurazione oggetto',
         targetUsageObjectScanIncomplete:
@@ -1634,17 +2146,19 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageNoReferences: 'Nessun riferimento trovato nelle fonti controllate.',
         targetUsageStateListLimit:
             'L’elenco degli stati è limitato a 2.000 elementi; i conteggi includono solo gli elementi restituiti.',
+        targetUsageManualObjects: 'Punti dati personalizzati creati manualmente',
+        referenceIssuesTab: 'Problemi di riferimento',
         findings: 'Risultati',
         history: 'Cronologia',
-        profiles: 'Profili',
+        historyIntro: 'Esamina le scansioni completate e confronta i riepiloghi salvati dei risultati.',
         start: 'Avvia scansione',
         scanning: 'Scansione in corso',
         lastScan: 'Ultima scansione',
         coverage: 'Copertura',
-        checked: 'Origini controllate',
-        partialSources: 'Origini controllate parzialmente',
         issues: 'Risultati',
         sources: 'Origini',
+        integrationSucceeded: 'riuscite',
+        integrationFailed: 'non riuscite',
         recent: 'Risultati recenti',
         all: 'Visualizza tutti i risultati',
         noReport: 'Avvia la prima scansione per controllare lo stato dei riferimenti del sistema.',
@@ -1696,7 +2210,45 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: 'L’alias o il rapporto è cambiato. Aggiorna il rilievo e riprova.',
         aliasObjectFailure:
             'Impossibile eliminare l’oggetto alias. Potrebbe essere cambiato; aggiorna il rilievo e riprova.',
-        aliasObjectForbidden: 'Admin ha rifiutato l’eliminazione. Accedi con un account amministratore e riprova.',
+        aliasBatchTitle: 'Verifica eliminazione alias',
+        aliasBatchIntro:
+            'Si possono selezionare solo risultati attuali e attivi degli alias che possono essere eliminati anche individualmente nei dettagli. Ogni alias viene verificato di nuovo prima dell’eliminazione.',
+        aliasBatchSelectVisible: 'Seleziona gli idonei visibili',
+        aliasBatchSelectHint:
+            'Usa le caselle accanto ai risultati idonei degli alias per selezionare i relativi oggetti Alias da esaminare prima dell’eliminazione.',
+        aliasBatchSelectAll: 'Seleziona tutti gli idonei nel filtro (tutte le pagine)',
+        aliasBatchClear: 'Cancella selezione',
+        aliasBatchSelected: 'Alias selezionati',
+        aliasBatchPrepare: 'Verifica eliminazione',
+        aliasBatchBackupReady: 'Backup privato verificato pronto',
+        aliasBatchBackupDownload: 'Scarica copia del backup',
+        aliasBatchBackupFormat: 'Formato JSON di importazione del browser oggetti Admin con definizioni complete.',
+        aliasBatchBackupRetention:
+            'Conservato in privato nella cartella dati dell’istanza fino alla rimozione manuale o dei dati. Massimo 32 backup; nessuna pulizia automatica.',
+        aliasBatchBackupRestore:
+            'Ripristina tramite Admin > Oggetti > Importa. Ripristina solo definizioni, non valori o cronologia degli stati; può ricreare la configurazione dell’alias che ha motivato l’eliminazione. Prima controlla l’anteprima di importazione Admin: un oggetto esistente con lo stesso ID potrebbe essere sovrascritto.',
+        aliasBatchCoverageWarning:
+            'La copertura dei riferimenti in ingresso è incompleta. Nessun risultato non dimostra sicurezza o mancato utilizzo. L’eliminazione può compromettere configurazioni dipendenti.',
+        aliasBatchKnownReferences: 'Riferimenti in ingresso noti',
+        aliasBatchNoReferences:
+            'Nessun riferimento esatto trovato nella configurazione esaminata; ciò non prova l’assenza di dipendenze.',
+
+        aliasBatchRiskAcknowledgement:
+            'Ho controllato ID e riferimenti e comprendo che la copertura incompleta può nascondere dipendenze.',
+        aliasBatchReviewWarning:
+            'Prima di confermare, controlla tutti gli ID alias/destinazione, il backup verificato e l’avviso sulla copertura.',
+        aliasBatchConfirm: 'Elimina gli alias selezionati',
+        aliasBatchDeleting: 'Eliminazione…',
+        aliasBatchResult: 'Risultati dell’eliminazione',
+        aliasBatchDeleted: 'Eliminato',
+        aliasBatchSkipped: 'Ignorato',
+        aliasBatchFailed: 'Non riuscito',
+        aliasBatchError: 'Impossibile preparare o confermare il gruppo. Aggiorna i risultati e riprova.',
+        aliasBatchSelectLimitExceeded:
+            'Il limite del gruppo è 25. Restringi il filtro o seleziona meno risultati visibili.',
+        aliasBatchNoEligible: 'Questo filtro non contiene risultati idonei degli alias.',
+        aliasObjectForbidden:
+            'Admin ha rifiutato la richiesta. Accedi ad Admin come amministratore per usare le azioni della dashboard.',
         aliasObjectOffline:
             'La connessione Admin o l’istanza Refcheck non è disponibile. Aggiorna Admin e verifica che Refcheck sia in esecuzione.',
         enumSource: 'Enum',
@@ -1723,7 +2275,8 @@ const TEXT: Record<string, Record<string, string>> = {
             'Impossibile aprire il selettore di oggetti di Admin. Aggiorna la scheda Refcheck; se il problema si ripete, controlla nella console del browser gli errori delle risorse del selettore.',
         aliasRepairFailure:
             'Impossibile salvare la destinazione alias. Verifica che sia uno stato esistente e non un alias, quindi aggiorna e riprova.',
-        aliasRepairForbidden: 'Admin ha rifiutato il salvataggio. Accedi con un account amministratore e riprova.',
+        aliasRepairForbidden:
+            'Admin ha rifiutato il salvataggio. Accedi ad Admin come amministratore per usare le azioni della dashboard.',
         aliasRepairOffline:
             'La connessione Admin o l’istanza Refcheck non è disponibile. Aggiorna Admin e verifica che Refcheck sia in esecuzione.',
         aliasRepairTargetInvalid:
@@ -1741,8 +2294,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'Esporta JSON',
         retry: 'Riprova',
         incomparable: 'Nessuna scansione precedente confrontabile',
-        offline: 'Nessuna istanza Refcheck disponibile. Seleziona o avvia un’istanza in ioBroker Admin.',
-        acl: 'Accesso negato. Attiva l’autenticazione in ioBroker Admin e accedi come amministratore.',
+        offline: 'Nessuna istanza Refcheck disponibile. Abilita o avvia l’istanza in ioBroker Admin.',
+        acl: 'Accesso negato. Accedi ad Admin come amministratore per usare le azioni della dashboard.',
         failed: 'Richiesta non riuscita. Riprova.',
         loading: 'Caricamento di Refcheck…',
         started: 'Scansione avviata.',
@@ -1752,16 +2305,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'nuovi',
         resolved: 'risolti',
         historyEmpty: 'Le scansioni completate appariranno qui.',
-        profilesEmpty: 'Nessuna informazione sui profili disponibile.',
-        builtIn: 'Origini integrate',
-        automatic: 'Profili degli adattatori rilevati automaticamente',
-        automaticProfilesEmpty: 'Nessun adattatore installato fornisce un profilo Refcheck.',
-        custom: 'Profili personalizzati',
-        profileImport: 'Importa profilo',
-        exportProfile: 'Esporta profilo',
-        profileError: 'Impossibile importare il profilo.',
-        enabled: 'Abilitato',
-        disabled: 'Disabilitato',
         settings: 'Scegli un’istanza',
         disabledInstance: 'Disabilitata',
         noFindings: 'Nessun risultato in questo rapporto.',
@@ -1834,7 +2377,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Istanza selezionata',
         problem: 'Stato del servizio',
         durationSeconds: 's',
-        importOk: 'Profilo importato.',
         ignoreFailure: 'Impossibile aggiornare lo stato di ignoramento.',
         exportFailure:
             'Impossibile completare l’esportazione perché i risultati della scansione sono cambiati o una richiesta non è riuscita.',
@@ -1843,16 +2385,40 @@ const TEXT: Record<string, Record<string, string>> = {
     es: {
         title: 'Comprobación de referencias',
         subtitle: 'Encuentra y sigue las referencias rotas en todo tu sistema ioBroker.',
-        dashboard: 'Resumen',
-        targetUsage: 'Puntos de datos personalizados sin usar',
+        targetUsage: 'Puntos de datos personalizados',
+        referenceSearch: 'Búsqueda de referencias',
+        referenceSearchIntro:
+            'Busca IDs de objeto exactos en configuraciones guardadas y fuentes estáticas compatibles. Los resultados describen la configuración inspeccionada, no el acceso en tiempo de ejecución. La cobertura parcial o la ausencia de coincidencias no demuestra que un objeto no se use.',
+        referenceSearchTarget: 'Introduce un ID de objeto exacto o un prefijo…',
+        referenceSearchBrowse: 'Explorar objetos…',
+        referencePickerUnavailable:
+            'La lista de objetos de Admin no está disponible. Restablece la conexión con Admin e inténtalo de nuevo.',
+        referenceSearchType: 'Tipo de objeto para sugerencias',
+        referenceSearchRun: 'Buscar referencias',
+        referenceSearchNoResults: 'No se encontraron referencias coincidentes en los datos inspeccionados.',
+        referenceSearchConfirmed: 'Referencia estática',
+        referenceSearchUncertain: 'Coincidencia de texto incierta',
+        referenceSearchGraph: 'Explorador de dependencias · referencias entrantes conocidas',
+        referenceSearchZoomIn: 'Ampliar',
+        referenceSearchZoomOut: 'Reducir',
+        referenceSearchZoomFit: 'Ajustar al ancho',
+        referenceSuggestionsLimited: 'Se muestran como máximo 20 sugerencias de ID de objeto.',
+        referenceSearchTargetMissing: 'Este ID de objeto no corresponde actualmente a ningún objeto.',
+        historyCompare: 'Comparar análisis',
+        historyCompareFrom: 'Análisis anterior',
+        historyCompareTo: 'Análisis posterior',
+        historyCompareRun: 'Comparar análisis seleccionados',
+        historyUnchanged: 'Sin cambios',
+        historyNotVerifiable: 'No verificable',
         targetUsageIntro:
-            'Comprueba los ID exactos de alias.0.* y 0_userdata.0.* en los valores common/native guardados de los objetos (incluidos los miembros enum), en scripts JavaScript/Blockly analizados y en configuraciones reconocidas de adaptadores. La lista distingue «No se encontró ninguna referencia» de «Desconocido»: lo primero significa que no hay una coincidencia exacta en los datos revisados, no que se confirme que el punto no se usa; lo segundo indica una posible referencia asociada a este punto de datos, pero no verificada. Usa el filtro Referenciado para ver las coincidencias encontradas. La cobertura parcial general se muestra por separado. Se comprueban datos guardados, no el acceso en tiempo de ejecución. Los resultados no se guardan.',
+            'Busca referencias en configuraciones y scripts. La cobertura parcial puede omitir resultados.',
         targetUsageCheck: 'Comprobar referencias',
         targetUsageLoading: 'Comprobando referencias…',
         targetUsageAwaiting:
             'Ejecuta una comprobación para ver los objetos actuales y las ubicaciones de las referencias.',
         targetUsageIncomplete:
             'La cobertura general es parcial. Si no hay una coincidencia exacta, se muestra «No se encontró ninguna referencia», no como confirmado sin uso. «Desconocido» indica una posible referencia asociada a este punto de datos, pero no verificada. La cobertura parcial se muestra por separado; las referencias mostradas también pueden estar incompletas.',
+        targetUsageUnsupportedTarget: 'Algunos ID no se pueden buscar en el texto del script.',
         targetUsageDynamicTargetUsage:
             'Algunos ID de JavaScript/Blockly se construyen durante la ejecución (por ejemplo, getState(prefix + name)). Un candidato dinámico sin destino concreto sigue siendo desconocido porque no se puede determinar el ID real; para los demás elementos sin coincidencia exacta se muestra «No se encontró ninguna referencia».',
         targetUsageSources: 'Cobertura de fuentes',
@@ -1875,6 +2441,9 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'No se pudo completar la comprobación de referencias de destino.',
         targetUsageMoreLocations: 'más referencias',
         targetUsageReferenceDetails: 'Referencias del punto de datos',
+        targetUsageReferenceSearch: 'Mostrar en la búsqueda de referencias',
+        targetUsageGraphShow: 'Mostrar gráfico de dependencias',
+        targetUsageGraphHide: 'Ocultar gráfico de dependencias',
         targetUsageReferenceCount: 'Número de referencias encontradas',
         targetUsageObjectConfiguration: 'Configuración de objeto',
         targetUsageObjectScanIncomplete:
@@ -1882,17 +2451,19 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageNoReferences: 'No se encontraron referencias en las fuentes revisadas.',
         targetUsageStateListLimit:
             'La lista de estados se limitó a 2.000 elementos; los recuentos incluyen solo los elementos devueltos.',
+        targetUsageManualObjects: 'Puntos de datos personalizados creados manualmente',
+        referenceIssuesTab: 'Problemas de referencias',
         findings: 'Resultados',
         history: 'Historial',
-        profiles: 'Perfiles',
+        historyIntro: 'Consulta los análisis completados y compara los resúmenes guardados de resultados.',
         start: 'Iniciar análisis',
         scanning: 'Análisis en curso',
         lastScan: 'Último análisis',
         coverage: 'Cobertura',
-        checked: 'Fuentes comprobadas',
-        partialSources: 'Fuentes con comprobación limitada',
         issues: 'Resultados',
         sources: 'Fuentes',
+        integrationSucceeded: 'correctas',
+        integrationFailed: 'fallidas',
         recent: 'Resultados recientes',
         all: 'Ver todos los resultados',
         noReport: 'Inicia el primer análisis para consultar el estado de las referencias del sistema.',
@@ -1945,8 +2516,46 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: 'El alias o el informe ha cambiado. Actualiza el hallazgo e inténtalo de nuevo.',
         aliasObjectFailure:
             'No se pudo eliminar el objeto de alias. Puede haber cambiado; actualiza el hallazgo e inténtalo de nuevo.',
+        aliasBatchTitle: 'Revisar eliminación de alias',
+        aliasBatchIntro:
+            'Solo se pueden seleccionar hallazgos actuales y activos de alias que también puedan eliminarse individualmente desde sus detalles. Cada alias se vuelve a comprobar antes de eliminarlo.',
+        aliasBatchSelectVisible: 'Seleccionar elegibles visibles',
+        aliasBatchSelectHint:
+            'Use las casillas junto a los hallazgos elegibles de alias para seleccionar los objetos Alias correspondientes y revisarlos antes de eliminarlos.',
+        aliasBatchSelectAll: 'Seleccionar todos los elegibles del filtro (todas las páginas)',
+        aliasBatchClear: 'Borrar selección',
+        aliasBatchSelected: 'Alias seleccionados',
+        aliasBatchPrepare: 'Revisar eliminación',
+        aliasBatchBackupReady: 'Copia privada verificada lista',
+        aliasBatchBackupDownload: 'Descargar copia de seguridad',
+        aliasBatchBackupFormat:
+            'Formato JSON de importación del explorador de objetos Admin con definiciones completas.',
+        aliasBatchBackupRetention:
+            'Se guarda de forma privada en el directorio de datos de la instancia hasta su eliminación manual o la de esos datos. Máximo de 32 copias; sin limpieza automática.',
+        aliasBatchBackupRestore:
+            'Restaurar mediante Admin > Objetos > Importar. Solo restaura definiciones, no valores ni historial de estados, y puede recrear la configuración del alias que motivó la eliminación. Revisa antes la vista previa de importación de Admin: un objeto existente con el mismo ID podría sobrescribirse.',
+        aliasBatchCoverageWarning:
+            'La cobertura de referencias entrantes es incompleta. No encontrar referencias no demuestra que sea seguro ni que no se use. La eliminación puede romper configuraciones dependientes.',
+        aliasBatchKnownReferences: 'Referencias entrantes conocidas',
+        aliasBatchNoReferences:
+            'No se encontraron referencias exactas en la configuración inspeccionada; esto no demuestra que no haya dependencias.',
+
+        aliasBatchRiskAcknowledgement:
+            'He revisado los ID y las referencias y entiendo que la cobertura incompleta puede ocultar dependencias.',
+        aliasBatchReviewWarning:
+            'Antes de confirmar, revisa todos los ID de alias/destino, la copia verificada y el aviso de cobertura.',
+        aliasBatchConfirm: 'Eliminar alias seleccionados',
+        aliasBatchDeleting: 'Eliminando…',
+        aliasBatchResult: 'Resultados de eliminación',
+        aliasBatchDeleted: 'Eliminado',
+        aliasBatchSkipped: 'Omitido',
+        aliasBatchFailed: 'Error',
+        aliasBatchError: 'No se pudo preparar o confirmar el lote. Actualiza los hallazgos e inténtalo de nuevo.',
+        aliasBatchSelectLimitExceeded:
+            'El límite del lote es 25. Reduce el filtro o selecciona menos hallazgos visibles.',
+        aliasBatchNoEligible: 'Este filtro no contiene hallazgos de alias elegibles.',
         aliasObjectForbidden:
-            'Admin ha rechazado la eliminación. Inicia sesión con una cuenta de administrador e inténtalo de nuevo.',
+            'Admin rechazó la solicitud. Inicia sesión en Admin como administrador para usar las acciones del panel.',
         aliasObjectOffline:
             'La conexión con Admin o la instancia de Refcheck no está disponible. Actualiza Admin y confirma que Refcheck está en ejecución.',
         enumSource: 'Enumeración',
@@ -1975,7 +2584,7 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasRepairFailure:
             'No se pudo guardar el destino del alias. Confirma que sea un estado existente que no sea un alias; después, actualiza y vuelve a intentarlo.',
         aliasRepairForbidden:
-            'Admin ha denegado el guardado. Inicia sesión con una cuenta de administrador e inténtalo de nuevo.',
+            'Admin ha denegado el guardado. Inicia sesión en Admin como administrador para usar las acciones del panel.',
         aliasRepairOffline:
             'La conexión de Admin o la instancia Refcheck no está disponible. Actualiza Admin y confirma que Refcheck esté en ejecución.',
         aliasRepairTargetInvalid:
@@ -1993,8 +2602,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'Exportar JSON',
         retry: 'Reintentar',
         incomparable: 'No hay ningún análisis anterior comparable',
-        offline: 'No hay ninguna instancia Refcheck disponible. Selecciona o inicia una instancia en ioBroker Admin.',
-        acl: 'Acceso denegado. Activa la autenticación en ioBroker Admin e inicia sesión como administrador.',
+        offline: 'No hay ninguna instancia Refcheck disponible. Habilita o inicia la instancia en ioBroker Admin.',
+        acl: 'Acceso denegado. Inicia sesión en Admin como administrador para usar las acciones del panel.',
         failed: 'La solicitud ha fallado. Inténtalo de nuevo.',
         loading: 'Cargando Refcheck…',
         started: 'Análisis iniciado.',
@@ -2004,16 +2613,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'nuevos',
         resolved: 'resueltos',
         historyEmpty: 'Los análisis completados aparecerán aquí.',
-        profilesEmpty: 'No hay información de perfiles disponible.',
-        builtIn: 'Fuentes integradas',
-        automatic: 'Perfiles de adaptador detectados automáticamente',
-        automaticProfilesEmpty: 'Ningún adaptador instalado proporciona un perfil de Refcheck.',
-        custom: 'Perfiles personalizados',
-        profileImport: 'Importar perfil',
-        exportProfile: 'Exportar perfil',
-        profileError: 'No se pudo importar el perfil.',
-        enabled: 'Activado',
-        disabled: 'Desactivado',
         settings: 'Elegir una instancia',
         disabledInstance: 'Desactivada',
         noFindings: 'No hay resultados en este informe.',
@@ -2086,7 +2685,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Instancia seleccionada',
         problem: 'Estado del servicio',
         durationSeconds: 's',
-        importOk: 'Perfil importado.',
         ignoreFailure: 'No se pudo actualizar el estado de ignorado.',
         exportFailure:
             'No se pudo completar la exportación porque cambiaron los resultados del análisis o falló una solicitud.',
@@ -2095,15 +2693,38 @@ const TEXT: Record<string, Record<string, string>> = {
     pl: {
         title: 'Kontrola odwołań',
         subtitle: 'Znajdź i śledź błędne odwołania w całym systemie ioBroker.',
-        dashboard: 'Przegląd',
-        targetUsage: 'Nieużywane niestandardowe punkty danych',
-        targetUsageIntro:
-            'Sprawdź dokładne identyfikatory z alias.0.* i 0_userdata.0.* w zapisanych wartościach common/native obiektów (w tym członkach enum), skanowanych skryptach JavaScript/Blockly oraz rozpoznanych konfiguracjach adapterów. Lista rozróżnia „Nie znaleziono odwołania” i „Nieznany”: pierwsze oznacza brak dokładnego dopasowania w sprawdzonych danych, a nie potwierdzenie, że punkt jest nieużywany; drugie oznacza możliwe odwołanie powiązane z tym punktem danych, którego nie udało się potwierdzić. Filtr Używane pokazuje znalezione odwołania. Ogólne częściowe pokrycie jest pokazywane osobno. Sprawdzane są zapisane dane, nie dostęp w czasie działania. Wyniki nie są zapisywane.',
+        targetUsage: 'Niestandardowe punkty danych',
+        referenceSearch: 'Wyszukiwanie odwołań',
+        referenceSearchIntro:
+            'Wyszukaj dokładne identyfikatory obiektów w zapisanej konfiguracji i obsługiwanych źródłach statycznych. Wyniki opisują sprawdzoną konfigurację, a nie dostęp w czasie działania. Częściowe pokrycie lub brak wyników nie dowodzi, że obiekt nie jest używany.',
+        referenceSearchTarget: 'Wpisz dokładny identyfikator obiektu lub prefiks…',
+        referenceSearchBrowse: 'Przeglądaj obiekty…',
+        referencePickerUnavailable:
+            'Lista obiektów Admin jest niedostępna. Przywróć połączenie z Admin i spróbuj ponownie.',
+        referenceSearchType: 'Typ obiektu dla podpowiedzi',
+        referenceSearchRun: 'Szukaj odwołań',
+        referenceSearchNoResults: 'W sprawdzonych danych nie znaleziono pasujących odwołań.',
+        referenceSearchConfirmed: 'Odwołanie statyczne',
+        referenceSearchUncertain: 'Niepewne dopasowanie tekstu',
+        referenceSearchGraph: 'Eksplorator zależności · znane odwołania przychodzące',
+        referenceSearchZoomIn: 'Powiększ',
+        referenceSearchZoomOut: 'Pomniejsz',
+        referenceSearchZoomFit: 'Dopasuj szerokość',
+        referenceSuggestionsLimited: 'Wyświetlanych jest maksymalnie 20 sugestii identyfikatorów obiektów.',
+        referenceSearchTargetMissing: 'Ten identyfikator obiektu nie wskazuje obecnie na obiekt.',
+        historyCompare: 'Porównaj skany',
+        historyCompareFrom: 'Wcześniejszy skan',
+        historyCompareTo: 'Późniejszy skan',
+        historyCompareRun: 'Porównaj wybrane skany',
+        historyUnchanged: 'Bez zmian',
+        historyNotVerifiable: 'Nie można zweryfikować',
+        targetUsageIntro: 'Sprawdza odwołania w konfiguracjach i skryptach. Częściowe pokrycie może pominąć wyniki.',
         targetUsageCheck: 'Sprawdź odwołania',
         targetUsageLoading: 'Sprawdzanie odwołań…',
         targetUsageAwaiting: 'Uruchom sprawdzanie, aby zobaczyć bieżące obiekty i lokalizacje odwołań.',
         targetUsageIncomplete:
             'Ogólne pokrycie jest częściowe. Bez dokładnego dopasowania wyświetlany jest komunikat „Nie znaleziono odwołania”, a nie potwierdzenie braku użycia. Status „Nieznany” oznacza możliwe odwołanie powiązane z tym punktem danych, którego nie udało się potwierdzić. Częściowe pokrycie jest pokazywane osobno; lista znalezionych odwołań też może być niepełna.',
+        targetUsageUnsupportedTarget: 'Niektórych identyfikatorów nie można wyszukać w tekście skryptu.',
         targetUsageDynamicTargetUsage:
             'Niektóre identyfikatory JavaScript/Blockly są składane w czasie działania (np. getState(prefix + name)). Dynamiczny kandydat bez konkretnego celu pozostaje nieznany, ponieważ nie można ustalić rzeczywistego ID; dla pozostałych elementów bez dokładnego dopasowania wyświetlany jest komunikat „Nie znaleziono odwołania”.',
         targetUsageSources: 'Zakres źródeł',
@@ -2126,6 +2747,9 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'Nie udało się zakończyć sprawdzania odwołań do obiektów.',
         targetUsageMoreLocations: 'więcej odwołań',
         targetUsageReferenceDetails: 'Odwołania do punktu danych',
+        targetUsageReferenceSearch: 'Pokaż w wyszukiwaniu odwołań',
+        targetUsageGraphShow: 'Pokaż wykres zależności',
+        targetUsageGraphHide: 'Ukryj wykres zależności',
         targetUsageReferenceCount: 'Liczba znalezionych odwołań',
         targetUsageObjectConfiguration: 'Konfiguracja obiektu',
         targetUsageObjectScanIncomplete:
@@ -2133,17 +2757,19 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageNoReferences: 'Nie znaleziono odwołań w sprawdzonych źródłach.',
         targetUsageStateListLimit:
             'Lista stanów została ograniczona do 2 000 pozycji; zliczenia obejmują tylko zwrócone pozycje.',
+        targetUsageManualObjects: 'Ręcznie utworzone niestandardowe punkty danych',
+        referenceIssuesTab: 'Problemy z referencjami',
         findings: 'Wyniki',
         history: 'Historia',
-        profiles: 'Profile',
+        historyIntro: 'Przeglądaj ukończone skanowania i porównuj zapisane podsumowania wyników.',
         start: 'Rozpocznij skanowanie',
         scanning: 'Trwa skanowanie',
         lastScan: 'Ostatnie skanowanie',
         coverage: 'Zakres kontroli',
-        checked: 'Sprawdzone źródła',
-        partialSources: 'Źródła sprawdzone częściowo',
         issues: 'Wyniki',
         sources: 'Źródła',
+        integrationSucceeded: 'pomyślnie',
+        integrationFailed: 'niepowodzeń',
         recent: 'Ostatnie wyniki',
         all: 'Pokaż wszystkie wyniki',
         noReport: 'Uruchom pierwsze skanowanie, aby sprawdzić stan odwołań w systemie.',
@@ -2194,7 +2820,44 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectSuccess: 'Obiekt aliasu został usunięty. Rozpoczęto nowe skanowanie.',
         aliasObjectStale: 'Alias lub raport uległ zmianie. Odśwież wynik i spróbuj ponownie.',
         aliasObjectFailure: 'Nie udało się usunąć obiektu aliasu. Mógł ulec zmianie; odśwież wynik i spróbuj ponownie.',
-        aliasObjectForbidden: 'Admin odmówił usunięcia. Zaloguj się na konto administratora i spróbuj ponownie.',
+        aliasBatchTitle: 'Sprawdź usuwanie aliasów',
+        aliasBatchIntro:
+            'Można wybrać tylko aktualne, aktywne wyniki aliasów, które można również usunąć indywidualnie w szczegółach. Każdy alias zostanie ponownie sprawdzony przed usunięciem.',
+        aliasBatchSelectVisible: 'Wybierz widoczne kwalifikujące się',
+        aliasBatchSelectHint:
+            'Użyj pól wyboru obok kwalifikujących się wyników aliasów, aby wybrać odpowiadające im obiekty Alias do przeglądu przed usunięciem.',
+        aliasBatchSelectAll: 'Wybierz wszystkie kwalifikujące się w filtrze (wszystkie strony)',
+        aliasBatchClear: 'Wyczyść wybór',
+        aliasBatchSelected: 'Wybrane aliasy',
+        aliasBatchPrepare: 'Sprawdź usuwanie',
+        aliasBatchBackupReady: 'Zweryfikowana prywatna kopia zapasowa jest gotowa',
+        aliasBatchBackupDownload: 'Pobierz kopię zapasową',
+        aliasBatchBackupFormat: 'Format importu JSON przeglądarki obiektów Admin z pełnymi definicjami obiektów.',
+        aliasBatchBackupRetention:
+            'Przechowywana prywatnie w katalogu danych instancji do ręcznego usunięcia lub usunięcia tych danych. Maksymalnie 32 kopie; brak automatycznego czyszczenia.',
+        aliasBatchBackupRestore:
+            'Przywróć przez Admin > Obiekty > Import. Przywracane są tylko definicje, nie wartości ani historia stanów; może to odtworzyć usuniętą konfigurację aliasu. Przed importem sprawdź jego podgląd w Admin: istniejący obiekt o tym samym ID może zostać nadpisany.',
+        aliasBatchCoverageWarning:
+            'Pokrycie przychodzących odwołań jest niepełne. Brak wyników nie dowodzi bezpieczeństwa ani braku użycia. Usunięcie może uszkodzić zależną konfigurację.',
+        aliasBatchKnownReferences: 'Znane przychodzące odwołania',
+        aliasBatchNoReferences:
+            'Nie znaleziono dokładnych odwołań w sprawdzonej konfiguracji; nie dowodzi to braku zależności.',
+
+        aliasBatchRiskAcknowledgement:
+            'Sprawdziłem(-am) ID i odwołania oraz rozumiem, że niepełne pokrycie może ukrywać zależności.',
+        aliasBatchReviewWarning:
+            'Przed potwierdzeniem sprawdź wszystkie ID aliasów/celów, kopię zapasową i ostrzeżenie o pokryciu.',
+        aliasBatchConfirm: 'Usuń wybrane aliasy',
+        aliasBatchDeleting: 'Usuwanie…',
+        aliasBatchResult: 'Wyniki usuwania',
+        aliasBatchDeleted: 'Usunięto',
+        aliasBatchSkipped: 'Pominięto',
+        aliasBatchFailed: 'Niepowodzenie',
+        aliasBatchError: 'Nie można przygotować ani potwierdzić operacji. Odśwież wyniki i spróbuj ponownie.',
+        aliasBatchSelectLimitExceeded: 'Limit partii to 25. Zawęź filtr lub wybierz mniej widocznych wyników.',
+        aliasBatchNoEligible: 'Ten filtr nie zawiera kwalifikujących się wyników aliasów.',
+        aliasObjectForbidden:
+            'Admin odrzucił żądanie. Zaloguj się do Admin jako administrator, aby używać działań pulpitu.',
         aliasObjectOffline:
             'Połączenie z Admin lub instancja Refcheck są niedostępne. Odśwież Admin i sprawdź, czy Refcheck działa.',
         enumSource: 'Enum',
@@ -2220,7 +2883,8 @@ const TEXT: Record<string, Record<string, string>> = {
             'Nie udało się otworzyć selektora obiektów Admin. Odśwież kartę Refcheck; jeśli problem się powtórzy, sprawdź w konsoli przeglądarki błędy zasobów selektora.',
         aliasRepairFailure:
             'Nie udało się zapisać celu aliasu. Upewnij się, że cel jest istniejącym stanem, który nie jest aliasem, a następnie odśwież stronę i spróbuj ponownie.',
-        aliasRepairForbidden: 'Admin odmówił zapisu. Zaloguj się na konto administratora i spróbuj ponownie.',
+        aliasRepairForbidden:
+            'Admin odmówił zapisu. Zaloguj się do Admin jako administrator, aby używać działań pulpitu.',
         aliasRepairOffline:
             'Połączenie z Admin lub instancja Refcheck są niedostępne. Odśwież Admin i sprawdź, czy Refcheck działa.',
         aliasRepairTargetInvalid:
@@ -2238,8 +2902,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'Eksportuj JSON',
         retry: 'Ponów próbę',
         incomparable: 'Brak porównywalnego poprzedniego skanowania',
-        offline: 'Brak dostępnej instancji Refcheck. Wybierz lub uruchom instancję w ioBroker Admin.',
-        acl: 'Odmowa dostępu. Włącz uwierzytelnianie w ioBroker Admin i zaloguj się jako administrator.',
+        offline: 'Brak dostępnej instancji Refcheck. Włącz lub uruchom instancję w ioBroker Admin.',
+        acl: 'Odmowa dostępu. Zaloguj się do Admin jako administrator, aby używać działań pulpitu.',
         failed: 'Żądanie nie powiodło się. Spróbuj ponownie.',
         loading: 'Ładowanie Refcheck…',
         started: 'Rozpoczęto skanowanie.',
@@ -2249,16 +2913,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'nowe',
         resolved: 'rozwiązane',
         historyEmpty: 'Tutaj pojawią się zakończone skanowania.',
-        profilesEmpty: 'Informacje o profilach są niedostępne.',
-        builtIn: 'Wbudowane źródła',
-        automatic: 'Automatycznie wykryte profile adapterów',
-        automaticProfilesEmpty: 'Żaden zainstalowany adapter nie udostępnia profilu Refcheck.',
-        custom: 'Profile niestandardowe',
-        profileImport: 'Importuj profil',
-        exportProfile: 'Eksportuj profil',
-        profileError: 'Nie udało się zaimportować profilu.',
-        enabled: 'Włączony',
-        disabled: 'Wyłączony',
         settings: 'Wybierz instancję',
         disabledInstance: 'Wyłączona',
         noFindings: 'W tym raporcie nie ma wyników.',
@@ -2331,7 +2985,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Wybrana instancja',
         problem: 'Stan usługi',
         durationSeconds: 's',
-        importOk: 'Zaimportowano profil.',
         ignoreFailure: 'Nie udało się zmienić stanu ignorowania.',
         exportFailure:
             'Nie udało się ukończyć eksportu, ponieważ wyniki skanowania uległy zmianie lub żądanie zakończyło się niepowodzeniem.',
@@ -2340,15 +2993,38 @@ const TEXT: Record<string, Record<string, string>> = {
     uk: {
         title: 'Перевірка посилань',
         subtitle: 'Знаходьте й відстежуйте пошкоджені посилання у вашій системі ioBroker.',
-        dashboard: 'Огляд',
-        targetUsage: 'Невикористовувані користувацькі точки даних',
-        targetUsageIntro:
-            'Перевірте точні ID з alias.0.* і 0_userdata.0.* у збережених значеннях common/native об’єктів (зокрема членах enum), сканованих скриптах JavaScript/Blockly та розпізнаних конфігураціях адаптерів. Список розрізняє «Посилання не знайдено» та «Невідомо»: перше означає, що в перевірених даних немає точного збігу, а не підтверджену відсутність використання; друге позначає можливе посилання на цей об’єкт, яке не вдалося перевірити. Фільтр «Використовується» показує знайдені посилання. Загальне часткове охоплення показується окремо. Перевіряються збережені дані, а не доступ під час виконання. Результати не зберігаються.',
+        targetUsage: 'Користувацькі точки даних',
+        referenceSearch: 'Пошук посилань',
+        referenceSearchIntro:
+            'Шукайте точні ID об’єктів у збереженій конфігурації та підтримуваних статичних джерелах. Результати показують перевірену конфігурацію, а не звернення під час виконання. Часткове покриття або відсутність збігів не доводять, що об’єкт не використовується.',
+        referenceSearchTarget: 'Введіть точний ID об’єкта або префікс…',
+        referenceSearchBrowse: 'Переглянути об’єкти…',
+        referencePickerUnavailable:
+            'Список об’єктів Admin недоступний. Відновіть з’єднання з Admin і спробуйте ще раз.',
+        referenceSearchType: 'Тип об’єкта для підказок',
+        referenceSearchRun: 'Шукати посилання',
+        referenceSearchNoResults: 'У перевірених даних відповідних посилань не знайдено.',
+        referenceSearchConfirmed: 'Статичне посилання',
+        referenceSearchUncertain: 'Невпевнений текстовий збіг',
+        referenceSearchGraph: 'Оглядач залежностей · відомі вхідні посилання',
+        referenceSearchZoomIn: 'Збільшити',
+        referenceSearchZoomOut: 'Зменшити',
+        referenceSearchZoomFit: 'Вписати за шириною',
+        referenceSuggestionsLimited: 'Показано не більше 20 варіантів ID об’єктів.',
+        referenceSearchTargetMissing: 'Об’єкт із цим ID наразі не знайдено.',
+        historyCompare: 'Порівняти сканування',
+        historyCompareFrom: 'Попереднє сканування',
+        historyCompareTo: 'Наступне сканування',
+        historyCompareRun: 'Порівняти вибрані сканування',
+        historyUnchanged: 'Без змін',
+        historyNotVerifiable: 'Неможливо перевірити',
+        targetUsageIntro: 'Перевіряє посилання в конфігураціях і скриптах. Часткове охоплення може пропустити збіги.',
         targetUsageCheck: 'Перевірити посилання',
         targetUsageLoading: 'Перевірка посилань…',
         targetUsageAwaiting: 'Запустіть перевірку, щоб переглянути поточні об’єкти та розташування посилань.',
         targetUsageIncomplete:
             'Загальне охоплення часткове. За відсутності точного збігу показується «Посилання не знайдено», а не підтвердження, що об’єкт не використовується. «Невідомо» позначає можливе посилання на цей об’єкт, яке не вдалося перевірити. Часткове охоплення показується окремо; список знайдених посилань також може бути неповним.',
+        targetUsageUnsupportedTarget: 'Деякі ідентифікатори неможливо знайти в тексті скрипта.',
         targetUsageDynamicTargetUsage:
             'Деякі ID JavaScript/Blockly формуються під час виконання (наприклад, getState(prefix + name)). Динамічний кандидат без конкретної цілі залишається невідомим, оскільки фактичний ID визначити неможливо; для інших об’єктів без точного збігу показується «Посилання не знайдено».',
         targetUsageSources: 'Охоплення джерел',
@@ -2371,23 +3047,28 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: 'Не вдалося завершити перевірку посилань на об’єкти.',
         targetUsageMoreLocations: 'інші посилання',
         targetUsageReferenceDetails: 'Посилання на точку даних',
+        targetUsageReferenceSearch: 'Показати в пошуку посилань',
+        targetUsageGraphShow: 'Показати граф залежностей',
+        targetUsageGraphHide: 'Приховати граф залежностей',
         targetUsageReferenceCount: 'Кількість знайдених посилань',
         targetUsageObjectConfiguration: 'Конфігурація об’єкта',
         targetUsageObjectScanIncomplete: 'Перевірка конфігурації об’єктів неповна; деякі збіги можуть бути відсутні.',
         targetUsageNoReferences: 'У перевірених джерелах посилань не знайдено.',
         targetUsageStateListLimit:
             'Список станів обмежено 2 000 елементами; підрахунки охоплюють лише повернуті елементи.',
+        targetUsageManualObjects: 'Вручну створені користувацькі точки даних',
+        referenceIssuesTab: 'Проблеми з посиланнями',
         findings: 'Результати',
         history: 'Історія',
-        profiles: 'Профілі',
+        historyIntro: 'Переглядайте завершені сканування та порівнюйте збережені зведення результатів.',
         start: 'Почати сканування',
         scanning: 'Триває сканування',
         lastScan: 'Останнє сканування',
         coverage: 'Охоплення',
-        checked: 'Перевірені джерела',
-        partialSources: 'Джерела з обмеженою перевіркою',
         issues: 'Результати',
         sources: 'Джерела',
+        integrationSucceeded: 'успішно',
+        integrationFailed: 'з помилкою',
         recent: 'Останні результати',
         all: 'Переглянути всі результати',
         noReport: 'Запустіть перше сканування, щоб перевірити стан посилань у системі.',
@@ -2438,7 +3119,44 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: 'Псевдонім або звіт змінився. Оновіть результат і спробуйте ще раз.',
         aliasObjectFailure:
             'Не вдалося видалити об’єкт псевдоніма. Можливо, він змінився; оновіть результат і спробуйте ще раз.',
-        aliasObjectForbidden: 'Admin відмовив у видаленні. Увійдіть як адміністратор і спробуйте ще раз.',
+        aliasBatchTitle: 'Перевірити видалення псевдонімів',
+        aliasBatchIntro:
+            'Можна вибрати лише актуальні активні результати псевдонімів, які також можна видалити окремо в деталях. Перед видаленням кожен псевдонім буде перевірено повторно.',
+        aliasBatchSelectVisible: 'Вибрати придатні видимі',
+        aliasBatchSelectHint:
+            'Використовуйте прапорці поруч із відповідними результатами псевдонімів, щоб вибрати відповідні об’єкти Alias для перевірки перед видаленням.',
+        aliasBatchSelectAll: 'Вибрати всі придатні у фільтрі (усі сторінки)',
+        aliasBatchClear: 'Очистити вибір',
+        aliasBatchSelected: 'Вибрані псевдоніми',
+        aliasBatchPrepare: 'Перевірити видалення',
+        aliasBatchBackupReady: 'Перевірена приватна резервна копія готова',
+        aliasBatchBackupDownload: 'Завантажити копію резервної копії',
+        aliasBatchBackupFormat: 'Формат JSON для імпорту в браузер об’єктів Admin із повними визначеннями об’єктів.',
+        aliasBatchBackupRetention:
+            'Зберігається приватно в каталозі даних екземпляра до ручного видалення або видалення даних екземпляра. До 32 копій; автоматичного очищення немає.',
+        aliasBatchBackupRestore:
+            'Відновлення через Admin > Об’єкти > Імпорт. Відновлюються лише визначення об’єктів, не значення/історія станів; імпорт може відновити видалену конфігурацію псевдоніма. Перед імпортом перегляньте попередній перегляд Admin: наявний об’єкт із таким самим ID може бути перезаписаний.',
+        aliasBatchCoverageWarning:
+            'Покриття вхідних посилань неповне. Відсутність збігів не доводить безпеку чи невикористання. Видалення може порушити залежну конфігурацію.',
+        aliasBatchKnownReferences: 'Відомі вхідні посилання',
+        aliasBatchNoReferences:
+            'У перевіреній конфігурації точних посилань не знайдено; це не доводить відсутність залежностей.',
+
+        aliasBatchRiskAcknowledgement:
+            'Я перевірив(-ла) ID і посилання та розумію, що неповне покриття може приховати залежності.',
+        aliasBatchReviewWarning:
+            'Перед підтвердженням перевірте всі ID псевдонімів/цілей, резервну копію та попередження про покриття.',
+        aliasBatchConfirm: 'Видалити вибрані псевдоніми',
+        aliasBatchDeleting: 'Видалення…',
+        aliasBatchResult: 'Результати видалення',
+        aliasBatchDeleted: 'Видалено',
+        aliasBatchSkipped: 'Пропущено',
+        aliasBatchFailed: 'Помилка',
+        aliasBatchError: 'Не вдалося підготувати або підтвердити пакет. Оновіть результати й повторіть спробу.',
+        aliasBatchSelectLimitExceeded: 'Ліміт пакета — 25. Звузьте фільтр або виберіть менше видимих результатів.',
+        aliasBatchNoEligible: 'У цьому фільтрі немає придатних результатів псевдонімів.',
+        aliasObjectForbidden:
+            'Admin відхилив запит. Увійдіть в Admin як адміністратор, щоб використовувати дії панелі.',
         aliasObjectOffline:
             'З’єднання з Admin або екземпляр Refcheck недоступні. Оновіть Admin і перевірте, чи запущений Refcheck.',
         enumSource: 'Перелік',
@@ -2465,7 +3183,7 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasRepairFailure:
             'Не вдалося зберегти ціль псевдоніма. Переконайтеся, що це наявний стан, який не є псевдонімом, потім оновіть сторінку й повторіть спробу.',
         aliasRepairForbidden:
-            'Admin заборонив збереження. Увійдіть з обліковим записом адміністратора й повторіть спробу.',
+            'Admin відхилив збереження. Увійдіть в Admin як адміністратор, щоб використовувати дії панелі.',
         aliasRepairOffline:
             'Підключення Admin або екземпляр Refcheck недоступні. Оновіть Admin і переконайтеся, що Refcheck запущено.',
         aliasRepairTargetInvalid:
@@ -2483,8 +3201,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: 'Експортувати JSON',
         retry: 'Повторити',
         incomparable: 'Немає зіставного попереднього сканування',
-        offline: 'Немає доступного екземпляра Refcheck. Виберіть або запустіть екземпляр в ioBroker Admin.',
-        acl: 'Доступ заборонено. Увімкніть автентифікацію в ioBroker Admin і ввійдіть як адміністратор.',
+        offline: 'Немає доступного екземпляра Refcheck. Увімкніть або запустіть екземпляр в ioBroker Admin.',
+        acl: 'Доступ заборонено. Увійдіть в Admin як адміністратор, щоб використовувати дії панелі.',
         failed: 'Не вдалося виконати запит. Повторіть спробу.',
         loading: 'Завантаження Refcheck…',
         started: 'Сканування розпочато.',
@@ -2494,16 +3212,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: 'нових',
         resolved: 'усунуто',
         historyEmpty: 'Завершені сканування з’являться тут.',
-        profilesEmpty: 'Інформація про профілі недоступна.',
-        builtIn: 'Вбудовані джерела',
-        automatic: 'Автоматично виявлені профілі адаптерів',
-        automaticProfilesEmpty: 'Жоден установлений адаптер не надає профіль Refcheck.',
-        custom: 'Власні профілі',
-        profileImport: 'Імпортувати профіль',
-        exportProfile: 'Експортувати профіль',
-        profileError: 'Не вдалося імпортувати профіль.',
-        enabled: 'Увімкнено',
-        disabled: 'Вимкнено',
         settings: 'Виберіть екземпляр',
         disabledInstance: 'Вимкнено',
         noFindings: 'У цьому звіті немає результатів.',
@@ -2576,7 +3284,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: 'Вибраний екземпляр',
         problem: 'Стан служби',
         durationSeconds: 'с',
-        importOk: 'Профіль імпортовано.',
         ignoreFailure: 'Не вдалося оновити стан ігнорування.',
         exportFailure: 'Не вдалося завершити експорт, оскільки результати сканування змінилися або стався збій запиту.',
         unknown: 'Невідомо',
@@ -2584,15 +3291,37 @@ const TEXT: Record<string, Record<string, string>> = {
     'zh-cn': {
         title: '引用检查',
         subtitle: '查找并跟踪 ioBroker 系统中的失效引用。',
-        dashboard: '概览',
-        targetUsage: '未使用的自定义数据点',
-        targetUsageIntro:
-            '检查 alias.0.* 和 0_userdata.0.* 下的精确 ID 是否出现在对象已保存的 common/native 值（包括枚举成员）、已扫描的 JavaScript/Blockly 脚本或已识别的适配器配置中。默认列表区分“未找到引用”和“未知”：前者表示在已检查的数据中没有精确匹配，并不代表已确认未使用；后者表示与该数据点相关但尚未验证的可能引用。使用“已引用”筛选器查看找到的匹配项。总体覆盖不完整时会单独显示警告。检查的是保存的数据，而不是运行时访问。结果不会保存。',
+        targetUsage: '自定义数据点',
+        referenceSearch: '引用搜索',
+        referenceSearchIntro:
+            '在已保存的配置和受支持的静态来源中搜索精确对象 ID。结果仅反映已检查的配置，不代表运行时访问。覆盖不完整或没有匹配项，都不能证明对象未被使用。',
+        referenceSearchTarget: '输入精确对象 ID 或前缀…',
+        referenceSearchBrowse: '浏览对象…',
+        referencePickerUnavailable: 'Admin 对象列表不可用。请重新连接 Admin 后重试。',
+        referenceSearchType: '建议对象类型',
+        referenceSearchRun: '搜索引用',
+        referenceSearchNoResults: '在已检查的数据中未找到匹配引用。',
+        referenceSearchConfirmed: '静态引用',
+        referenceSearchUncertain: '不确定的文本匹配',
+        referenceSearchGraph: '依赖关系浏览器 · 已知的入向引用',
+        referenceSearchZoomIn: '放大',
+        referenceSearchZoomOut: '缩小',
+        referenceSearchZoomFit: '适应宽度',
+        referenceSuggestionsLimited: '最多显示 20 个对象 ID 建议。',
+        referenceSearchTargetMissing: '当前没有对象对应此对象 ID。',
+        historyCompare: '比较扫描',
+        historyCompareFrom: '较早的扫描',
+        historyCompareTo: '较新的扫描',
+        historyCompareRun: '比较所选扫描',
+        historyUnchanged: '未变化',
+        historyNotVerifiable: '无法验证',
+        targetUsageIntro: '检查配置和脚本中的引用。覆盖不完整时可能遗漏结果。',
         targetUsageCheck: '检查引用',
         targetUsageLoading: '正在检查引用…',
         targetUsageAwaiting: '运行检查以查看当前对象及引用位置。',
         targetUsageIncomplete:
             '总体覆盖不完整。没有精确匹配时显示“未找到引用”，而不是已确认未使用。“未知”表示与该数据点相关但尚未验证的可能引用。总体覆盖不完整时会单独显示警告；已列出的引用也可能不完整。',
+        targetUsageUnsupportedTarget: '无法在脚本文本中搜索部分目标 ID。',
         targetUsageDynamicTargetUsage:
             '部分 JavaScript/Blockly ID 在运行时生成（例如 getState(prefix + name)）。没有具体目标的动态候选仍标记为未知，因为无法确定实际 ID；其他没有精确匹配的对象显示“未找到引用”。',
         targetUsageSources: '来源覆盖范围',
@@ -2615,22 +3344,27 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageFailure: '无法完成目标引用检查。',
         targetUsageMoreLocations: '个其他引用',
         targetUsageReferenceDetails: '数据点引用',
+        targetUsageReferenceSearch: '在引用搜索中显示',
+        targetUsageGraphShow: '显示依赖关系图',
+        targetUsageGraphHide: '隐藏依赖关系图',
         targetUsageReferenceCount: '已知引用数量',
         targetUsageObjectConfiguration: '对象配置',
         targetUsageObjectScanIncomplete: '对象配置检查未完成，可能遗漏部分匹配项。',
         targetUsageNoReferences: '在已检查的来源中未找到引用。',
         targetUsageStateListLimit: '状态列表最多返回 2,000 项；计数仅包含已返回的项目。',
+        targetUsageManualObjects: '手动创建的自定义数据点',
+        referenceIssuesTab: '引用问题',
         findings: '检查结果',
         history: '历史记录',
-        profiles: '配置档案',
+        historyIntro: '查看已完成的扫描并比较已保存的检查结果摘要。',
         start: '开始扫描',
         scanning: '正在扫描',
         lastScan: '上次扫描',
         coverage: '检查范围',
-        checked: '已检查的来源',
-        partialSources: '检查受限的来源',
         issues: '检查结果',
         sources: '来源',
+        integrationSucceeded: '成功',
+        integrationFailed: '失败',
         recent: '最近的结果',
         all: '查看所有结果',
         noReport: '运行首次扫描以查看系统引用的健康状况。',
@@ -2680,7 +3414,38 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectSuccess: '别名对象已删除。已启动新的扫描。',
         aliasObjectStale: '别名或报告已更改。请刷新此问题并重试。',
         aliasObjectFailure: '无法删除别名对象。它可能已更改；请刷新此问题并重试。',
-        aliasObjectForbidden: 'Admin 拒绝了删除操作。请使用管理员帐户登录后重试。',
+        aliasBatchTitle: '审核别名删除',
+        aliasBatchIntro: '只能选择当前、活动且可在详情中单独删除的别名问题。删除前会重新检查每个别名。',
+        aliasBatchSelectVisible: '选择当前显示的合格项',
+        aliasBatchSelectHint: '使用符合条件的别名问题旁的复选框，选择对应的 Alias 对象以供删除前审核。',
+        aliasBatchSelectAll: '选择筛选中的所有合格项（所有页面）',
+        aliasBatchClear: '清除选择',
+        aliasBatchSelected: '已选别名',
+        aliasBatchPrepare: '审核删除',
+        aliasBatchBackupReady: '已准备好经过验证的私有备份',
+        aliasBatchBackupDownload: '下载备份副本',
+        aliasBatchBackupFormat: 'Admin 对象浏览器的 JSON 导入格式，包含完整对象定义。',
+        aliasBatchBackupRetention:
+            '私密保存在实例数据目录中，直到手动删除或实例数据被移除。最多 32 个备份；不会自动清理。',
+        aliasBatchBackupRestore:
+            '通过 Admin > 对象 > 导入恢复。仅恢复对象定义，不包含状态值或历史记录；可能会恢复导致删除操作的别名配置。导入前请检查 Admin 的导入预览：同 ID 的现有对象可能会被覆盖。',
+        aliasBatchCoverageWarning:
+            '入站引用覆盖不完整。没有找到引用并不能证明删除安全或对象未使用。删除可能破坏依赖配置。',
+        aliasBatchKnownReferences: '发现的已知入站引用',
+        aliasBatchNoReferences: '在已检查的配置中未发现精确引用；这并不能证明没有依赖项。',
+
+        aliasBatchRiskAcknowledgement: '我已检查 ID 和引用，并理解覆盖不完整可能遗漏依赖项。',
+        aliasBatchReviewWarning: '确认前请检查完整的别名/目标 ID、已验证备份和覆盖警告。',
+        aliasBatchConfirm: '删除所选别名',
+        aliasBatchDeleting: '正在删除…',
+        aliasBatchResult: '删除结果',
+        aliasBatchDeleted: '已删除',
+        aliasBatchSkipped: '已跳过',
+        aliasBatchFailed: '失败',
+        aliasBatchError: '无法准备或确认批量操作。请刷新结果并重试。',
+        aliasBatchSelectLimitExceeded: '批量上限为 25。请缩小筛选范围或减少当前显示的选择。',
+        aliasBatchNoEligible: '此筛选中没有符合条件的别名问题。',
+        aliasObjectForbidden: 'Admin 已拒绝该请求。请以管理员身份登录 Admin 后使用仪表板操作。',
         aliasObjectOffline: 'Admin 连接或 Refcheck 实例不可用。请刷新 Admin 并确认 Refcheck 正在运行。',
         enumSource: '枚举',
         enumMemberError: '枚举错误',
@@ -2702,7 +3467,7 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasPickerFailure:
             '无法打开 Admin 对象选择器。请刷新 Refcheck 标签页；若问题仍然存在，请在浏览器控制台中检查选择器资源错误。',
         aliasRepairFailure: '无法保存别名目标。请确认目标是一个现有的非别名状态，然后刷新并重试。',
-        aliasRepairForbidden: 'Admin 拒绝了保存操作。请使用管理员帐户登录后重试。',
+        aliasRepairForbidden: 'Admin 拒绝了保存操作。请以管理员身份登录 Admin 后使用仪表板操作。',
         aliasRepairOffline: 'Admin 连接或 Refcheck 实例不可用。请刷新 Admin 并确认 Refcheck 正在运行。',
         aliasRepairTargetInvalid: '所选目标不是现有的非别名状态。请选择有效状态并重试。',
         sourceLine: '显示源代码行',
@@ -2718,8 +3483,8 @@ const TEXT: Record<string, Record<string, string>> = {
         export: '导出 JSON',
         retry: '重试',
         incomparable: '没有可比较的上次扫描',
-        offline: '没有可用的 Refcheck 实例。请在 ioBroker Admin 中选择或启动一个实例。',
-        acl: '访问被拒绝。请在 ioBroker Admin 中启用身份验证并以管理员身份登录。',
+        offline: '没有可用的 Refcheck 实例。请在 ioBroker Admin 中启用或启动该实例。',
+        acl: '访问被拒绝。请以管理员身份登录 Admin 后使用仪表板操作。',
         failed: '请求失败，请重试。',
         loading: '正在加载 Refcheck…',
         started: '扫描已开始。',
@@ -2729,16 +3494,6 @@ const TEXT: Record<string, Record<string, string>> = {
         new: '新增',
         resolved: '已解决',
         historyEmpty: '已完成的扫描会显示在这里。',
-        profilesEmpty: '没有可用的配置档案信息。',
-        builtIn: '内置来源',
-        automatic: '自动发现的适配器配置档案',
-        automaticProfilesEmpty: '没有已安装的适配器提供 Refcheck 配置档案。',
-        custom: '自定义配置档案',
-        profileImport: '导入配置档案',
-        exportProfile: '导出配置档案',
-        profileError: '无法导入配置档案。',
-        enabled: '已启用',
-        disabled: '已禁用',
         settings: '选择实例',
         disabledInstance: '已禁用',
         noFindings: '此报告中没有检查结果。',
@@ -2804,7 +3559,6 @@ const TEXT: Record<string, Record<string, string>> = {
         selected: '所选实例',
         problem: '服务状态',
         durationSeconds: '秒',
-        importOk: '配置档案已导入。',
         ignoreFailure: '无法更新忽略状态。',
         exportFailure: '扫描结果已更改或请求失败，无法完成导出。',
         unknown: '未知',
@@ -2825,15 +3579,21 @@ function languageKey(language: string): ioBroker.Languages {
 let lang = languageKey(navigator.language || 'en');
 let instances: Instance[] = [];
 let selected = '';
+let previewAliasPreparation: AliasDeletionBatchPreparation | undefined;
 let connection: AdminConnection | undefined;
 let currentStatus: Status = { running: false };
-let activeView = 'dashboard';
+let activeView = 'findings';
 let items: Finding[] = [];
 let total = 0;
 let offset = 0;
+let findingsRequest: Promise<void> | undefined;
+let findingsResetPending = false;
+let findingsAutoLoadBlocked = false;
+let findingsObserver: IntersectionObserver | undefined;
 const filters = { query: '', sourceId: '', instanceId: '', outcomes: [] as Outcome[], status: '' };
 let outcomeMenuOpen = false;
-let requestRevision = 0;
+let findingsRevision = 0;
+let statusRevision = 0;
 let statusTimer: number | undefined;
 let errorMessage = '';
 let targetUsageReport: TargetUsageReport | undefined;
@@ -2850,6 +3610,50 @@ let targetUsageDetailLoading = false;
 let targetUsageDetailError = '';
 let targetUsageDetailRevision = 0;
 let targetUsageDetailOpener: HTMLElement | null = null;
+let targetUsageGraphOpen = false;
+let targetUsageGraphResult: ReferenceSearchResult | undefined;
+let targetUsageGraphZoom = 1;
+let targetUsageGraphLoading = false;
+let targetUsageGraphError = '';
+let targetUsageGraphRevision = 0;
+let referenceTargetQuery = '';
+let referenceObjectType = 'state';
+let referenceSourceFilter = '';
+let referenceUsageFilter = '';
+let referenceResultQuery = '';
+let referenceSort = 'source';
+let referenceSuggestions: ReferenceSuggestions | undefined;
+let referenceSearchResult: ReferenceSearchResult | undefined;
+let referenceSearchLoading = false;
+let referenceSearchError = '';
+let referencePickerError = '';
+let referenceSearchRevision = 0;
+let referenceSuggestionRevision = 0;
+let referenceSuggestionTimer: number | undefined;
+let referenceResultTimer: number | undefined;
+let referenceSelectedNode = '';
+let referenceSelectedHit = '';
+let referenceZoom = 1;
+const referenceNodePositions = new Map<string, { x: number; y: number }>();
+let referenceNodeDrag:
+    | {
+          nodeId: string;
+          element: SVGGElement;
+          pointerId: number;
+          offsetX: number;
+          offsetY: number;
+          moved: boolean;
+      }
+    | undefined;
+let referenceGraphPan:
+    { pointerId: number; startX: number; startY: number; scrollLeft: number; scrollTop: number } | undefined;
+const referenceBackStack: ReferenceSearchView[] = [];
+const referenceForwardStack: ReferenceSearchView[] = [];
+let historyCompareFrom = '';
+let historyCompareTo = '';
+let historyComparison: HistoryComparison | undefined;
+let historyCompareLoading = false;
+let historyCompareError = '';
 let modalFinding: Finding | undefined;
 let modalOpener: HTMLElement | null = null;
 let sourceLineLoadingKey = '';
@@ -2862,11 +3666,13 @@ let enumMemberStatus = '';
 let enumMemberNotice = '';
 let aliasObjectStatus = '';
 let aliasObjectNotice = '';
-let sourceProfiles: {
-    builtIn: string[];
-    automatic: string[];
-    custom: { profile: { id: string; version?: number; [key: string]: unknown }; enabled: boolean }[];
-} = { builtIn: [], automatic: [], custom: [] };
+const aliasDeletionSelection = new Set<string>();
+let aliasDeletionSelectionReportId = '';
+let aliasDeletionSelectionNotice = '';
+let aliasDeletionDialog: AliasDeletionDialog | undefined;
+let aliasDeletionBusy = false;
+let aliasDeletionError = '';
+let aliasDeletionRiskAcknowledged = false;
 let historyRows: {
     id: string;
     startedAt: number;
@@ -2891,7 +3697,7 @@ const previewFixtures: { status: Status; findings: Finding[] } = {
                 instanceId: `system.adapter.${sourceId}.0`,
                 coverage: i === 4 ? 'not-installed' : i === 6 ? 'partial' : 'complete',
                 checked: i === 4 ? 0 : 18 + i,
-                diagnostics: [],
+                diagnostics: i === 6 ? [{ code: 'candidate-limit' }] : [],
             })),
         },
     },
@@ -3036,6 +3842,9 @@ function findingGuidance(f: Finding): { meaning: string; action: string } {
     const [meaning, action] = findingGuidanceKeys(f);
     return { meaning: t(meaning), action: t(action) };
 }
+function aliasBatchDeletable(f: Finding): boolean {
+    return aliasBatchSelectable(f);
+}
 function aliasRepairable(f: Finding): boolean {
     const path = f.location.path;
     return (
@@ -3093,6 +3902,16 @@ function findingKind(f: Finding): string {
 function locationLabel(location: FindingLocation): string | undefined {
     return location.label === 'generated Blockly code' ? t('generatedBlockly') : location.label;
 }
+function findingLocationLabel(f: Finding): string | undefined {
+    return f.sourceId === 'javascript' && f.location.label === 'generated Blockly code'
+        ? undefined
+        : locationLabel(f.location);
+}
+function findingObjectLocation(f: Finding): string | undefined {
+    return f.sourceId === 'javascript'
+        ? (formatJavaScriptScriptPath(f.location.objectId) ?? f.location.objectId)
+        : f.location.objectId;
+}
 function compareFindings(a: Finding, b: Finding): number {
     return (
         a.sourceId.localeCompare(b.sourceId) ||
@@ -3105,13 +3924,15 @@ function compareFindings(a: Finding, b: Finding): number {
 function where(f: Finding): string {
     return (
         [
-            locationLabel(f.location),
+            findingLocationLabel(f),
             f.location.project,
             f.location.view,
             f.location.widget,
-            f.location.objectId,
+            findingObjectLocation(f),
             f.location.file,
-            f.location.line ? `${t('sourceLineNumber')} ${f.location.line}` : '',
+            f.location.line
+                ? `${t('sourceLineNumber')} ${f.location.line}${f.location.column ? `:${f.location.column}` : ''}`
+                : '',
         ]
             .filter(Boolean)
             .join(' · ') || f.sourceId
@@ -3158,6 +3979,70 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
         const offset = Number(args.offset || 0);
         return { total: found.length, items: found.slice(offset, offset + Number(args.limit || 100)) } as T;
     }
+    if (action === 'prepareAliasDeletion') {
+        const keys = Array.isArray(args.keys) ? args.keys : [];
+        const findings = previewFixtures.findings.filter(f => keys.includes(f.key) && aliasBatchSelectable(f));
+        if (args.reportId !== previewFixtures.status.report?.id || !keys.length || findings.length !== keys.length) {
+            throw new Error('changed');
+        }
+        const unique = [...new Map(findings.map(f => [aliasDeletionId(f), f])).values()];
+        previewAliasPreparation = {
+            preparationId: 'preview',
+            reportId: String(args.reportId),
+            instanceId: selected,
+            reportCoverage: previewFixtures.status.report!.coverage,
+            expiresAt: Date.now() + 60000,
+            count: unique.length,
+            items: unique.map(f => ({
+                key: f.key,
+                aliasId: aliasDeletionId(f)!,
+                targetId: f.targetId,
+                inbound: { count: 0, references: [], truncated: false, uncertain: true },
+            })),
+            inboundCoverage: 'partial',
+            inboundDiagnostics: [],
+            backup: {
+                ready: true,
+                backupId: 'preview',
+                fileName: 'alias-deletion-00000000-0000-0000-0000-000000000000.json',
+                byteLength: 2,
+                format: '',
+                retention: '',
+                restore: '',
+            },
+            confirmation: '',
+        };
+        return previewAliasPreparation as T;
+    }
+    if (action === 'cancelAliasDeletion') {
+        previewAliasPreparation = undefined;
+        return {} as T;
+    }
+    if (action === 'downloadAliasDeletionBackup' && previewAliasPreparation && args.backupId === 'preview') {
+        return { fileName: previewAliasPreparation.backup.fileName, contents: '{}' } as T;
+    }
+    if (
+        action === 'confirmAliasDeletion' &&
+        previewAliasPreparation &&
+        args.preparationId === 'preview' &&
+        args.confirmedCount === previewAliasPreparation.count &&
+        args.riskAcknowledged === true
+    ) {
+        const preparation = previewAliasPreparation;
+        previewAliasPreparation = undefined;
+        const ids = new Set(preparation.items.map(item => item.aliasId));
+        previewFixtures.findings = previewFixtures.findings.filter(f => !ids.has(aliasDeletionId(f) ?? ''));
+        previewFixtures.status.report!.count = previewFixtures.findings.length;
+        return {
+            reportId: preparation.reportId,
+            backupId: 'preview',
+            outcomes: preparation.items.map(item => ({
+                aliasId: item.aliasId,
+                targetId: item.targetId,
+                status: 'deleted',
+            })),
+        } as T;
+    }
     if (action === 'removeAlias') {
         const aliasId = previewFixtures.findings.find(f => f.key === args.key)?.location.objectId;
         previewFixtures.findings = previewFixtures.findings.filter(f => f.key !== args.key);
@@ -3184,10 +4069,141 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
                 newCount: 2,
                 resolvedCount: 1,
             },
+            {
+                id: 'preview-older',
+                startedAt: Date.now() - 7200000,
+                finishedAt: Date.now() - 6600000,
+                coverage: 'complete',
+                sources: previewFixtures.status.report!.sources.map(source => ({ ...source, coverage: 'complete' })),
+                count: 2,
+                newCount: undefined,
+                resolvedCount: undefined,
+            },
         ] as T;
     }
-    if (action === 'profiles') {
-        return { builtIn: SOURCES, automatic: [], custom: [] } as T;
+    if (action === 'referenceSuggestions') {
+        const prefix = typeof args.prefix === 'string' ? args.prefix : '';
+        return {
+            prefix,
+            objectType: typeof args.objectType === 'string' ? args.objectType : 'state',
+            available: true,
+            suggestions: [`${prefix}temperature`, `${prefix}humidity`].slice(0, 20),
+            truncated: false,
+        } as T;
+    }
+    if (action === 'searchReferences') {
+        const targetId = typeof args.targetId === 'string' ? args.targetId : 'device.room.thermostat.setpoint';
+        const references: ReferenceHit[] = [
+            {
+                id: 'preview-reference-script',
+                targetId,
+                sourceId: 'javascript',
+                instanceId: 'javascript.0',
+                usage: 'read',
+                kind: 'javascript-api-state-id',
+                confidence: 'confirmed',
+                inactive: false,
+                location: { objectId: 'script.js.house.climate', line: 42, column: 12 },
+            },
+            {
+                id: 'preview-reference-text',
+                targetId,
+                sourceId: 'javascript',
+                instanceId: 'javascript.0',
+                usage: 'read',
+                kind: 'javascript-text-literal',
+                confidence: 'uncertain',
+                inactive: false,
+                location: { objectId: 'script.js.house.climate', line: 47, column: 8 },
+            },
+        ];
+        const nodes: ReferenceNode[] = [
+            { id: 'target:preview', kind: 'target', label: targetId, target: true },
+            { id: 'source:preview', kind: 'script', label: 'script.js.house.climate', target: false },
+        ];
+        const edges: ReferenceEdge[] = references.map((hit, index) => ({
+            id: `edge:preview-${index}`,
+            source: 'source:preview',
+            target: 'target:preview',
+            usage: hit.usage,
+            confidence: hit.confidence,
+            inactive: hit.inactive,
+            referenceCount: 1,
+            references: [{ id: hit.id, location: hit.location }],
+        }));
+        const offset = Number(args.offset || 0);
+        const limit = Number(args.limit || 25);
+        const sourceId = typeof args.sourceId === 'string' ? args.sourceId : '';
+        const usage = typeof args.usage === 'string' ? args.usage : '';
+        const filtered = references.filter(
+            hit => (!sourceId || hit.sourceId === sourceId) && (!usage || hit.usage === usage),
+        );
+        const page = filtered.slice(offset, offset + limit);
+        return {
+            scanId: 'preview-reference-search',
+            createdAt: Date.now(),
+            targetId,
+            targetExists: true,
+            targetType: 'state',
+            offset,
+            limit,
+            total: filtered.length,
+            coverage: 'partial',
+            sources: [
+                {
+                    sourceId: 'javascript',
+                    instanceId: 'javascript.0',
+                    coverage: 'partial',
+                    diagnostics: ['protected-script'],
+                },
+            ],
+            diagnostics: ['protected-script'],
+            references: page,
+            graph: {
+                nodes,
+                edges: edges.filter(edge => page.some(hit => edge.references.some(ref => ref.id === hit.id))),
+                coverage: 'partial',
+                truncated: false,
+                scanId: 'preview-reference-search',
+                createdAt: Date.now(),
+            },
+            truncated: false,
+            ...(offset + page.length < filtered.length ? { nextPage: offset + page.length } : {}),
+        } as T;
+    }
+    if (action === 'compareScans') {
+        const fromId = typeof args.fromId === 'string' ? args.fromId : 'preview-older';
+        const toId = typeof args.toId === 'string' ? args.toId : 'preview-20261129';
+        return {
+            fromId,
+            toId,
+            fromFinishedAt: Date.now() - 3_600_000,
+            toFinishedAt: Date.now() - 1_800_000,
+            coverageComparable: true,
+            historyDataAvailable: true,
+            truncated: false,
+            counts: { new: 1, resolved: 1, unchanged: 2, 'not-verifiable': 0 },
+            changes: [
+                {
+                    key: 'preview-new',
+                    status: 'new',
+                    targetId: 'device.room.thermostat.setpoint',
+                    sourceId: 'javascript',
+                },
+                {
+                    key: 'preview-old',
+                    status: 'resolved',
+                    targetId: 'device.room.thermostat.old',
+                    sourceId: 'javascript',
+                },
+                {
+                    key: 'preview-same',
+                    status: 'unchanged',
+                    targetId: 'device.room.thermostat.mode',
+                    sourceId: 'javascript',
+                },
+            ],
+        } as T;
     }
     if (action === 'targetUsage') {
         return {
@@ -3204,6 +4220,7 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
             families: {
                 alias: { coverage: 'complete', diagnostics: [] },
                 'user-data': { coverage: 'partial', diagnostics: ['state-list-limit'] },
+                'custom-data': { coverage: 'partial', diagnostics: ['object-scan-incomplete'] },
             },
             diagnostics: ['source-coverage-incomplete', 'uncertain-reference'],
             items: [
@@ -3278,14 +4295,503 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
         }
         return { ignored: Boolean(args.ignored) } as T;
     }
-    if (action === 'importProfile' || action === 'setProfile' || action === 'removeProfile') {
-        return { ok: true } as T;
-    }
     return {} as T;
 }
+
+const REFERENCE_SOURCE_IDS = [...SOURCES, 'object-configuration', 'enum-reference'];
+const REFERENCE_OBJECT_TYPES = [
+    'state',
+    'channel',
+    'device',
+    'instance',
+    'script',
+    'folder',
+    'enum',
+    'chart',
+    'object',
+];
+const REFERENCE_PICKER_TYPES: ioBroker.ObjectType[] = [
+    'state',
+    'channel',
+    'device',
+    'folder',
+    'enum',
+    'adapter',
+    'config',
+    'group',
+    'host',
+    'instance',
+    'meta',
+    'script',
+    'user',
+    'chart',
+    'schedule',
+    'design',
+];
+const REFERENCE_PAGE_SIZE = 25;
+
+function selectReferenceTarget(objectId: string): void {
+    referenceTargetQuery = objectId;
+    referenceSearchRevision++;
+    referenceSearchResult = undefined;
+    referenceSearchError = '';
+    referencePickerError = '';
+    referenceSelectedNode = '';
+    referenceSelectedHit = '';
+    referenceBackStack.length = 0;
+    referenceForwardStack.length = 0;
+    clearTimeout(referenceSuggestionTimer);
+    referenceSuggestionRevision++;
+    referenceSuggestions = undefined;
+    render();
+    app.querySelector<HTMLInputElement>('#referenceTarget')?.focus();
+}
+
+function scheduleReferenceSuggestions(): void {
+    clearTimeout(referenceSuggestionTimer);
+    const prefix = referenceTargetQuery.trim();
+    if (prefix.length < 2) {
+        referenceSuggestions = undefined;
+        return;
+    }
+    const instance = selected;
+    const objectType = referenceObjectType;
+    const revision = ++referenceSuggestionRevision;
+    referenceSuggestionTimer = window.setTimeout(async () => {
+        try {
+            const result = await send<ReferenceSuggestions>('referenceSuggestions', { prefix, objectType });
+            if (
+                revision === referenceSuggestionRevision &&
+                instance === selected &&
+                prefix === referenceTargetQuery.trim() &&
+                objectType === referenceObjectType
+            ) {
+                referenceSuggestions = result;
+                render();
+            }
+        } catch {
+            if (revision === referenceSuggestionRevision && instance === selected) {
+                referenceSuggestions = undefined;
+            }
+        }
+    }, 280);
+}
+
+function scheduleReferencePage(): void {
+    clearTimeout(referenceResultTimer);
+    const scanId = referenceSearchResult?.scanId;
+    if (!scanId) {
+        return;
+    }
+    referenceResultTimer = window.setTimeout(() => {
+        if (referenceSearchResult?.scanId === scanId) {
+            void loadReferenceSearch(0, true);
+        }
+    }, 240);
+}
+
+async function loadReferenceSearch(offset = 0, continueScan = false): Promise<void> {
+    const targetId = referenceTargetQuery.trim();
+    if (!targetId) {
+        referenceSearchError = t('referenceSearchTarget');
+        render();
+        return;
+    }
+    const previous = referenceSearchResult;
+    const continuing = continueScan && !!previous;
+    const instance = selected;
+    if (!continuing) {
+        referenceResultQuery = '';
+        referenceSelectedNode = '';
+        referenceSelectedHit = '';
+    }
+    const revision = ++referenceSearchRevision;
+    referenceSearchLoading = true;
+    referenceSearchError = '';
+    render();
+    try {
+        const result = await send<ReferenceSearchResult>('searchReferences', {
+            targetId,
+            limit: REFERENCE_PAGE_SIZE,
+            sourceId: referenceSourceFilter || undefined,
+            usage: referenceUsageFilter || undefined,
+            query: continuing ? referenceResultQuery.trim() : '',
+            sort: referenceSort,
+            ...(continuing && previous ? { scanId: previous.scanId, offset } : {}),
+        });
+        if (revision !== referenceSearchRevision || instance !== selected) {
+            return;
+        }
+        referenceSearchResult = result;
+        referenceSelectedNode = '';
+        referenceSelectedHit = '';
+    } catch (error) {
+        if (revision !== referenceSearchRevision || instance !== selected) {
+            return;
+        }
+        const message = error instanceof Error ? error.message : '';
+        referenceSearchError =
+            message === 'scan-running' || message === 'usage-running'
+                ? t('targetUsageScanRunning')
+                : message === 'forbidden'
+                  ? t('acl')
+                  : message === 'offline'
+                    ? t('offline')
+                    : message === 'Reference search expired; run it again'
+                      ? t('failed')
+                      : t('failed');
+    } finally {
+        if (revision === referenceSearchRevision && instance === selected) {
+            referenceSearchLoading = false;
+            render();
+        }
+    }
+}
+
+function referenceLocationText(location: FindingLocation): string {
+    return (
+        [
+            locationLabel(location),
+            location.objectId,
+            location.file,
+            location.project,
+            location.view,
+            location.widget,
+            location.line && `${t('sourceLineNumber')} ${location.line}${location.column ? `:${location.column}` : ''}`,
+            location.path?.length && JSON.stringify(location.path),
+        ]
+            .filter(Boolean)
+            .join(' · ') || '—'
+    );
+}
+
+function referenceGraph(
+    result: ReferenceSearchResult,
+    interactive = true,
+    zoom = interactive ? referenceZoom : 1,
+): string {
+    const sourceNodes = result.graph.nodes.filter(node => !node.target).slice(0, 32);
+    const target = result.graph.nodes.find(node => node.target);
+    if (!sourceNodes.length || !target) {
+        return `<div class="empty">${esc(t('referenceSearchNoResults'))}</div>`;
+    }
+    const rows = Math.ceil(sourceNodes.length / 2);
+    const height = Math.max(360, rows * 90 + 100);
+    const centerY = height / 2;
+    const sourcePositions = new Map<string, { side: number; x: number; y: number }>();
+    sourceNodes.forEach((node, index) => {
+        const side = index % 2;
+        const row = Math.floor(index / 2);
+        const defaultX = side === 0 ? 34 : 726;
+        const defaultY = 44 + row * 88;
+        const saved = interactive ? referenceNodePositions.get(node.id) : undefined;
+        sourcePositions.set(node.id, {
+            side,
+            x: clampReferenceNodeX(saved?.x ?? defaultX, side),
+            y: Math.max(0, Math.min(height - REFERENCE_GRAPH_NODE_HEIGHT, saved?.y ?? defaultY)),
+        });
+    });
+    const edges = result.graph.edges.slice(0, 64);
+    const edgesBySource = new Map<string, ReferenceEdge[]>();
+    edges.forEach(edge => {
+        const sourceEdges = edgesBySource.get(edge.source) ?? [];
+        sourceEdges.push(edge);
+        edgesBySource.set(edge.source, sourceEdges);
+    });
+    const laneBySource = new Map<string, number>();
+    const edgeMarkup = edges
+        .flatMap(edge => {
+            const position = sourcePositions.get(edge.source);
+            if (!position) {
+                return [];
+            }
+            const sourceEdges = edgesBySource.get(edge.source)!;
+            const lane = laneBySource.get(edge.source) ?? 0;
+            laneBySource.set(edge.source, lane + 1);
+            const route = referenceEdgeRoute(position, lane, sourceEdges.length, centerY);
+            const edgeTitle = `${edge.usage} · ${edge.confidence}${edge.inactive ? ` · ${t('inactive')}` : ''} · ${edge.referenceCount}`;
+            return [
+                `<path class="dependency-edge usage-${esc(edge.usage)} ${edge.confidence === 'uncertain' ? 'uncertain' : ''} ${edge.inactive ? 'inactive' : ''}" data-edge-source="${esc(edge.source)}" data-edge-side="${position.side}" data-edge-lane="${lane}" data-edge-count="${sourceEdges.length}" d="${route.d}"><title>${esc(edgeTitle)}</title></path>`,
+            ];
+        })
+        .join('');
+    const nodes = sourceNodes
+        .map(node => {
+            const position = sourcePositions.get(node.id)!;
+            const sourceEdges = edgesBySource.get(node.id) ?? [];
+            const firstEdge = sourceEdges[0];
+            const summary = formatReferenceGraphSummary(sourceEdges);
+            const selected = interactive && referenceSelectedNode === node.id;
+            const label = node.label.length > 34 ? `${node.label.slice(0, 31)}…` : node.label;
+            const classDetails = [
+                summary.confirmedCount > 0 && summary.uncertainCount > 0
+                    ? `${t('referenceSearchConfirmed')} ×${summary.confirmedCount}`
+                    : '',
+                summary.uncertainCount > 0 ? `${t('referenceSearchUncertain')} ×${summary.uncertainCount}` : '',
+                summary.inactiveCount > 0 ? `${t('inactive')} ×${summary.inactiveCount}` : '',
+            ]
+                .filter(Boolean)
+                .join(' · ');
+            const summaryTitle = [summary.text, classDetails].filter(Boolean).join(' · ');
+            const description =
+                sourceEdges.length > 1
+                    ? `${label}; ${summaryTitle}; ${summary.totalCount} ${t('kind')}`
+                    : `${label}; ${firstEdge?.usage ?? 'link'}; ${firstEdge?.confidence ?? 'uncertain'}; ${firstEdge?.referenceCount ?? 0} ${t('kind')}`;
+            const nodeId = interactive ? `id="reference-node-${node.id.replace(/[^a-zA-Z0-9_-]/gu, '-')}"` : '';
+            const summaryUsages = (['read', 'write', 'trigger', 'link'] as const)
+                .filter(usage => summary.usageCounts[usage] > 0)
+                .map(usage => ({ usage, count: summary.usageCounts[usage] }));
+            const summaryLines = [summaryUsages.slice(0, 2), summaryUsages.slice(2)].filter(line => line.length > 0);
+            const caption =
+                sourceEdges.length > 1
+                    ? summaryLines
+                          .map(
+                              (line, lineIndex) =>
+                                  `<text class="node-caption node-summary" x="12" y="${summaryLines.length === 1 ? 40 : 34 + lineIndex * 12}">${line
+                                      .map(
+                                          (item, index) =>
+                                              `<tspan class="summary-${item.usage}">${index ? ' · ' : ''}${item.usage} ×${item.count}</tspan>`,
+                                      )
+                                      .join('')}</text>`,
+                          )
+                          .join('')
+                    : `<text class="node-caption" x="12" y="40">${esc(firstEdge ? `${firstEdge.usage} · ${firstEdge.confidence}${firstEdge.inactive ? ` · ${t('inactive')}` : ''}` : '')}</text>`;
+            const title = sourceEdges.length > 1 ? `<title>${esc(description)}</title>` : '';
+            const interactionAttributes = interactive
+                ? `data-reference-node="${esc(node.id)}" data-x="${position.x}" data-y="${position.y}" data-side="${position.side}" role="button" tabindex="0" aria-pressed="${selected}" aria-label="${esc(description)}"`
+                : `role="img" aria-label="${esc(description)}"`;
+            return `<g ${nodeId} class="dependency-node ${selected ? 'selected' : ''}" ${interactionAttributes} transform="translate(${position.x} ${position.y})">${title}<rect x="0" y="0" width="${REFERENCE_GRAPH_NODE_WIDTH}" height="${REFERENCE_GRAPH_NODE_HEIGHT}" rx="12"></rect><text x="12" y="22">${esc(label)}</text>${caption}</g>`;
+        })
+        .join('');
+    const graphWidth = Math.round(REFERENCE_GRAPH_WIDTH * zoom);
+    return `<div class="dependency-graph-scroll" role="region" tabindex="0" aria-label="${esc(t('referenceSearchGraph'))}"><svg class="dependency-graph" style="width:${graphWidth}px;min-width:${graphWidth}px" viewBox="0 0 ${REFERENCE_GRAPH_WIDTH} ${height}" role="group" aria-label="${esc(t('referenceSearchGraph'))}">${edgeMarkup}<g class="dependency-target"><rect x="385" y="${centerY - 38}" width="230" height="76" rx="16"></rect><text x="500" y="${centerY - 3}" text-anchor="middle">${esc(target.label.length > 26 ? `${target.label.slice(0, 23)}…` : target.label)}</text><text class="node-caption" x="500" y="${centerY + 18}" text-anchor="middle">${esc(result.targetType ?? 'object')}</text></g>${nodes}</svg></div>`;
+}
+
+function referenceGraphLegend(): string {
+    return `<div class="graph-legend"><span><i class="legend-line usage-read"></i>read</span><span><i class="legend-line usage-write"></i>write</span><span><i class="legend-line usage-trigger"></i>trigger</span><span><i class="legend-line usage-link"></i>link</span><span><i class="legend-line uncertain"></i>${esc(t('referenceSearchUncertain'))}</span><span><i class="legend-line inactive"></i>${esc(t('inactive'))}</span></div>`;
+}
+
+function renderTargetUsageGraphPanel(): string {
+    const result = targetUsageGraphResult;
+    if (!result) {
+        return '';
+    }
+    return `${!result.targetExists ? `<div class="alert" role="status">${esc(t('referenceSearchTargetMissing'))}</div>` : ''}<section class="reference-graph-card target-usage-reference-graph"><div class="card-heading"><h3>${esc(t('referenceSearchGraph'))}</h3><span class="muted">${esc(result.targetId)}</span>${coverageBadge(result.graph.coverage)}${result.graph.truncated ? `<span class="badge warn">${esc(t('partialCoverage'))}</span>` : ''}</div>${referenceGraphLegend()}<div class="graph-controls target-usage-graph-controls" role="group" aria-label="${esc(t('referenceSearchGraph'))}"><button type="button" class="button button-quiet" id="targetUsageGraphZoomOut" data-action="targetUsageGraphZoomOut" aria-label="${esc(t('referenceSearchZoomOut'))}" title="${esc(t('referenceSearchZoomOut'))}" ${targetUsageGraphZoom <= REFERENCE_GRAPH_ZOOM_MIN ? 'disabled' : ''}>−</button><output class="graph-zoom-level" aria-live="polite">${Math.round(targetUsageGraphZoom * 100)}%</output><button type="button" class="button button-quiet" id="targetUsageGraphZoomIn" data-action="targetUsageGraphZoomIn" aria-label="${esc(t('referenceSearchZoomIn'))}" title="${esc(t('referenceSearchZoomIn'))}" ${targetUsageGraphZoom >= REFERENCE_GRAPH_ZOOM_MAX ? 'disabled' : ''}>+</button></div>${referenceGraph(result, false, targetUsageGraphZoom)}</section>`;
+}
+function updateTargetUsageGraphZoom(): void {
+    const panel = app.querySelector<HTMLElement>('#targetUsageGraphPanel');
+    const viewport = panel?.querySelector<HTMLElement>('.dependency-graph-scroll');
+    const graph = viewport?.querySelector<SVGSVGElement>('.dependency-graph');
+    const zoomLevel = panel?.querySelector<HTMLOutputElement>('.graph-zoom-level');
+    const zoomOut = panel?.querySelector<HTMLButtonElement>('#targetUsageGraphZoomOut');
+    const zoomIn = panel?.querySelector<HTMLButtonElement>('#targetUsageGraphZoomIn');
+    if (!viewport || !graph || !zoomLevel || !zoomOut || !zoomIn) {
+        return;
+    }
+
+    const dialog = viewport.closest<HTMLElement>('.dialog');
+    const dialogScrollTop = dialog?.scrollTop;
+    const viewportScrollLeft = viewport.scrollLeft;
+    const viewportScrollTop = viewport.scrollTop;
+    const focusedZoomButton =
+        document.activeElement === zoomOut ? zoomOut : document.activeElement === zoomIn ? zoomIn : null;
+    const graphWidth = `${Math.round(REFERENCE_GRAPH_WIDTH * targetUsageGraphZoom)}px`;
+
+    graph.style.width = graphWidth;
+    graph.style.minWidth = graphWidth;
+    zoomLevel.textContent = `${Math.round(targetUsageGraphZoom * 100)}%`;
+    zoomOut.disabled = targetUsageGraphZoom <= REFERENCE_GRAPH_ZOOM_MIN;
+    zoomIn.disabled = targetUsageGraphZoom >= REFERENCE_GRAPH_ZOOM_MAX;
+    viewport.scrollLeft = viewportScrollLeft;
+    viewport.scrollTop = viewportScrollTop;
+    if (dialog && dialogScrollTop !== undefined) {
+        dialog.scrollTop = dialogScrollTop;
+    }
+    if (focusedZoomButton?.disabled) {
+        (focusedZoomButton === zoomOut ? zoomIn : zoomOut).focus({ preventScroll: true });
+    }
+}
+
+function referenceDetails(result: ReferenceSearchResult): string {
+    const selectedEdge = result.graph.edges.find(edge => edge.source === referenceSelectedNode);
+    const selectedId = selectedEdge?.references[0]?.id;
+    const hit =
+        result.references.find(reference => reference.id === referenceSelectedHit) ??
+        result.references.find(reference => reference.id === selectedId) ??
+        result.references[0];
+    if (!hit) {
+        return '';
+    }
+    const confidence = hit.confidence === 'confirmed' ? t('referenceSearchConfirmed') : t('referenceSearchUncertain');
+    const sourceDestination = findingAdminDestination({
+        sourceId: hit.sourceId,
+        instanceId: hit.instanceId,
+        targetId: hit.targetId,
+        kind: hit.kind,
+        outcome: 'missing',
+        location: hit.location,
+    });
+    const targetDestination = findingAdminDestination({
+        sourceId: 'object-configuration',
+        instanceId: '',
+        targetId: hit.targetId,
+        kind: 'object-reference',
+        outcome: 'missing',
+        location: { objectId: hit.targetId },
+    });
+    const destinationLink = (destination: ReturnType<typeof findingAdminDestination>, label: string): string =>
+        destination
+            ? `<a class="button button-secondary" href="${esc(new URL(destination.hash, window.parent.location.href).href)}" target="${opensAdminDestinationInNewTab(destination) ? '_blank' : '_parent'}" rel="noopener">${esc(t(label))}</a>`
+            : '';
+    const expand =
+        hit.location.objectId && hit.location.objectId !== hit.targetId
+            ? `<button class="button button-secondary" data-action="referenceExpand" data-object-id="${esc(hit.location.objectId)}" aria-label="${esc(t('referenceSearchRun'))}" title="${esc(t('referenceSearchRun'))}">↗ ${esc(t('referenceSearchRun'))}</button>`
+            : '';
+    return `<section class="reference-detail" aria-live="polite"><div><div class="eyebrow">${esc(confidence)}${hit.inactive ? ` · ${esc(t('inactive'))}` : ` · ${esc(t('active'))}`}</div><h3>${esc(sourceLabel(hit.sourceId))} · ${esc(hit.usage)}</h3><p class="muted">${esc(referenceLocationText(hit.location))}</p><p class="code">${esc(hit.kind)}</p></div><div class="reference-detail-actions">${expand}${destinationLink(targetDestination, 'openFindingObject')}${destinationLink(sourceDestination, sourceDestination?.label ?? 'openFindingObject')}<button class="button button-quiet" data-action="referenceCopy" data-copy-id="${esc(hit.targetId)}">${esc(t('copy'))}</button></div></section>`;
+}
+
+function highlightReferenceNode(nodeId = ''): void {
+    app.querySelectorAll<SVGPathElement>('[data-edge-source]').forEach(edge => {
+        const active = nodeId.length > 0;
+        const matches = edge.dataset.edgeSource === nodeId;
+        edge.classList.toggle('highlighted', active && matches);
+        edge.classList.toggle('dimmed', active && !matches);
+    });
+}
+
+function moveReferenceEdges(nodeId: string, x: number, y: number, side: number): void {
+    const svg = app.querySelector<SVGSVGElement>('.dependency-graph');
+    if (!svg) {
+        return;
+    }
+    const centerY = svg.viewBox.baseVal.height / 2;
+    app.querySelectorAll<SVGPathElement>('[data-edge-source]').forEach(edge => {
+        if (edge.dataset.edgeSource !== nodeId) {
+            return;
+        }
+        const lane = Number(edge.dataset.edgeLane ?? 0);
+        const laneCount = Math.max(1, Number(edge.dataset.edgeCount) || 1);
+        const edgeSide = Number(edge.dataset.edgeSide ?? side);
+        const route = referenceEdgeRoute({ x, y, side: edgeSide }, lane, laneCount, centerY);
+        edge.setAttribute('d', route.d);
+    });
+}
+
+function snapshotReferenceView(): ReferenceSearchView | undefined {
+    if (!referenceSearchResult) {
+        return undefined;
+    }
+    return {
+        result: referenceSearchResult,
+        targetQuery: referenceTargetQuery,
+        sourceFilter: referenceSourceFilter,
+        usageFilter: referenceUsageFilter,
+        resultQuery: referenceResultQuery,
+        sort: referenceSort,
+        selectedNode: referenceSelectedNode,
+        selectedHit: referenceSelectedHit,
+        zoom: referenceZoom,
+    };
+}
+
+function restoreReferenceView(view: ReferenceSearchView): void {
+    clearTimeout(referenceResultTimer);
+    referenceSearchResult = view.result;
+    referenceTargetQuery = view.targetQuery;
+    referenceSourceFilter = view.sourceFilter;
+    referenceUsageFilter = view.usageFilter;
+    referenceResultQuery = view.resultQuery;
+    referenceSort = view.sort;
+    referenceSelectedNode = view.selectedNode;
+    referenceSelectedHit = view.selectedHit;
+    referenceZoom = view.zoom;
+    referenceSearchLoading = false;
+    referenceSearchError = '';
+    referenceSearchRevision++;
+    render();
+}
+
+function focusReferenceNode(nodeId: string, hitId = ''): void {
+    referenceSelectedNode = nodeId;
+    referenceSelectedHit = hitId;
+    render();
+}
+
+function renderReferenceSearchActionBar(): string {
+    return `<section class="page-action-bar" aria-labelledby="referenceSearchTitle"><div><h2 id="referenceSearchTitle">${esc(t('referenceSearch'))}</h2><p class="muted">${esc(t('referenceSearchIntro'))}</p></div><button class="button button-primary" data-action="referenceSearch" ${referenceSearchLoading || currentStatus.running || !selected ? 'disabled' : ''}>${esc(referenceSearchLoading ? t('loading') : t('referenceSearchRun'))}</button></section>`;
+}
+function renderReferenceSearch(): string {
+    const result = referenceSearchResult;
+    const hits = result?.references ?? [];
+    const sources = [...new Set(REFERENCE_SOURCE_IDS)];
+    const sourceOptions = sources
+        .map(
+            sourceId =>
+                `<option value="${esc(sourceId)}" ${referenceSourceFilter === sourceId ? 'selected' : ''}>${esc(sourceLabel(sourceId))}</option>`,
+        )
+        .join('');
+    const referenceRows = hits.length
+        ? hits
+              .map(hit => {
+                  const confidence =
+                      hit.confidence === 'confirmed' ? t('referenceSearchConfirmed') : t('referenceSearchUncertain');
+                  const confidenceClass = hit.confidence === 'confirmed' ? 'good' : 'warn';
+                  return `<div class="reference-result-row"><div class="reference-result-main"><strong class="finding-id">${esc(sourceLabel(hit.sourceId))} · ${esc(hit.usage)}</strong><span class="finding-location">${esc(referenceLocationText(hit.location))}</span><span class="reference-result-meta">${esc(hit.instanceId)} · ${esc(hit.kind)}${hit.inactive ? ` · ${esc(t('inactive'))}` : ''}</span></div><span class="badge ${confidenceClass}">${esc(confidence)}</span><button class="button button-quiet" id="reference-hit-${esc(hit.id)}" data-action="referenceFocus" data-hit-id="${esc(hit.id)}" aria-label="${esc(t('referenceSearchGraph'))}" title="${esc(t('referenceSearchGraph'))}">↗</button></div>`;
+              })
+              .join('')
+        : `<div class="empty">${esc(result?.references.length ? t('empty') : t('referenceSearchNoResults'))}</div>`;
+    const suggestions = (
+        referenceSuggestions?.prefix === referenceTargetQuery.trim() ? referenceSuggestions.suggestions : []
+    )
+        .map(id => `<option value="${esc(id)}"></option>`)
+        .join('');
+    const suggestionStatus =
+        referenceSuggestions?.prefix === referenceTargetQuery.trim() && referenceSuggestions.truncated
+            ? `<small class="reference-suggestion-note" role="status">${esc(t('referenceSuggestionsLimited'))}</small>`
+            : '';
+    const status = result
+        ? `<div class="reference-search-status" role="status"><span>${esc(t('lastScan'))}: ${esc(date(result.createdAt))}</span><span>${esc(t('coverage'))}: ${coverageBadge(result.coverage)}</span><span>${result.total} ${esc(t('kind'))}</span>${result.truncated ? `<span class="badge warn">${esc(t('partialCoverage'))}</span>` : ''}</div>`
+        : '';
+    const diagnostics = result?.diagnostics.length
+        ? `<details class="coverage-details"><summary>${esc(t('coverage'))} · ${result.diagnostics.length}</summary><ul>${result.diagnostics
+              .slice(0, 16)
+              .map(code => `<li>${esc(code)}</li>`)
+              .join('')}</ul></details>`
+        : '';
+    const targetWarning =
+        result && !result.targetExists
+            ? `<div class="alert" role="status">${esc(t('referenceSearchTargetMissing'))}</div>`
+            : '';
+    return `<section class="card reference-search-card"><div class="reference-search-form"><label for="referenceTarget">${esc(t('referenceSearchTarget'))}</label><div class="reference-search-fields"><div class="reference-target-picker"><input class="search" id="referenceTarget" type="search" list="referenceSuggestionList" value="${esc(referenceTargetQuery)}" autocomplete="off" placeholder="${esc(t('referenceSearchTarget'))}"><datalist id="referenceSuggestionList">${suggestions}</datalist><button type="button" class="button button-secondary" data-action="referenceBrowse" aria-haspopup="dialog" ${connection ? '' : 'disabled'}>${esc(t('referenceSearchBrowse'))}</button></div><label><span>${esc(t('referenceSearchType'))}</span><select class="control" id="referenceObjectType">${REFERENCE_OBJECT_TYPES.map(type => `<option value="${type}" ${referenceObjectType === type ? 'selected' : ''}>${esc(type)}</option>`).join('')}</select></label></div>${suggestionStatus}<div class="reference-filters"><label><span>${esc(t('source'))}</span><select class="control" id="referenceSourceFilter"><option value="">${esc(t('source'))}</option>${sourceOptions}</select></label><label><span>${esc(t('usage'))}</span><select class="control" id="referenceUsageFilter"><option value="">${esc(t('usage'))}</option>${['read', 'write', 'trigger', 'link'].map(usage => `<option value="${usage}" ${referenceUsageFilter === usage ? 'selected' : ''}>${esc(usage)}</option>`).join('')}</select></label></div></div>${referencePickerError ? `<div class="alert error" role="alert">${esc(referencePickerError)}</div>` : ''}${referenceSearchError ? `<div class="alert error" role="alert">${esc(referenceSearchError)}</div>` : ''}${copyStatus ? `<p class="copy-status" role="status">${esc(t(copyStatus === 'success' ? 'copied' : 'copyFailed'))}</p>` : ''}${referenceSearchLoading ? `<div class="progress" role="status" aria-label="${esc(t('loading'))}"></div>` : ''}${result ? `${targetWarning}${status}${diagnostics}<section class="reference-graph-card"><div class="card-heading"><h3>${esc(t('referenceSearchGraph'))}</h3><span class="muted">${esc(result.targetId)}</span>${result.graph.truncated ? `<span class="badge warn">${esc(t('partialCoverage'))}</span>` : ''}</div>${referenceGraphLegend()}<div class="graph-controls" role="group" aria-label="${esc(t('referenceSearchGraph'))}"><button class="button button-quiet" data-action="referenceBack" aria-label="${esc(t('targetUsagePrevious'))}" title="${esc(t('targetUsagePrevious'))}" ${referenceBackStack.length ? '' : 'disabled'}>←</button><button class="button button-quiet" data-action="referenceForward" aria-label="${esc(t('targetUsageNext'))}" title="${esc(t('targetUsageNext'))}" ${referenceForwardStack.length ? '' : 'disabled'}>→</button><button class="button button-quiet" id="referenceZoomOut" data-action="referenceZoomOut" aria-label="${esc(t('referenceSearchZoomOut'))}" title="${esc(t('referenceSearchZoomOut'))}" ${referenceZoom <= 0.35 ? 'disabled' : ''}>−</button><output class="graph-zoom-level">${Math.round(referenceZoom * 100)}%</output><button class="button button-quiet" id="referenceZoomIn" data-action="referenceZoomIn" aria-label="${esc(t('referenceSearchZoomIn'))}" title="${esc(t('referenceSearchZoomIn'))}" ${referenceZoom >= 1.75 ? 'disabled' : ''}>+</button><button class="button button-quiet" id="referenceZoomFit" data-action="referenceZoomFit" aria-label="${esc(t('referenceSearchZoomFit'))}" title="${esc(t('referenceSearchZoomFit'))}">⤢</button></div>${referenceGraph(result)}${referenceDetails(result)}</section><div class="toolbar reference-results-toolbar"><input class="search" id="referenceResultQuery" type="search" value="${esc(referenceResultQuery)}" placeholder="${esc(t('search'))}" aria-label="${esc(t('search'))}"><label><span>${esc(t('sourceName'))}</span><select class="control" id="referenceSort"><option value="source" ${referenceSort === 'source' ? 'selected' : ''}>${esc(t('sourceName'))}</option><option value="location" ${referenceSort === 'location' ? 'selected' : ''}>${esc(t('location'))}</option><option value="usage" ${referenceSort === 'usage' ? 'selected' : ''}>${esc(t('usage'))}</option><option value="target" ${referenceSort === 'target' ? 'selected' : ''}>ID</option></select></label></div><div class="reference-results-list">${referenceRows}</div><div class="card-heading reference-pagination"><span class="muted">${hits.length} / ${result.total}</span><div><button class="button button-secondary" data-action="referencePage" data-offset="${Math.max(0, result.offset - REFERENCE_PAGE_SIZE)}" ${result.offset === 0 || referenceSearchLoading ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="referencePage" data-offset="${result.nextPage ?? 0}" ${result.nextPage === undefined || referenceSearchLoading ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button></div></div>` : ''}</section>`;
+}
+
+function disconnectFindingsObserver(): void {
+    findingsObserver?.disconnect();
+    findingsObserver = undefined;
+}
+function bindFindingsObserver(): void {
+    if (activeView !== 'findings' || findingsAutoLoadBlocked || typeof IntersectionObserver === 'undefined') {
+        return;
+    }
+    const moreButton = app.querySelector<HTMLButtonElement>('[data-action="more"]');
+    if (!moreButton) {
+        return;
+    }
+    findingsObserver = new IntersectionObserver(
+        entries => {
+            if (activeView === 'findings' && !findingsAutoLoadBlocked && entries.some(entry => entry.isIntersecting)) {
+                void loadFindings(false);
+            }
+        },
+        { rootMargin: '200px 0px' },
+    );
+    findingsObserver.observe(moreButton);
+}
 function render(): void {
+    disconnectFindingsObserver();
     const focused = document.activeElement;
-    const focusId = focused instanceof HTMLElement && app.contains(focused) ? focused.id : '';
+    const focusId =
+        (focused instanceof HTMLElement || focused instanceof SVGElement) && app.contains(focused) ? focused.id : '';
     const selection = focused instanceof HTMLInputElement ? [focused.selectionStart, focused.selectionEnd] : [];
     const r = currentStatus.report;
     const err = errorMessage
@@ -3293,24 +4799,23 @@ function render(): void {
         : '';
     const noticeText = enumMemberNotice || aliasRepairNotice || aliasObjectNotice;
     const notice = noticeText ? `<div class="alert" role="status">${esc(noticeText)}</div>` : '';
-    const active = currentStatus.running;
-    app.innerHTML = `<header class="topbar"><img class="brand-icon" src="${preview ? '../admin/refcheck.svg' : 'refcheck.svg'}" alt=""><div class="brand"><h1>${esc(t('title'))}</h1><p>${esc(t('subtitle'))}</p></div><div class="top-actions"><label class="instance-picker"><span>${esc(t('instance'))}</span><select id="instanceSelect" aria-label="${esc(t('settings'))}" ${instances.length < 2 ? 'disabled' : ''}>${instances.map(i => `<option value="${esc(i._id.replace('system.adapter.', ''))}" ${i._id.replace('system.adapter.', '') === selected ? 'selected' : ''}>${esc(i.common?.title || i.common?.name || i._id.replace('system.adapter.', ''))}${i.common?.enabled === false ? ` (${esc(t('disabledInstance'))})` : ''}</option>`).join('')}</select></label><button class="button button-secondary" data-action="export" ${r ? '' : 'disabled'}>${esc(t('export'))}</button></div></header>
- ${err}${notice}<section class="hero" aria-label="${esc(t('problem'))}"><div class="hero-content"><div class="eyebrow">${esc(t('problem'))}</div><h2>${r ? `${r.count} ${esc(t('found'))}` : esc(t('noReport'))}</h2><p>${r ? `${esc(t('lastScan'))}: ${esc(date(r.finishedAt))}` : esc(t('subtitle'))}</p><div class="hero-meta"><span><i class="dot ${active ? 'good' : ''}" aria-hidden="true"></i>${active ? esc(t('scanning')) : `${esc(t('checkedSources'))}: ${r?.sources.length || 0}`}</span>${r ? `<span>${esc(t('coverage'))}: ${coverageBadge(r.coverage)}</span>` : ''}${currentStatus.lastError ? `<span class="badge bad">${esc(t('scanError'))}</span>` : ''}</div>${active ? `<div class="progress" aria-label="${esc(t('scanning'))}"></div>` : ''}</div><div class="hero-action"><button class="button button-primary" data-action="start" ${active || targetUsageLoading || !selected || errorMessage === t('acl') ? 'disabled' : ''}>${active ? esc(t('scanning')) : esc(t('start'))}</button></div></section>
- <nav class="nav" aria-label="${esc(t('title'))}">${[
-     ['dashboard', 'dashboard'],
-     ['findings', 'findings'],
+    app.innerHTML = `<header class="topbar"><img class="brand-icon" src="${preview ? '../admin/refcheck.svg' : 'refcheck.svg'}" alt=""><div class="brand"><h1>${esc(t('title'))}</h1><p>${esc(t('subtitle'))}</p></div><div class="top-status">${renderIntegrationSummary(r)}</div></header>
+ ${err}${notice}<nav class="nav" aria-label="${esc(t('title'))}">${[
+     ['findings', 'referenceIssuesTab'],
      ['targetUsage', 'targetUsage'],
+     ['referenceSearch', 'referenceSearch'],
      ['history', 'history'],
-     ['profiles', 'profiles'],
  ]
      .map(
          ([id, label]) =>
              `<button data-view="${id}" ${activeView === id ? 'aria-current="page"' : ''}>${esc(t(label))}</button>`,
      )
      .join('')}</nav>
- ${activeView === 'dashboard' ? renderDashboard() : activeView === 'findings' ? renderFindings() : activeView === 'targetUsage' ? renderTargetUsage() : activeView === 'history' ? renderHistory() : renderProfiles()}
- ${modalFinding ? renderModal(modalFinding) : targetUsageDetailTarget ? renderTargetUsageDialog() : ''}`;
+ ${activeView === 'findings' ? renderScanSummary() : activeView === 'targetUsage' ? renderTargetUsageActionBar() : activeView === 'referenceSearch' ? renderReferenceSearchActionBar() : renderHistoryActionBar()}
+ ${activeView === 'findings' ? renderFindings() : activeView === 'targetUsage' ? renderTargetUsage() : activeView === 'referenceSearch' ? renderReferenceSearch() : renderHistory()}
+ ${aliasDeletionDialog ? renderAliasDeletionDialog() : modalFinding ? renderModal(modalFinding) : targetUsageDetailTarget ? renderTargetUsageDialog() : ''}`;
     bind();
+    bindFindingsObserver();
     if (focusId) {
         const replacement = document.getElementById(focusId);
         replacement?.focus({ preventScroll: true });
@@ -3319,18 +4824,51 @@ function render(): void {
         }
     }
 }
-function renderDashboard(): string {
-    const r = currentStatus.report;
-    if (!r) {
-        return `<section class="card"><div class="empty">${esc(t('noReport'))}</div></section>`;
+function renderScanSummary(): string {
+    const report = currentStatus.report;
+    const active = currentStatus.running;
+    const summary = active
+        ? `${t('scanning')}${report ? ` · ${date(report.finishedAt)}` : ''}`
+        : report
+          ? `${t('lastScan')}: ${date(report.finishedAt)}`
+          : t('noReport');
+    return `<section class="page-action-bar scan-summary" aria-labelledby="scanSummaryTitle"><div><h2 id="scanSummaryTitle">${esc(t('referenceIssuesTab'))}</h2><p class="muted">${esc(summary)}</p>${currentStatus.lastError ? `<div class="scan-summary-meta"><span class="badge bad">${esc(t('scanError'))}</span></div>` : ''}${active ? `<div class="progress" aria-label="${esc(t('scanning'))}"></div>` : ''}</div><button class="button button-primary" data-action="start" ${active || targetUsageLoading || !selected || errorMessage === t('acl') ? 'disabled' : ''}>${active ? esc(t('scanning')) : esc(t('start'))}</button></section>`;
+}
+function renderIntegrationSummary(report?: ScanReport): string {
+    if (!report) {
+        return '';
     }
-    const limited = r.sources.filter(s => s.coverage !== 'complete').length;
-    const diagnostics = r.sources.flatMap(source =>
-        source.diagnostics.map(diagnostic =>
-            formatCoverageDiagnostic(source.instanceId || source.sourceId, diagnostic),
-        ),
-    );
-    return `${r.coverage !== 'complete' ? `<div class="alert">${esc(t('partial'))}</div>` : ''}<div class="grid"><section class="card"><div class="card-heading"><h3>${esc(t('sources'))}</h3>${coverageBadge(r.coverage)}</div><div class="stats"><div class="stat"><strong>${esc(String(r.count))}</strong><span>${esc(t('issues'))}</span></div><div class="stat"><strong>${esc(String(r.sources.filter(s => s.coverage === 'complete').length))}/${r.sources.length}</strong><span>${esc(t('checked'))}</span></div><div class="stat"><strong>${esc(String(limited))}</strong><span>${esc(t('partialSources'))}</span></div></div><div class="source-list">${r.sources.map(s => `<div class="source" title="${esc(s.instanceId)}"><span class="dot ${s.coverage === 'complete' ? 'good' : s.coverage === 'error' ? 'bad' : 'warn'}" aria-hidden="true"></span><span class="source-name">${esc(s.sourceId)}</span>${coverageBadge(s.coverage)}</div>`).join('')}</div>${diagnostics.length ? `<details class="coverage-details"><summary>${esc(t('coverage'))}</summary><ul>${diagnostics.map(detail => `<li>${esc(detail)}</li>`).join('')}</ul></details>` : ''}</section><section class="card"><div class="card-heading"><h3>${esc(t('recent'))}</h3><button class="button button-quiet" data-view="findings">${esc(t('all'))}</button></div><div class="finding-list">${renderFindingList(items.slice(0, 5))}</div></section></div>`;
+    const counts = integrationStatusCounts(report.sources);
+    const pillCounts = integrationStatusPillCounts(counts);
+    const integrationRows = report.sources
+        .map(source => {
+            const failed = source.coverage !== 'complete';
+            const status = failed ? t('integrationFailed') : t('integrationSucceeded');
+            const coverage =
+                source.coverage === 'partial' ? t('partialCoverage') : source.coverage === 'error' ? t('error') : '';
+            const reason = failed
+                ? source.diagnostics.length
+                    ? source.diagnostics
+                          .map(diagnostic => formatCoverageDiagnostic(source.instanceId || source.sourceId, diagnostic))
+                          .join(' · ')
+                    : t(
+                          source.coverage === 'not-installed'
+                              ? 'notInstalled'
+                              : source.coverage === 'skipped'
+                                ? 'skipped'
+                                : source.coverage === 'partial'
+                                  ? 'partialCoverage'
+                                  : 'error',
+                      )
+                : '';
+            return `<li><div class="integration-status-row"><strong>${esc(source.sourceId)}</strong><span class="badge ${failed ? 'bad' : 'good'}">${esc(status)}${coverage ? ` · ${esc(coverage)}` : ''}</span></div>${source.instanceId ? `<span class="muted integration-instance">${esc(source.instanceId)}</span>` : ''}${reason ? `<p class="integration-reason">${esc(reason)}</p>` : ''}</li>`;
+        })
+        .join('');
+    const summaryLabel = `${t('sources')}: ${pillCounts.succeeded} ${t('integrationSucceeded')}${pillCounts.failed === undefined ? '' : `, ${pillCounts.failed} ${t('integrationFailed')}`}`;
+    return `<div id="integrationSummary" class="integration-summary" tabindex="0" role="group" aria-label="${esc(summaryLabel)}" aria-describedby="integrationStatusDetails"><span class="integration-count-pill" aria-hidden="true"><span class="integration-succeeded">${pillCounts.succeeded} ${esc(t('integrationSucceeded'))}</span>${pillCounts.failed === undefined ? '' : `<span class="integration-failed">${pillCounts.failed} ${esc(t('integrationFailed'))}</span>`}</span><div id="integrationStatusDetails" class="integration-summary-details" role="tooltip"><strong>${esc(t('sources'))}</strong><ul>${integrationRows}</ul></div></div>`;
+}
+function renderTargetUsageActionBar(): string {
+    return `<section class="page-action-bar" aria-labelledby="targetUsageTitle"><div><h2 id="targetUsageTitle">${esc(t('targetUsage'))}</h2><p class="muted">${esc(t('targetUsageIntro'))}</p></div><button class="button button-primary" data-action="targetUsage" ${!selected || currentStatus.running || targetUsageLoading ? 'disabled' : ''}>${esc(targetUsageLoading ? t('targetUsageLoading') : t('targetUsageCheck'))}</button></section>`;
 }
 function targetUsageLocation(location: TargetUsageLocation): string {
     return (
@@ -3353,7 +4891,7 @@ function targetUsageLocation(location: TargetUsageLocation): string {
 function renderTargetUsage(): string {
     const result = targetUsageReport;
     if (!result) {
-        return `<section class="card"><div class="card-heading"><h3>${esc(t('targetUsage'))}</h3><button class="button button-primary" data-action="targetUsage" ${!selected || currentStatus.running || targetUsageLoading ? 'disabled' : ''}>${esc(targetUsageLoading ? t('targetUsageLoading') : t('targetUsageCheck'))}</button></div><p class="muted">${esc(t('targetUsageIntro'))}</p>${currentStatus.running ? `<div class="alert">${esc(t('targetUsageScanRunning'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}${targetUsageLoading ? `<div class="progress" aria-label="${esc(t('targetUsageLoading'))}"></div>` : `<div class="empty">${esc(t('targetUsageAwaiting'))}</div>`}</section>`;
+        return `<section class="card">${currentStatus.running ? `<div class="alert">${esc(t('targetUsageScanRunning'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}${targetUsageLoading ? `<div class="progress" aria-label="${esc(t('targetUsageLoading'))}"></div>` : `<div class="empty">${esc(t('targetUsageAwaiting'))}</div>`}</section>`;
     }
 
     const query = targetUsageQuery.trim().toLowerCase();
@@ -3404,34 +4942,51 @@ function renderTargetUsage(): string {
                             ? t('targetUsageNotReferencedBadge')
                             : t('targetUsageUnknownBadge');
                   const statusClass = item.status === 'used' ? 'good' : 'warn';
-                  return `<button type="button" class="finding-row target-usage-row" data-action="targetUsageDetails" data-target-id="${esc(item.targetId)}" aria-haspopup="dialog"><span class="finding-content"><span class="finding-id">${esc(item.targetId)}</span><span class="finding-location">${esc(item.family === 'alias' ? 'alias.0.*' : '0_userdata.0.*')}</span></span><span class="finding-source">${references || `<span class="finding-instance">—</span>`}${additional ? `<span class="finding-instance">${additional} ${esc(t('targetUsageMoreLocations'))}</span>` : ''}</span><span class="badge finding-outcome ${statusClass}">${esc(statusLabel)}</span></button>`;
+                  const familyName =
+                      item.family === 'alias'
+                          ? 'alias.0.*'
+                          : item.family === 'user-data'
+                            ? '0_userdata.0.*'
+                            : t('targetUsageManualObjects');
+                  return `<button type="button" class="finding-row target-usage-row" data-action="targetUsageDetails" data-target-id="${esc(item.targetId)}" aria-haspopup="dialog"><span class="finding-content"><span class="finding-id">${esc(item.targetId)}</span><span class="finding-location">${esc(familyName)}</span></span><span class="finding-source">${references || `<span class="finding-instance">—</span>`}${additional ? `<span class="finding-instance">${additional} ${esc(t('targetUsageMoreLocations'))}</span>` : ''}</span><span class="badge finding-outcome ${statusClass}">${esc(statusLabel)}</span></button>`;
               })
               .join('')
         : `<div class="empty">${esc(t('targetUsageNoMatches'))}</div>`;
-    const familyDetails = (['alias', 'user-data'] as const)
+    const familyDetails = (['alias', 'user-data', 'custom-data'] as const)
         .map(family => {
             const detail = result.families[family];
-            const name = family === 'alias' ? 'alias.0.*' : '0_userdata.0.*';
+            const name =
+                family === 'alias'
+                    ? 'alias.0.*'
+                    : family === 'user-data'
+                      ? '0_userdata.0.*'
+                      : t('targetUsageManualObjects');
             const diagnostics = detail.diagnostics
-                .map(code => targetUsageFamilyDiagnostic(code, t('targetUsageStateListLimit')))
+                .map(code =>
+                    targetUsageFamilyDiagnostic(
+                        code,
+                        t('targetUsageStateListLimit'),
+                        t('targetUsageObjectScanIncomplete'),
+                    ),
+                )
                 .join(', ');
-            return `<div class="source"><span class="source-name">${esc(name)}</span>${coverageBadge(detail.coverage)}${diagnostics ? `<span class="finding-instance">${esc(diagnostics)}</span>` : ''}</div>`;
+            return `<div class="source target-usage-family"><span class="source-name">${esc(name)}</span>${coverageBadge(detail.coverage)}${diagnostics ? `<span class="finding-instance">${esc(diagnostics)}</span>` : ''}</div>`;
         })
         .join('');
     const sourceDetails = result.sources
         .map(
             source =>
-                `<div class="source target-usage-source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'))).join(', '))}</span>` : ''}</div>`,
+                `<div class="source target-usage-source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'), t('targetUsageUnsupportedTarget'))).join(', '))}</span>` : ''}</div>`,
         )
         .join('');
-    return `<section class="card"><div class="card-heading"><div><h3>${esc(t('targetUsage'))}</h3><p class="muted">${esc(t('targetUsageIntro'))}</p></div><button class="button button-primary" data-action="targetUsage" ${!selected || currentStatus.running || targetUsageLoading ? 'disabled' : ''}>${esc(targetUsageLoading ? t('targetUsageLoading') : t('targetUsageCheck'))}</button></div>${result.coverage !== 'complete' ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}<div class="grid"><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageStates'))}</h3>${coverageBadge(result.coverage)}</div><div class="stats target-usage-stats"><div class="stat"><strong>${counts.used}</strong><span>${esc(t('targetUsageUsed'))}</span></div><div class="stat"><strong>${counts.notReferenced}</strong><span>${esc(t('targetUsageNotReferenced'))}</span></div><div class="stat"><strong>${counts.unknown}</strong><span>${esc(t('targetUsageUnknown'))}</span></div></div><div class="source-list">${familyDetails}</div></section><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageSources'))}</h3><span class="muted">${result.sources.length}</span></div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))}</summary><div class="source-list target-usage-source-list">${sourceDetails || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
+    return `<section class="card">${currentStatus.running ? `<div class="alert">${esc(t('targetUsageScanRunning'))}</div>` : ''}${result.coverage !== 'complete' ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}<div><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageStates'))}</h3>${coverageBadge(result.coverage)}</div><div class="stats target-usage-stats"><div class="stat"><strong>${counts.used}</strong><span>${esc(t('targetUsageUsed'))}</span></div><div class="stat"><strong>${counts.notReferenced}</strong><span>${esc(t('targetUsageNotReferenced'))}</span></div><div class="stat"><strong>${counts.unknown}</strong><span>${esc(t('targetUsageUnknown'))}</span></div></div><div class="source-list target-usage-family-list">${familyDetails}</div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))} · ${result.sources.length}</summary><div class="source-list target-usage-source-list">${sourceDetails || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
         result.diagnostics.filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
             .length
             ? `<ul>${result.diagnostics
                   .filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
                   .map(
                       code =>
-                          `<li>${esc(targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete')))}</li>`,
+                          `<li>${esc(targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'), t('targetUsageUnsupportedTarget')))}</li>`,
                   )
                   .join('')}</ul>`
             : ''
@@ -3454,10 +5009,10 @@ function renderTargetUsageDialog(): string {
     const sources = result?.sources
         .map(
             source =>
-                `<div class="source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'))).join(', '))}</span>` : ''}</div>`,
+                `<div class="source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'), t('targetUsageUnsupportedTarget'))).join(', '))}</span>` : ''}</div>`,
         )
         .join('');
-    return `<div class="modal-backdrop" data-action="targetUsageBackdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="targetUsageDetailTitle"><div class="dialog-header"><div><h2 id="targetUsageDetailTitle">${esc(t('targetUsageReferenceDetails'))}</h2><div class="finding-id">${esc(targetUsageDetailTarget)}</div></div><button class="close" data-action="close" aria-label="${esc(t('close'))}">×</button></div>${result?.coverage !== 'complete' && result ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageDetailLoading ? `<div class="progress" role="status" aria-label="${esc(t('targetUsageLoading'))}"></div>` : ''}${targetUsageDetailError ? `<div class="alert error" role="alert">${esc(targetUsageDetailError)} <button class="button button-quiet" data-action="targetUsageRetry" ${targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('retry'))}</button></div>` : ''}${
+    return `<div class="modal-backdrop" data-action="targetUsageBackdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="targetUsageDetailTitle"><div class="dialog-header target-usage-dialog-header"><div class="target-usage-dialog-heading"><h2 id="targetUsageDetailTitle">${esc(t('targetUsageReferenceDetails'))}</h2><div class="finding-id">${esc(targetUsageDetailTarget)}</div><button type="button" class="button button-primary target-usage-reference-search" data-action="targetUsageReferenceSearch" aria-label="${esc(t('targetUsageReferenceSearch'))}">${esc(t('targetUsageReferenceSearch'))}</button>${(result?.referenceCount ?? targetUsageReport?.items.find(item => item.targetId === targetUsageDetailTarget)?.referenceCount ?? 0) > 0 ? `<button type="button" id="targetUsageGraphToggle" class="target-usage-graph-toggle" data-action="targetUsageGraphToggle" aria-controls="targetUsageGraphPanel" aria-expanded="${targetUsageGraphOpen}">${esc(t(targetUsageGraphOpen ? 'targetUsageGraphHide' : 'targetUsageGraphShow'))}</button>` : ''}</div><button type="button" class="close" data-action="close" aria-label="${esc(t('close'))}">×</button></div>${result?.coverage !== 'complete' && result ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageDetailLoading ? `<div class="progress" role="status" aria-label="${esc(t('targetUsageLoading'))}"></div>` : ''}${targetUsageDetailError ? `<div class="alert error" role="alert">${esc(targetUsageDetailError)} <button class="button button-quiet" data-action="targetUsageRetry" ${targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('retry'))}</button></div>` : ''}${
         result
             ? `<div class="card-heading"><strong>${esc(t('targetUsageReferenceCount'))}: ${count}</strong>${coverageBadge(result.coverage)}</div>${!targetUsageDetailLoading && !references.length && !targetUsageDetailError ? `<div class="empty">${esc(t('targetUsageNoReferences'))}</div>` : `<div class="table-list">${rows}</div>`}<div class="card-heading" style="margin-top:14px"><span class="muted">${esc(t('targetUsagePage'))} ${targetUsageDetailPage + 1}/${pages}</span><div><button class="button button-secondary" data-action="targetUsageReferencePage" data-page="-1" ${targetUsageDetailPage === 0 || targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="targetUsageReferencePage" data-page="1" ${targetUsageDetailPage >= pages - 1 || targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button></div></div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))}</summary><div class="source-list">${sources || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
                   result.diagnostics.filter(
@@ -3467,13 +5022,13 @@ function renderTargetUsageDialog(): string {
                             .filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
                             .map(
                                 code =>
-                                    `<li>${esc(targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete')))}</li>`,
+                                    `<li>${esc(targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'), t('targetUsageUnsupportedTarget')))}</li>`,
                             )
                             .join('')}</ul>`
                       : ''
               }</details>`
             : ''
-    }</section></div>`;
+    }<section id="targetUsageGraphPanel" class="target-usage-graph-panel" aria-live="polite" ${targetUsageGraphOpen ? '' : 'hidden'}>${targetUsageGraphLoading ? `<div class="progress" role="status" aria-label="${esc(t('loading'))}"></div>` : ''}${targetUsageGraphError ? `<div class="alert error" role="alert">${esc(targetUsageGraphError)} <button class="button button-quiet" data-action="targetUsageGraphRetry" ${targetUsageGraphLoading ? 'disabled' : ''}>${esc(t('retry'))}</button></div>` : ''}${!targetUsageGraphLoading && !targetUsageGraphError ? renderTargetUsageGraphPanel() : ''}</section></section></div>`;
 }
 function renderOutcomeFilter(): string {
     const summary = filters.outcomes.length ? filters.outcomes.map(outcomeLabel).join(', ') : t('outcome');
@@ -3486,7 +5041,69 @@ function renderOutcomeFilter(): string {
         </div>
     </div>`;
 }
+function batchFilterKey(): string {
+    return JSON.stringify({
+        query: filters.query,
+        sourceId: filters.sourceId,
+        instanceId: filters.instanceId,
+        outcomes: filters.outcomes,
+        status: filters.status,
+    });
+}
+function clearAliasDeletionSelection(): void {
+    aliasDeletionSelection.clear();
+    aliasDeletionSelectionReportId = currentStatus.report?.id ?? '';
+    aliasDeletionSelectionNotice = '';
+}
+function renderAliasDeletionDialog(): string {
+    if (!aliasDeletionDialog) {
+        return '';
+    }
+    const { preparation } = aliasDeletionDialog;
+    const items = preparation.items
+        .map(item => {
+            const inbound = item.inbound;
+            const references =
+                inbound?.references
+                    .map(reference => {
+                        const location = [reference.location.objectId, reference.location.file, reference.location.path]
+                            .filter(Boolean)
+                            .map(value => (Array.isArray(value) ? JSON.stringify(value) : String(value)))
+                            .join(' · ');
+                        return `<li><code>${esc(reference.sourceId)}${reference.instanceId ? ` (${esc(reference.instanceId)})` : ''}</code> · ${esc(reference.usage)} · ${esc(location || reference.kind)}${reference.inactive ? ` · ${esc(t('inactive'))}` : ''}</li>`;
+                    })
+                    .join('') ?? '';
+            const knownReferences = inbound?.count
+                ? `<p>${esc(t('aliasBatchKnownReferences'))}: ${inbound.count}${inbound.truncated ? '+' : ''}</p><details><summary>${esc(t('aliasBatchKnownReferences'))}</summary><ul>${references}</ul></details>`
+                : `<p>${esc(t('aliasBatchNoReferences'))}</p>`;
+            return `<li class="alias-batch-item"><strong><code>${esc(item.aliasId)}</code></strong><span>→ <code>${esc(item.targetId)}</code></span>${knownReferences}${inbound?.uncertain ? `<p class="muted">${esc(t('partialCoverage'))}</p>` : ''}</li>`;
+        })
+        .join('');
+    const coverageWarning =
+        preparation.inboundCoverage !== 'complete' ||
+        preparation.reportCoverage !== 'complete' ||
+        preparation.inboundDiagnostics.length
+            ? `<div class="alert" role="status">${esc(t('aliasBatchCoverageWarning'))}<ul>${preparation.inboundDiagnostics.map(item => `<li>${esc(item)}</li>`).join('')}</ul></div>`
+            : '';
+    const backup = `<section class="alias-batch-backup"><strong>${esc(preview ? 'Preview: simulated backup' : t('aliasBatchBackupReady'))}</strong><p><code>${esc(preparation.backup.fileName)}</code> · ${preparation.backup.byteLength} bytes</p><details><summary>${esc(t('aliasBatchBackupReady'))}</summary><p>${esc(t('aliasBatchBackupFormat'))}</p><p>${esc(t('aliasBatchBackupRetention'))}</p><p>${esc(t('aliasBatchBackupRestore'))}</p></details><button class="button button-secondary" data-action="downloadAliasDeletionBackup" ${aliasDeletionBusy ? 'disabled' : ''}>${esc(t('aliasBatchBackupDownload'))}</button></section>`;
+    const confirmPhase = aliasDeletionDialog.phase === 'confirm';
+    const results =
+        aliasDeletionDialog.phase === 'result'
+            ? `<h3>${esc(t('aliasBatchResult'))}</h3><ul class="alias-batch-results">${aliasDeletionDialog.result.outcomes
+                  .map(
+                      outcome =>
+                          `<li><span class="badge ${outcome.status === 'deleted' ? 'good' : outcome.status === 'failed' ? 'bad' : 'warn'}">${esc(t(`aliasBatch${outcome.status[0].toUpperCase()}${outcome.status.slice(1)}`))}</span> <code>${esc(outcome.aliasId)}</code> → <code>${esc(outcome.targetId)}</code></li>`,
+                  )
+                  .join(
+                      '',
+                  )}</ul>${aliasDeletionDialog.result.followUpScan ? `<p class="muted">${esc(t('started'))}</p>` : ''}`
+            : `<p class="muted">${esc(t('aliasBatchReviewWarning'))}</p><label class="alias-batch-ack"><input id="aliasBatchRiskAcknowledged" type="checkbox" ${aliasDeletionRiskAcknowledged ? 'checked' : ''}><span>${esc(t('aliasBatchRiskAcknowledgement'))}</span></label>`;
+    const confirmEnabled = confirmPhase && !aliasDeletionBusy && aliasDeletionRiskAcknowledged;
+    return `<div class="modal-backdrop alias-batch-backdrop" data-action="aliasBatchBackdrop"><section class="dialog alias-batch-dialog" role="dialog" aria-modal="true" aria-labelledby="aliasBatchTitle"><div class="dialog-header"><div><h2 id="aliasBatchTitle">${esc(t('aliasBatchTitle'))}</h2></div><button class="close" id="aliasBatchClose" data-action="closeAliasBatch" aria-label="${esc(t('close'))}" ${aliasDeletionBusy ? 'disabled' : ''}>×</button></div><div class="alias-batch-summary"><strong>${preparation.count}</strong> ${esc(t('aliasBatchSelected'))}</div>${coverageWarning}<ol class="alias-batch-items">${items}</ol>${backup}${results}${aliasDeletionError ? `<div class="alert error" role="alert">${esc(aliasDeletionError)}</div>` : ''}<div class="alias-batch-actions">${confirmPhase ? `<button class="button button-danger" data-action="confirmAliasDeletion" ${confirmEnabled ? '' : 'disabled'}>${esc(aliasDeletionBusy ? t('aliasBatchDeleting') : t('aliasBatchConfirm'))}</button>` : ''}<button class="button button-secondary" data-action="closeAliasBatch" ${aliasDeletionBusy ? 'disabled' : ''}>${esc(confirmPhase ? t('cancel') : t('close'))}</button></div></section></div>`;
+}
 function renderFindings(): string {
+    const visibleEligible = items.filter(aliasBatchDeletable);
+    const selectedCount = aliasDeletionSelection.size;
     const sources = [
         ...new Set([...(currentStatus.report?.sources.map(s => s.sourceId) || []), ...items.map(f => f.sourceId)]),
     ];
@@ -3497,11 +5114,19 @@ function renderFindings(): string {
             ),
         ),
     ];
-    return `<section class="card"><div class="card-heading"><h3>${esc(t('findings'))} <span class="muted">(${total})</span></h3><button class="button button-secondary" data-action="export">${esc(t('export'))}</button></div><div class="toolbar"><input class="search" id="query" type="search" placeholder="${esc(t('search'))}" value="${esc(filters.query)}" aria-label="${esc(t('search'))}"><div class="filters"><label class="sr-only" for="filterSource">${esc(t('source'))}</label><select class="control" id="filterSource"><option value="">${esc(t('source'))}</option>${sources.map(s => `<option value="${esc(s)}" ${filters.sourceId === s ? 'selected' : ''}>${esc(sourceLabel(s))}</option>`).join('')}</select><label class="sr-only" for="filterInstance">${esc(t('instance'))}</label><select class="control" id="filterInstance"><option value="">${esc(t('instance'))}</option>${sourceInstances.map(id => `<option value="${esc(id)}" ${filters.instanceId === id ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select>${renderOutcomeFilter()}<label class="sr-only" for="filterStatus">${esc(t('status'))}</label><select class="control" id="filterStatus"><option value="">${esc(t('status'))}</option>${['active', 'inactive', 'stale', 'ignored'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${esc(t(s))}</option>`).join('')}</select></div></div><div class="table-list">${renderFindingList(items)}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${offset >= total ? esc(t('allLoaded')) : `${items.length} / ${total}`}</span>${offset < total ? `<button class="button button-secondary" data-action="more">${esc(t('loadingMore'))}</button>` : ''}</div></section>`;
+    return `<section class="card"><div class="card-heading"><h3>${esc(t('findings'))} <span class="muted">(${total})</span></h3><button class="button button-secondary" data-action="export">${esc(t('export'))}</button></div><div class="toolbar"><input class="search" id="query" type="search" placeholder="${esc(t('search'))}" value="${esc(filters.query)}" aria-label="${esc(t('search'))}"><div class="filters"><label class="sr-only" for="filterSource">${esc(t('source'))}</label><select class="control" id="filterSource"><option value="">${esc(t('source'))}</option>${sources.map(s => `<option value="${esc(s)}" ${filters.sourceId === s ? 'selected' : ''}>${esc(sourceLabel(s))}</option>`).join('')}</select><label class="sr-only" for="filterInstance">${esc(t('instance'))}</label><select class="control" id="filterInstance"><option value="">${esc(t('instance'))}</option>${sourceInstances.map(id => `<option value="${esc(id)}" ${filters.instanceId === id ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select>${renderOutcomeFilter()}<label class="sr-only" for="filterStatus">${esc(t('status'))}</label><select class="control" id="filterStatus"><option value="">${esc(t('status'))}</option>${['active', 'inactive', 'stale', 'ignored'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${esc(t(s))}</option>`).join('')}</select></div></div><div class="alias-batch-toolbar"><p class="alias-batch-instruction">${esc(t('aliasBatchSelectHint'))}</p><span class="muted">${esc(t('aliasBatchSelected'))}: ${selectedCount} / 25</span><button class="button button-secondary alias-batch-selection-action" data-action="selectVisibleAliasFindings" ${!visibleEligible.length || currentStatus.running ? 'disabled' : ''}>${esc(t('aliasBatchSelectVisible'))} (${visibleEligible.length})</button><button class="button button-secondary alias-batch-selection-action" data-action="selectFilteredAliasFindings" ${!currentStatus.report || currentStatus.running ? 'disabled' : ''}>${esc(t('aliasBatchSelectAll'))}</button><button class="button button-quiet alias-batch-selection-action" data-action="clearAliasDeletionSelection" ${!selectedCount ? 'disabled' : ''}>${esc(t('aliasBatchClear'))}</button><button class="button button-danger" data-action="prepareAliasDeletion" ${!selectedCount || currentStatus.running || aliasDeletionBusy ? 'disabled' : ''}>${esc(aliasDeletionBusy ? t('loading') : t('aliasBatchPrepare'))}</button></div>${aliasDeletionSelectionNotice ? `<div class="alert" role="status">${esc(aliasDeletionSelectionNotice)}</div>` : ''}<div class="table-list">${renderFindingList(items)}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${offset >= total ? esc(t('allLoaded')) : `${items.length} / ${total}`}</span>${offset < total ? `<button class="button button-secondary" id="findingsLoadMore" data-action="more">${esc(t('loadingMore'))}</button>` : ''}</div></section>`;
 }
 function renderFindingList(list: Finding[]): string {
     if (!list.length) {
-        return `<div class="empty">${esc(activeView === 'dashboard' && currentStatus.report ? t('noFindings') : t('empty'))}</div>`;
+        const hasNoReportFindings =
+            activeView === 'findings' &&
+            currentStatus.report?.count === 0 &&
+            !filters.query &&
+            !filters.sourceId &&
+            !filters.instanceId &&
+            !filters.outcomes.length &&
+            !filters.status;
+        return `<div class="empty">${esc(hasNoReportFindings ? t('noFindings') : t('empty'))}</div>`;
     }
     return list
         .map(f => {
@@ -3509,14 +5134,26 @@ function renderFindingList(list: Finding[]): string {
             const source = findingSource(f);
             const instance = f.kind === 'enum-member' ? '' : f.instanceId.replace(/^system\.adapter\./u, '');
             const severity = f.outcome === 'missing' || f.outcome === 'invalid' ? 'bad' : 'warn';
+            const unconfiguredAlias = f.kind === 'alias-target-unconfigured';
             const outcome = `${findingLabel(f)}${f.ignored ? ` · ${t('ignored')}` : ''}`;
-            return `<button class="finding-row" data-finding="${esc(f.key)}" aria-label="${esc(t('openFinding'))}: ${esc(name)} · ${esc(source)}${instance ? ` · ${esc(instance)}` : ''}${name !== outcome ? ` · ${esc(outcome)}` : ''}">
+            const selectable = activeView === 'findings' && aliasBatchDeletable(f);
+            const checked = aliasDeletionSelection.has(f.key);
+            const checkbox = selectable
+                ? `<label class="alias-batch-checkbox" aria-label="${esc(t('aliasBatchSelectVisible'))}: ${esc(name)}"><input id="alias-batch-finding-${esc(f.key)}" type="checkbox" data-action="toggleAliasDeletionFinding" data-finding-key="${esc(f.key)}" ${checked ? 'checked' : ''} ${!checked && aliasDeletionSelection.size >= 25 ? 'disabled' : ''}><span class="sr-only">${esc(t('aliasBatchSelectVisible'))}</span></label>`
+                : activeView === 'findings'
+                  ? '<span class="alias-batch-checkbox-placeholder" aria-hidden="true"></span>'
+                  : '';
+            const row = `<button class="finding-row${unconfiguredAlias ? ' finding-row-alias-unconfigured' : ''}" data-finding="${esc(f.key)}" aria-label="${esc(t('openFinding'))}: ${esc(name)} · ${esc(source)}${instance ? ` · ${esc(instance)}` : ''}${name !== outcome ? ` · ${esc(outcome)}` : ''}">
             <span class="finding-content"><span class="finding-id">${esc(name)}</span><span class="finding-location">${esc(where(f))}</span></span>
             <span class="finding-source"><span class="finding-source-label">${esc(t('sourceName'))}</span><strong>${esc(source)}</strong>${instance && instance !== source ? `<span class="finding-instance">${esc(instance)}</span>` : ''}</span>
-            <span class="badge finding-outcome ${severity}">${esc(outcome)}</span>
+            <span class="badge finding-outcome ${severity}${unconfiguredAlias ? ' alias-without-target' : ''}">${esc(outcome)}</span>
         </button>`;
+            return activeView === 'findings' ? `<div class="finding-select-row">${checkbox}${row}</div>` : row;
         })
         .join('');
+}
+function renderHistoryActionBar(): string {
+    return `<section class="page-action-bar" aria-labelledby="historyTitle"><div><h2 id="historyTitle">${esc(t('history'))}</h2><p class="muted">${esc(t('historyIntro'))}</p></div></section>`;
 }
 function renderHistory(): string {
     const rows = historyRows.map(report => {
@@ -3527,31 +5164,38 @@ function renderHistory(): string {
         const seconds = ((report.finishedAt - report.startedAt) / 1000).toFixed(1);
         return `<div class="history-row"><div><strong>${esc(date(report.finishedAt))}</strong><div class="muted">${report.count} ${esc(t('found'))} · ${delta} · ${esc(seconds)}${esc(t('durationSeconds'))}</div></div><div>${coverageBadge(report.coverage)}</div></div>`;
     });
-    return `<section class="card"><div class="card-heading"><h3>${esc(t('history'))}</h3></div>${rows.length ? rows.join('') : `<div class="empty">${esc(t('historyEmpty'))}</div>`}</section>`;
-}
-function renderProfiles(): string {
-    const listed = (ids: string[], empty: string): string =>
-        ids.length
-            ? ids
-                  .map(
-                      id =>
-                          `<div class="profile-row"><span>${esc(id)}</span><span class="badge good">${esc(t('enabled'))}</span></div>`,
-                  )
-                  .join('')
-            : `<div class="muted">${esc(empty)}</div>`;
-    return `<section class="card"><div class="card-heading"><h3>${esc(t('profiles'))}</h3><label class="button button-secondary" for="profileFile">${esc(t('profileImport'))}</label><input class="sr-only" id="profileFile" type="file" accept="application/json,.json"></div><h4>${esc(t('builtIn'))}</h4>${listed(sourceProfiles.builtIn, t('profilesEmpty'))}<h4>${esc(t('automatic'))}</h4>${listed(sourceProfiles.automatic, t('automaticProfilesEmpty'))}<h4>${esc(t('custom'))}</h4>${sourceProfiles.custom.length ? sourceProfiles.custom.map(entry => `<div class="profile-row"><div><strong>${esc(entry.profile.id)}</strong><div class="muted">${esc(t('enabled'))}: ${esc(entry.enabled ? t('enabled') : t('disabled'))}</div></div><div><button class="button button-quiet" data-profile="${esc(entry.profile.id)}" data-enabled="${!entry.enabled}">${esc(entry.enabled ? t('disabled') : t('enabled'))}</button><button class="button button-quiet" data-export-profile="${esc(entry.profile.id)}">${esc(t('exportProfile'))}</button><button class="button button-quiet" data-remove-profile="${esc(entry.profile.id)}">×</button></div></div>`).join('') : `<div class="empty">${esc(t('profilesEmpty'))}</div>`}</section>`;
+    const options = (selectedId: string): string =>
+        historyRows
+            .map(
+                report =>
+                    `<option value="${esc(report.id)}" ${selectedId === report.id ? 'selected' : ''}>${esc(date(report.finishedAt))} · ${report.count}</option>`,
+            )
+            .join('');
+    const changes =
+        historyComparison?.changes
+            .slice(0, 200)
+            .map(change => {
+                const label =
+                    change.status === 'new'
+                        ? t('new')
+                        : change.status === 'resolved'
+                          ? t('resolved')
+                          : change.status === 'unchanged'
+                            ? t('historyUnchanged')
+                            : t('historyNotVerifiable');
+                const target = change.targetId
+                    ? `<button class="button button-quiet" data-action="historyChangeTarget" data-target-id="${esc(change.targetId)}">${esc(change.targetId)}</button>`
+                    : `<span class="code">${esc(change.key)}</span>`;
+                return `<div class="history-change"><span class="badge ${change.status === 'new' ? 'bad' : change.status === 'resolved' ? 'good' : 'warn'}">${esc(label)}</span>${target}<span class="muted">${esc(change.sourceId ?? '')}</span></div>`;
+            })
+            .join('') ?? '';
+    const comparison = historyComparison
+        ? `<div class="history-comparison-result"><div class="stats"><div class="stat"><strong>${historyComparison.counts.new}</strong><span>${esc(t('new'))}</span></div><div class="stat"><strong>${historyComparison.counts.resolved}</strong><span>${esc(t('resolved'))}</span></div><div class="stat"><strong>${historyComparison.counts.unchanged}</strong><span>${esc(t('historyUnchanged'))}</span></div><div class="stat"><strong>${historyComparison.counts['not-verifiable']}</strong><span>${esc(t('historyNotVerifiable'))}</span></div></div>${!historyComparison.coverageComparable || !historyComparison.historyDataAvailable || historyComparison.truncated ? `<div class="alert" role="status">${esc(t('historyNotVerifiable'))}</div>` : ''}<div class="history-change-list">${changes || `<div class="empty">${esc(t('historyEmpty'))}</div>`}</div>${historyComparison.changes.length > 200 ? `<p class="muted">${esc(t('partialCoverage'))} · ${historyComparison.changes.length - 200}</p>` : ''}</div>`
+        : '';
+    return `<section class="card">${rows.length ? rows.join('') : `<div class="empty">${esc(t('historyEmpty'))}</div>`}<section class="history-compare"><div class="card-heading"><h3>${esc(t('historyCompare'))}</h3></div><div class="history-compare-controls"><label><span>${esc(t('historyCompareFrom'))}</span><select class="control" id="historyCompareFrom">${options(historyCompareFrom)}</select></label><label><span>${esc(t('historyCompareTo'))}</span><select class="control" id="historyCompareTo">${options(historyCompareTo)}</select></label><button class="button button-secondary" data-action="compareScans" ${historyRows.length < 2 || historyCompareLoading ? 'disabled' : ''}>${esc(historyCompareLoading ? t('loading') : t('historyCompareRun'))}</button></div>${historyCompareError ? `<div class="alert error" role="alert">${esc(historyCompareError)}</div>` : ''}${historyComparison ? `<p class="muted">${esc(date(historyComparison.fromFinishedAt))} → ${esc(date(historyComparison.toFinishedAt))}</p>${comparison}` : ''}</section></section>`;
 }
 function sourceLineAvailable(f: Finding): boolean {
-    return (
-        f.sourceId === 'javascript' &&
-        (f.outcome === 'missing' ||
-            f.outcome === 'dynamic' ||
-            (f.outcome === 'invalid' && f.kind === 'javascript-target-unconfigured')) &&
-        !f.stale &&
-        typeof f.location.objectId === 'string' &&
-        Number.isSafeInteger(f.location.line) &&
-        f.location.line! > 0
-    );
+    return !!javascriptSourceLineLocation(f);
 }
 function renderSourceLine(f: Finding): string {
     if (!sourceLineAvailable(f)) {
@@ -3567,6 +5211,40 @@ function renderSourceLine(f: Finding): string {
         <button class="button button-secondary" id="sourceLineButton" data-action="sourceLine" ${loading ? 'disabled' : ''}>${esc(loading ? t('sourceLineLoading') : result?.data ? t('sourceLineReload') : t('sourceLine'))}</button>
     </section>`;
 }
+async function loadSourceLine(finding: Finding): Promise<void> {
+    if (!sourceLineAvailable(finding)) {
+        return;
+    }
+    const instance = selected;
+    const reportId = currentStatus.report?.id;
+    const revision = ++sourceLineRevision;
+    sourceLineLoadingKey = finding.key;
+    sourceLineResult = undefined;
+    render();
+    if (!reportId) {
+        sourceLineLoadingKey = '';
+        sourceLineResult = { key: finding.key, failed: true };
+        render();
+        return;
+    }
+    try {
+        const data = await send<SourceLineResponse>('javascriptSourceLine', { key: finding.key, reportId });
+        if (revision === sourceLineRevision && instance === selected && modalFinding?.key === finding.key) {
+            sourceLineResult = { key: finding.key, data };
+        }
+    } catch {
+        if (revision === sourceLineRevision && instance === selected && modalFinding?.key === finding.key) {
+            sourceLineResult = { key: finding.key, failed: true };
+        }
+    } finally {
+        if (revision === sourceLineRevision) {
+            sourceLineLoadingKey = '';
+            if (modalFinding?.key === finding.key) {
+                render();
+            }
+        }
+    }
+}
 function renderModal(f: Finding): string {
     const loc = f.location;
     const guidance = findingGuidance(f);
@@ -3577,12 +5255,12 @@ function renderModal(f: Finding): string {
         findingActionKey(f) === 'removeEnumMember' && enumMemberRemovable(f) && !!enumMemberDetails(f);
     const location =
         [
-            locationLabel(loc),
+            findingLocationLabel(f),
             loc.project,
             loc.view,
             loc.widget,
             loc.file,
-            loc.objectId,
+            findingObjectLocation(f),
             loc.line && `line ${loc.line}${loc.column ? `:${loc.column}` : ''}`,
             loc.path && JSON.stringify(loc.path),
         ]
@@ -3615,12 +5293,13 @@ function renderModal(f: Finding): string {
     const actionGroups = `<div class="finding-action-groups">${actionGroup('findingPrimaryActions', primaryActions)}${actionGroup('findingOtherActions', otherActions)}${actionGroup('findingIgnoreActions', ignoreActions)}${actionGroup('findingDestructiveActions', destructiveActions, 'finding-action-group-destructive')}</div>`;
     return `<div class="modal-backdrop" data-action="backdrop">
         <section class="dialog finding-dialog" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
-            <div class="dialog-header">
-                <div><div class="badge ${f.outcome === 'missing' ? 'bad' : 'warn'}">${esc(findingLabel(f))}</div><h2 id="detailTitle" style="margin-top:10px">${esc(t('details'))}</h2></div>
+            <div class="dialog-header finding-dialog-header">
+                <h2 id="detailTitle">${esc(t('details'))}</h2>
+                <div class="badge finding-dialog-status ${f.outcome === 'missing' ? 'bad' : 'warn'}">${esc(findingLabel(f))}</div>
                 <button class="close" data-action="close" aria-label="${esc(t('close'))}">×</button>
             </div>
             <details class="finding-guidance-disclosure">
-                <summary class="button button-secondary">${esc(t('guidanceToggle'))}</summary>
+                <summary>${esc(t('guidanceToggle'))}</summary>
                 <section class="finding-guidance" aria-labelledby="meaningTitle">
                     <div><h3 id="meaningTitle">${esc(t('meaningTitle'))}</h3><p>${esc(guidance.meaning)}</p></div>
                     <div><h3 id="actionTitle">${esc(t('actionTitle'))}</h3><p>${esc(guidance.action)}</p></div>
@@ -3655,14 +5334,139 @@ function bind(): void {
             if (activeView === 'history') {
                 void loadHistory();
             }
-            if (activeView === 'profiles') {
-                void loadProfiles();
+            if (activeView === 'referenceSearch') {
+                scheduleReferenceSuggestions();
             }
         }),
     );
     app.querySelectorAll<HTMLElement>('[data-action]').forEach(el =>
         el.addEventListener('click', event => void action(el.dataset.action!, el, event as MouseEvent)),
     );
+    app.querySelector<HTMLInputElement>('#aliasBatchRiskAcknowledged')?.addEventListener('change', event => {
+        aliasDeletionRiskAcknowledged = (event.target as HTMLInputElement).checked;
+        const button = app.querySelector<HTMLButtonElement>('[data-action="confirmAliasDeletion"]');
+        if (button && aliasDeletionDialog?.phase === 'confirm') {
+            button.disabled = aliasDeletionBusy || !aliasDeletionRiskAcknowledged;
+        }
+    });
+    const graphViewport = app.querySelector<HTMLElement>('.dependency-graph-scroll');
+    graphViewport?.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || (event.target instanceof Element && event.target.closest('[data-reference-node]'))) {
+            return;
+        }
+        referenceGraphPan = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            scrollLeft: graphViewport.scrollLeft,
+            scrollTop: graphViewport.scrollTop,
+        };
+        graphViewport.setPointerCapture(event.pointerId);
+        graphViewport.classList.add('panning');
+        event.preventDefault();
+    });
+    graphViewport?.addEventListener('pointermove', event => {
+        const pan = referenceGraphPan;
+        if (!pan || pan.pointerId !== event.pointerId) {
+            return;
+        }
+        graphViewport.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX);
+        graphViewport.scrollTop = pan.scrollTop - (event.clientY - pan.startY);
+    });
+    const stopGraphPan = (event: PointerEvent): void => {
+        if (referenceGraphPan?.pointerId !== event.pointerId) {
+            return;
+        }
+        if (graphViewport?.hasPointerCapture(event.pointerId)) {
+            graphViewport.releasePointerCapture(event.pointerId);
+        }
+        graphViewport?.classList.remove('panning');
+        referenceGraphPan = undefined;
+    };
+    graphViewport?.addEventListener('pointerup', stopGraphPan);
+    graphViewport?.addEventListener('pointercancel', stopGraphPan);
+    app.querySelectorAll<SVGGElement>('[data-reference-node]').forEach(node => {
+        node.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || !node.ownerSVGElement) {
+                return;
+            }
+            const svg = node.ownerSVGElement;
+            const matrix = svg.getScreenCTM();
+            if (!matrix) {
+                return;
+            }
+            const point = svg.createSVGPoint();
+            point.x = event.clientX;
+            point.y = event.clientY;
+            const local = point.matrixTransform(matrix.inverse());
+            const x = Number(node.dataset.x);
+            const y = Number(node.dataset.y);
+            referenceNodeDrag = {
+                nodeId: node.dataset.referenceNode!,
+                element: node,
+                pointerId: event.pointerId,
+                offsetX: local.x - x,
+                offsetY: local.y - y,
+                moved: false,
+            };
+            node.setPointerCapture(event.pointerId);
+        });
+        node.addEventListener('pointermove', event => {
+            const drag = referenceNodeDrag;
+            const svg = node.ownerSVGElement;
+            const matrix = svg?.getScreenCTM();
+            if (!drag || drag.element !== node || drag.pointerId !== event.pointerId || !svg || !matrix) {
+                return;
+            }
+            const point = svg.createSVGPoint();
+            point.x = event.clientX;
+            point.y = event.clientY;
+            const local = point.matrixTransform(matrix.inverse());
+            const side = Number(node.dataset.side);
+            const x = clampReferenceNodeX(local.x - drag.offsetX, side);
+            const y = Math.max(
+                0,
+                Math.min(svg.viewBox.baseVal.height - REFERENCE_GRAPH_NODE_HEIGHT, local.y - drag.offsetY),
+            );
+            drag.moved ||= Math.abs(x - Number(node.dataset.x)) > 1 || Math.abs(y - Number(node.dataset.y)) > 1;
+            node.dataset.x = `${x}`;
+            node.dataset.y = `${y}`;
+            node.setAttribute('transform', `translate(${x} ${y})`);
+            referenceNodePositions.set(drag.nodeId, { x, y });
+            moveReferenceEdges(drag.nodeId, x, y, side);
+        });
+        node.addEventListener('pointerup', event => {
+            const drag = referenceNodeDrag;
+            if (!drag || drag.element !== node || drag.pointerId !== event.pointerId) {
+                return;
+            }
+            if (node.hasPointerCapture(event.pointerId)) {
+                node.releasePointerCapture(event.pointerId);
+            }
+            referenceNodeDrag = undefined;
+            if (drag.moved) {
+                focusReferenceNode(drag.nodeId);
+            }
+        });
+        node.addEventListener('pointercancel', () => {
+            if (referenceNodeDrag?.element === node) {
+                referenceNodeDrag = undefined;
+            }
+        });
+        node.addEventListener('mouseenter', () => highlightReferenceNode(node.dataset.referenceNode));
+        node.addEventListener('mouseleave', () =>
+            highlightReferenceNode(document.activeElement === node ? node.dataset.referenceNode : ''),
+        );
+        node.addEventListener('focus', () => highlightReferenceNode(node.dataset.referenceNode));
+        node.addEventListener('blur', () => highlightReferenceNode());
+        node.addEventListener('click', () => focusReferenceNode(node.dataset.referenceNode!));
+        node.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                focusReferenceNode(node.dataset.referenceNode!);
+            }
+        });
+    });
     app.querySelectorAll<HTMLElement>('[data-finding]').forEach(el =>
         el.addEventListener('click', () => {
             modalOpener = el;
@@ -3676,44 +5480,12 @@ function bind(): void {
             enumMemberNotice = '';
             aliasObjectStatus = '';
             render();
+            if (modalFinding) {
+                void loadSourceLine(modalFinding);
+            }
             app.querySelector<HTMLButtonElement>('.close')?.focus();
         }),
     );
-    app.querySelector<HTMLSelectElement>('#instanceSelect')?.addEventListener('change', e => {
-        selected = (e.target as HTMLSelectElement).value;
-        targetUsageRevision++;
-        targetUsageReport = undefined;
-        targetUsageLoading = false;
-        targetUsageError = '';
-        targetUsagePage = 0;
-        targetUsageQuery = '';
-        targetUsageStatus = 'review';
-        targetUsageDetailRevision++;
-        targetUsageDetailTarget = '';
-        targetUsageDetailPage = 0;
-        targetUsageDetailResponse = undefined;
-        targetUsageDetailLoading = false;
-        targetUsageDetailError = '';
-        targetUsageDetailOpener = null;
-        modalFinding = undefined;
-        modalOpener = null;
-        aliasRepairStatus = '';
-        aliasRepairNotice = '';
-        enumMemberStatus = '';
-        enumMemberNotice = '';
-        aliasObjectStatus = '';
-        aliasObjectNotice = '';
-        requestRevision++;
-        if (statusTimer) {
-            clearTimeout(statusTimer);
-        }
-        items = [];
-        offset = total = 0;
-        currentStatus = { running: false };
-        errorMessage = '';
-        render();
-        void refresh();
-    });
     app.querySelector<HTMLInputElement>('#query')?.addEventListener('input', e => {
         filters.query = (e.target as HTMLInputElement).value;
         debounceFindings();
@@ -3725,6 +5497,7 @@ function bind(): void {
     ] as const) {
         app.querySelector<HTMLSelectElement>(`#${id}`)?.addEventListener('change', e => {
             filters[key] = (e.target as HTMLSelectElement).value;
+            clearAliasDeletionSelection();
             void loadFindings(true);
         });
     }
@@ -3741,6 +5514,7 @@ function bind(): void {
                 selectedOutcomes.delete(outcome);
             }
             filters.outcomes = OUTCOMES.filter(value => selectedOutcomes.has(value));
+            clearAliasDeletionSelection();
             void loadFindings(true);
         }),
     );
@@ -3758,19 +5532,62 @@ function bind(): void {
         targetUsagePage = 0;
         render();
     });
-    app.querySelector<HTMLInputElement>('#profileFile')?.addEventListener(
-        'change',
-        e => void importFile((e.target as HTMLInputElement).files?.[0]),
-    );
-    app.querySelectorAll<HTMLElement>('[data-profile]').forEach(el =>
-        el.addEventListener('click', () => void setProfile(el.dataset.profile!, el.dataset.enabled === 'true')),
-    );
-    app.querySelectorAll<HTMLElement>('[data-remove-profile]').forEach(el =>
-        el.addEventListener('click', () => void removeProfile(el.dataset.removeProfile!)),
-    );
-    app.querySelectorAll<HTMLElement>('[data-export-profile]').forEach(el =>
-        el.addEventListener('click', () => exportProfile(el.dataset.exportProfile!)),
-    );
+    app.querySelector<HTMLInputElement>('#referenceTarget')?.addEventListener('input', event => {
+        referenceTargetQuery = (event.target as HTMLInputElement).value;
+        referencePickerError = '';
+        referenceSearchRevision++;
+        referenceSearchResult = undefined;
+        referenceSearchError = '';
+        referenceSelectedNode = '';
+        referenceSelectedHit = '';
+        referenceBackStack.length = 0;
+        referenceForwardStack.length = 0;
+        scheduleReferenceSuggestions();
+        render();
+    });
+    app.querySelector<HTMLInputElement>('#referenceTarget')?.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !referenceSearchLoading) {
+            void loadReferenceSearch();
+        }
+    });
+    app.querySelector<HTMLSelectElement>('#referenceObjectType')?.addEventListener('change', event => {
+        referenceObjectType = (event.target as HTMLSelectElement).value;
+        scheduleReferenceSuggestions();
+    });
+    app.querySelector<HTMLSelectElement>('#referenceSourceFilter')?.addEventListener('change', event => {
+        referenceSourceFilter = (event.target as HTMLSelectElement).value;
+        referenceSearchResult = undefined;
+        referenceSearchError = '';
+        render();
+    });
+    app.querySelector<HTMLSelectElement>('#referenceUsageFilter')?.addEventListener('change', event => {
+        referenceUsageFilter = (event.target as HTMLSelectElement).value;
+        referenceSearchResult = undefined;
+        referenceSearchError = '';
+        render();
+    });
+    app.querySelector<HTMLInputElement>('#referenceResultQuery')?.addEventListener('input', event => {
+        referenceResultQuery = (event.target as HTMLInputElement).value;
+        scheduleReferencePage();
+        render();
+    });
+    app.querySelector<HTMLSelectElement>('#referenceSort')?.addEventListener('change', event => {
+        referenceSort = (event.target as HTMLSelectElement).value;
+        scheduleReferencePage();
+        render();
+    });
+    app.querySelector<HTMLSelectElement>('#historyCompareFrom')?.addEventListener('change', event => {
+        historyCompareFrom = (event.target as HTMLSelectElement).value;
+        historyComparison = undefined;
+        historyCompareError = '';
+        render();
+    });
+    app.querySelector<HTMLSelectElement>('#historyCompareTo')?.addEventListener('change', event => {
+        historyCompareTo = (event.target as HTMLSelectElement).value;
+        historyComparison = undefined;
+        historyCompareError = '';
+        render();
+    });
 }
 document.addEventListener('click', event => {
     const insideFilter = event
@@ -4073,6 +5890,60 @@ async function openAliasPicker(finding: Finding): Promise<void> {
     }
 }
 let searchTimer: number | undefined;
+async function loadTargetUsageGraph(): Promise<void> {
+    const targetId = targetUsageDetailTarget;
+    const instance = selected;
+    if (!targetId || !targetUsageGraphOpen) {
+        return;
+    }
+    const revision = ++targetUsageGraphRevision;
+    targetUsageGraphLoading = true;
+    targetUsageGraphError = '';
+    render();
+    try {
+        const result = await send<ReferenceSearchResult>('searchReferences', {
+            targetId,
+            limit: REFERENCE_PAGE_SIZE,
+        });
+        if (
+            revision !== targetUsageGraphRevision ||
+            instance !== selected ||
+            targetId !== targetUsageDetailTarget ||
+            !targetUsageGraphOpen
+        ) {
+            return;
+        }
+        targetUsageGraphResult = result;
+    } catch (error) {
+        if (
+            revision !== targetUsageGraphRevision ||
+            instance !== selected ||
+            targetId !== targetUsageDetailTarget ||
+            !targetUsageGraphOpen
+        ) {
+            return;
+        }
+        const message = error instanceof Error ? error.message : '';
+        targetUsageGraphError =
+            message === 'scan-running' || message === 'usage-running'
+                ? t('targetUsageScanRunning')
+                : message === 'forbidden'
+                  ? t('acl')
+                  : message === 'offline'
+                    ? t('offline')
+                    : t('failed');
+    } finally {
+        if (
+            revision === targetUsageGraphRevision &&
+            instance === selected &&
+            targetId === targetUsageDetailTarget &&
+            targetUsageGraphOpen
+        ) {
+            targetUsageGraphLoading = false;
+            render();
+        }
+    }
+}
 async function loadTargetUsageReferences(page: number): Promise<void> {
     const targetId = targetUsageDetailTarget;
     const instance = selected;
@@ -4120,8 +5991,17 @@ async function loadTargetUsageReferences(page: number): Promise<void> {
         }
     }
 }
+function resetTargetUsageGraph(): void {
+    targetUsageGraphRevision++;
+    targetUsageGraphOpen = false;
+    targetUsageGraphResult = undefined;
+    targetUsageGraphZoom = 1;
+    targetUsageGraphLoading = false;
+    targetUsageGraphError = '';
+}
 function closeTargetUsageDialog(): void {
     const targetId = targetUsageDetailTarget;
+    resetTargetUsageGraph();
     targetUsageDetailRevision++;
     targetUsageDetailTarget = '';
     targetUsageDetailPage = 0;
@@ -4140,14 +6020,352 @@ function closeTargetUsageDialog(): void {
 }
 function debounceFindings(): void {
     clearTimeout(searchTimer);
+    clearAliasDeletionSelection();
     searchTimer = window.setTimeout(() => void loadFindings(true), 280);
 }
+async function prepareAliasDeletionBatch(): Promise<void> {
+    const reportId = currentStatus.report?.id;
+    const instance = selected;
+    const filterKey = batchFilterKey();
+    const keys = [...aliasDeletionSelection];
+    if (!reportId || !keys.length || keys.length > 25 || currentStatus.running) {
+        return;
+    }
+    aliasDeletionBusy = true;
+    aliasDeletionError = '';
+    render();
+    try {
+        const preparation = await send<AliasDeletionBatchPreparation>('prepareAliasDeletion', { reportId, keys });
+        if (!validAliasDeletionPreparation(preparation, reportId, keys)) {
+            if (typeof preparation?.preparationId === 'string') {
+                await send('cancelAliasDeletion', { preparationId: preparation.preparationId }).catch(() => undefined);
+            }
+            throw new Error('Invalid preparation response');
+        }
+        if (
+            selected !== instance ||
+            currentStatus.report?.id !== reportId ||
+            currentStatus.running ||
+            batchFilterKey() !== filterKey ||
+            keys.length !== aliasDeletionSelection.size ||
+            keys.some(key => !aliasDeletionSelection.has(key))
+        ) {
+            await send('cancelAliasDeletion', { preparationId: preparation.preparationId }).catch(() => undefined);
+            return;
+        }
+        aliasDeletionDialog = { phase: 'confirm', preparation };
+        aliasDeletionRiskAcknowledged = false;
+        aliasDeletionSelectionReportId = reportId;
+        aliasDeletionBusy = false;
+        render();
+        app.querySelector<HTMLButtonElement>('#aliasBatchClose')?.focus();
+    } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        aliasDeletionSelectionNotice =
+            message === 'forbidden'
+                ? t('aliasObjectForbidden')
+                : message === 'offline'
+                  ? t('offline')
+                  : t('aliasBatchError');
+    } finally {
+        aliasDeletionBusy = false;
+        render();
+    }
+}
+async function confirmAliasDeletionBatch(): Promise<void> {
+    if (!aliasDeletionDialog || aliasDeletionDialog.phase !== 'confirm' || aliasDeletionBusy) {
+        return;
+    }
+    const { preparation } = aliasDeletionDialog;
+    const instance = selected;
+    if (!aliasDeletionRiskAcknowledged || currentStatus.report?.id !== preparation.reportId) {
+        return;
+    }
+    aliasDeletionBusy = true;
+    aliasDeletionError = '';
+    render();
+    try {
+        const result = await send<AliasDeletionBatchResult>('confirmAliasDeletion', {
+            preparationId: preparation.preparationId,
+            confirmedCount: preparation.count,
+            riskAcknowledged: true,
+        });
+        if (selected !== instance || currentStatus.report?.id !== preparation.reportId) {
+            return;
+        }
+        aliasDeletionDialog = { phase: 'result', preparation, result };
+        aliasDeletionSelection.clear();
+        aliasDeletionSelectionNotice = '';
+        aliasDeletionRiskAcknowledged = false;
+        render();
+        await refresh();
+    } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        aliasDeletionSelectionNotice =
+            message === 'forbidden'
+                ? t('aliasObjectForbidden')
+                : message === 'offline'
+                  ? t('offline')
+                  : t('aliasBatchError');
+        aliasDeletionDialog = undefined;
+        aliasDeletionRiskAcknowledged = false;
+        render();
+    } finally {
+        aliasDeletionBusy = false;
+        render();
+    }
+}
+async function downloadAliasDeletionBackup(): Promise<void> {
+    const preparation = aliasDeletionDialog?.preparation;
+    if (!preparation || !preparation.backup.ready) {
+        return;
+    }
+    aliasDeletionBusy = true;
+    aliasDeletionError = '';
+    render();
+    try {
+        const backup = await send<{ fileName: string; contents: string }>('downloadAliasDeletionBackup', {
+            backupId: preparation.backup.backupId,
+        });
+        if (!/^alias-deletion-[a-f0-9-]{36}\.json$/u.test(backup.fileName)) {
+            throw new Error('Invalid backup filename');
+        }
+        const url = URL.createObjectURL(new Blob([backup.contents], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = backup.fileName;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        aliasDeletionError =
+            message === 'forbidden'
+                ? t('aliasObjectForbidden')
+                : message === 'offline'
+                  ? t('offline')
+                  : t('aliasBatchError');
+    } finally {
+        aliasDeletionBusy = false;
+        render();
+    }
+}
+async function closeAliasDeletionBatch(): Promise<void> {
+    const dialog = aliasDeletionDialog;
+    aliasDeletionDialog = undefined;
+    aliasDeletionRiskAcknowledged = false;
+    aliasDeletionError = '';
+    if (dialog?.phase === 'confirm') {
+        await send('cancelAliasDeletion', { preparationId: dialog.preparation.preparationId }).catch(() => undefined);
+    }
+    render();
+}
 async function action(name: string, el: HTMLElement, event: MouseEvent): Promise<void> {
+    if (name === 'referenceBrowse') {
+        referencePickerError = '';
+        if (!connection) {
+            referencePickerError = t('referencePickerUnavailable');
+            render();
+            return;
+        }
+        try {
+            openAdminObjectPicker({
+                connection,
+                currentId: referenceTargetQuery.trim(),
+                dialogName: 'refcheck-reference-search',
+                lang,
+                title: t('referenceSearchBrowse'),
+                types: REFERENCE_PICKER_TYPES,
+                filters: referenceTargetQuery.trim() ? { id: `${referenceTargetQuery.trim()}*` } : undefined,
+                onSelect: selectReferenceTarget,
+            });
+            render();
+        } catch {
+            referencePickerError = t('referencePickerUnavailable');
+            render();
+        }
+        return;
+    }
+    if (name === 'referenceBack' || name === 'referenceForward') {
+        const current = snapshotReferenceView();
+        const source = name === 'referenceBack' ? referenceBackStack : referenceForwardStack;
+        const destination = name === 'referenceBack' ? referenceForwardStack : referenceBackStack;
+        const previous = source.pop();
+        if (current && previous) {
+            destination.push(current);
+            if (destination.length > 20) {
+                destination.shift();
+            }
+            restoreReferenceView(previous);
+        }
+        return;
+    }
+    if (name === 'referenceExpand') {
+        const objectId = el.dataset.objectId;
+        const current = snapshotReferenceView();
+        if (!objectId || !current) {
+            return;
+        }
+        referenceBackStack.push(current);
+        if (referenceBackStack.length > 20) {
+            referenceBackStack.shift();
+        }
+        referenceForwardStack.length = 0;
+        referenceTargetQuery = objectId;
+        referenceSearchResult = undefined;
+        referenceSelectedNode = '';
+        referenceSelectedHit = '';
+        referenceResultQuery = '';
+        await loadReferenceSearch();
+        return;
+    }
+    if (name === 'referenceZoomIn' || name === 'referenceZoomOut' || name === 'referenceZoomFit') {
+        if (name === 'referenceZoomFit') {
+            const viewport = app.querySelector<HTMLElement>('.dependency-graph-scroll');
+            const svg = viewport?.querySelector<SVGSVGElement>('.dependency-graph');
+            const graphHeight = svg?.viewBox.baseVal.height ?? 360;
+            referenceZoom = Math.max(0.35, Math.min(1, (viewport?.clientWidth ?? 1000) / 1000, 620 / graphHeight));
+        } else {
+            referenceZoom =
+                name === 'referenceZoomIn'
+                    ? Math.min(1.75, Math.round((referenceZoom + 0.15) * 100) / 100)
+                    : Math.max(0.35, Math.round((referenceZoom - 0.15) * 100) / 100);
+        }
+        renderPreservingPageScroll(render, window);
+        if (name === 'referenceZoomFit') {
+            app.querySelector<HTMLElement>('.dependency-graph-scroll')?.scrollTo({ left: 0, top: 0 });
+        }
+        return;
+    }
+    if (name === 'referenceSearch') {
+        copyStatus = '';
+        await loadReferenceSearch();
+        return;
+    }
+    if (name === 'referencePage') {
+        const offset = Number(el.dataset.offset);
+        if (referenceSearchResult && Number.isSafeInteger(offset) && offset >= 0) {
+            copyStatus = '';
+            await loadReferenceSearch(offset, true);
+        }
+        return;
+    }
+    if (name === 'referenceFocus') {
+        const hit = referenceSearchResult?.references.find(reference => reference.id === el.dataset.hitId);
+        const edge = referenceSearchResult?.graph.edges.find(item =>
+            item.references.some(reference => reference.id === hit?.id),
+        );
+        if (edge && hit) {
+            focusReferenceNode(edge.source, hit.id);
+        }
+        return;
+    }
+    if (name === 'referenceCopy') {
+        const id = el.dataset.copyId;
+        if (!id) {
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(id);
+            copyStatus = 'success';
+        } catch {
+            copyStatus = 'failure';
+        }
+        render();
+        return;
+    }
+    if (name === 'compareScans') {
+        if (!historyCompareFrom || !historyCompareTo || historyCompareFrom === historyCompareTo) {
+            historyCompareError = t('historyNotVerifiable');
+            render();
+            return;
+        }
+        const instance = selected;
+        historyCompareLoading = true;
+        historyCompareError = '';
+        historyComparison = undefined;
+        render();
+        try {
+            const comparison = await send<HistoryComparison>('compareScans', {
+                fromId: historyCompareFrom,
+                toId: historyCompareTo,
+            });
+            if (instance === selected && activeView === 'history') {
+                historyComparison = comparison;
+            }
+        } catch (error) {
+            if (instance === selected && activeView === 'history') {
+                const message = error instanceof Error ? error.message : '';
+                historyCompareError =
+                    message === 'forbidden' ? t('acl') : message === 'offline' ? t('offline') : t('failed');
+            }
+        } finally {
+            if (instance === selected && activeView === 'history') {
+                historyCompareLoading = false;
+                render();
+            }
+        }
+        return;
+    }
+    if (name === 'historyChangeTarget') {
+        const targetId = el.dataset.targetId;
+        if (!targetId) {
+            return;
+        }
+        referenceTargetQuery = targetId;
+        referenceSearchResult = undefined;
+        referenceSearchError = '';
+        referenceSelectedNode = '';
+        activeView = 'referenceSearch';
+        render();
+        await loadReferenceSearch();
+        return;
+    }
+    if (name === 'targetUsageReferenceSearch') {
+        const targetId = targetUsageDetailTarget;
+        if (!targetId) {
+            return;
+        }
+        findingsRevision++;
+        targetUsageRevision++;
+        targetUsageLoading = false;
+        resetTargetUsageGraph();
+        targetUsageDetailRevision++;
+        targetUsageDetailTarget = '';
+        targetUsageDetailPage = 0;
+        targetUsageDetailResponse = undefined;
+        targetUsageDetailLoading = false;
+        targetUsageDetailError = '';
+        targetUsageDetailOpener = null;
+        referenceSearchRevision++;
+        referenceSuggestionRevision++;
+        clearTimeout(referenceSuggestionTimer);
+        clearTimeout(referenceResultTimer);
+        referenceTargetQuery = targetId;
+        referenceSourceFilter = '';
+        referenceUsageFilter = '';
+        referenceResultQuery = '';
+        referenceSuggestions = undefined;
+        referenceSearchResult = undefined;
+        referenceSearchLoading = false;
+        referenceSearchError = '';
+        referenceSelectedNode = '';
+        referenceSelectedHit = '';
+        referenceBackStack.length = 0;
+        referenceForwardStack.length = 0;
+        referenceZoom = 1;
+        copyStatus = '';
+        activeView = 'referenceSearch';
+        render();
+        app.querySelector<HTMLInputElement>('#referenceTarget')?.focus();
+        await loadReferenceSearch();
+        return;
+    }
     if (name === 'targetUsageDetails') {
         const targetId = el.dataset.targetId;
         if (!targetId) {
             return;
         }
+        resetTargetUsageGraph();
         modalFinding = undefined;
         targetUsageDetailTarget = targetId;
         targetUsageDetailPage = 0;
@@ -4156,6 +6374,36 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         targetUsageDetailOpener = el;
         void loadTargetUsageReferences(0);
         app.querySelector<HTMLButtonElement>('.dialog .close')?.focus();
+        return;
+    }
+    if (name === 'targetUsageGraphToggle') {
+        targetUsageGraphOpen = !targetUsageGraphOpen;
+        if (!targetUsageGraphOpen) {
+            targetUsageGraphRevision++;
+            targetUsageGraphLoading = false;
+            render();
+        } else if (!targetUsageGraphResult && !targetUsageGraphLoading) {
+            await loadTargetUsageGraph();
+        } else {
+            render();
+        }
+        return;
+    }
+    if (name === 'targetUsageGraphRetry') {
+        if (targetUsageGraphOpen && !targetUsageGraphLoading) {
+            await loadTargetUsageGraph();
+        }
+        return;
+    }
+    if (name === 'targetUsageGraphZoomIn' || name === 'targetUsageGraphZoomOut') {
+        if (!targetUsageGraphOpen || !targetUsageGraphResult || targetUsageGraphLoading) {
+            return;
+        }
+        targetUsageGraphZoom = adjustReferenceGraphZoom(
+            targetUsageGraphZoom,
+            name === 'targetUsageGraphZoomIn' ? 1 : -1,
+        );
+        updateTargetUsageGraphZoom();
         return;
     }
     if (name === 'targetUsageRetry') {
@@ -4227,6 +6475,7 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
     }
     if (name === 'clearOutcomes') {
         filters.outcomes = [];
+        clearAliasDeletionSelection();
         await loadFindings(true);
         return;
     }
@@ -4290,7 +6539,103 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         return;
     }
     if (name === 'more') {
+        findingsAutoLoadBlocked = false;
         await loadFindings(false);
+        return;
+    }
+    if (name === 'toggleAliasDeletionFinding') {
+        if (aliasDeletionSelectionReportId !== currentStatus.report?.id) {
+            clearAliasDeletionSelection();
+        }
+        const key = el.dataset.findingKey;
+        const finding = items.find(item => item.key === key);
+        if (!key || !finding || !aliasBatchDeletable(finding)) {
+            return;
+        }
+        if (aliasDeletionSelection.has(key)) {
+            aliasDeletionSelection.delete(key);
+        } else if (aliasDeletionSelection.size < 25) {
+            aliasDeletionSelection.add(key);
+        } else {
+            aliasDeletionSelectionNotice = t('aliasBatchSelectLimitExceeded');
+        }
+        renderPreservingPageScroll(render, window);
+        return;
+    }
+    if (name === 'selectVisibleAliasFindings') {
+        if (aliasDeletionSelectionReportId !== currentStatus.report?.id) {
+            clearAliasDeletionSelection();
+        }
+        const keys = items.filter(aliasBatchDeletable).map(item => item.key);
+        const allSelected = keys.length > 0 && keys.every(key => aliasDeletionSelection.has(key));
+        if (allSelected) {
+            keys.forEach(key => aliasDeletionSelection.delete(key));
+        } else {
+            for (const key of keys) {
+                if (aliasDeletionSelection.size >= 25) {
+                    aliasDeletionSelectionNotice = t('aliasBatchSelectLimitExceeded');
+                    break;
+                }
+                aliasDeletionSelection.add(key);
+            }
+        }
+        renderPreservingPageScroll(render, window);
+        return;
+    }
+    if (name === 'selectFilteredAliasFindings') {
+        const reportId = currentStatus.report?.id;
+        const instance = selected;
+        const filterKey = batchFilterKey();
+        if (!reportId) {
+            return;
+        }
+        try {
+            const result = await send<{
+                reportId: string;
+                eligibleCount: number;
+                eligibleKeys: string[];
+                selectAllAcrossFilter: boolean;
+            }>('aliasDeletionCandidates', { reportId, ...filters });
+            if (instance !== selected || reportId !== currentStatus.report?.id || filterKey !== batchFilterKey()) {
+                return;
+            }
+            if (!result.selectAllAcrossFilter) {
+                aliasDeletionSelectionNotice =
+                    result.eligibleCount > 25 ? t('aliasBatchSelectLimitExceeded') : t('aliasBatchNoEligible');
+            } else {
+                aliasDeletionSelection.clear();
+                result.eligibleKeys.forEach(key => aliasDeletionSelection.add(key));
+                aliasDeletionSelectionReportId = reportId;
+                aliasDeletionSelectionNotice = '';
+            }
+        } catch (error) {
+            aliasDeletionSelectionNotice =
+                error instanceof Error && error.message === 'forbidden'
+                    ? t('aliasObjectForbidden')
+                    : t('aliasBatchError');
+        }
+        renderPreservingPageScroll(render, window);
+        return;
+    }
+    if (name === 'clearAliasDeletionSelection') {
+        clearAliasDeletionSelection();
+        renderPreservingPageScroll(render, window);
+        return;
+    }
+    if (name === 'prepareAliasDeletion') {
+        await prepareAliasDeletionBatch();
+        return;
+    }
+    if (name === 'confirmAliasDeletion') {
+        await confirmAliasDeletionBatch();
+        return;
+    }
+    if (name === 'downloadAliasDeletionBackup') {
+        await downloadAliasDeletionBackup();
+        return;
+    }
+    if (name === 'closeAliasBatch' || (name === 'aliasBatchBackdrop' && event.target === el)) {
+        await closeAliasDeletionBatch();
         return;
     }
     if (name === 'export') {
@@ -4321,36 +6666,7 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         return;
     }
     if (name === 'sourceLine' && modalFinding) {
-        const finding = modalFinding;
-        const instance = selected;
-        const reportId = currentStatus.report?.id;
-        const revision = ++sourceLineRevision;
-        sourceLineLoadingKey = finding.key;
-        sourceLineResult = undefined;
-        render();
-        if (!reportId) {
-            sourceLineLoadingKey = '';
-            sourceLineResult = { key: finding.key, failed: true };
-            render();
-            return;
-        }
-        try {
-            const data = await send<SourceLineResponse>('javascriptSourceLine', { key: finding.key, reportId });
-            if (revision === sourceLineRevision && instance === selected && modalFinding?.key === finding.key) {
-                sourceLineResult = { key: finding.key, data };
-            }
-        } catch {
-            if (revision === sourceLineRevision && instance === selected && modalFinding?.key === finding.key) {
-                sourceLineResult = { key: finding.key, failed: true };
-            }
-        } finally {
-            if (revision === sourceLineRevision) {
-                sourceLineLoadingKey = '';
-                if (modalFinding?.key === finding.key) {
-                    render();
-                }
-            }
-        }
+        await loadSourceLine(modalFinding);
         return;
     }
     if (name === 'copy' && modalFinding) {
@@ -4393,23 +6709,30 @@ async function refresh(): Promise<void> {
         render();
         return;
     }
-    const revision = ++requestRevision;
+    const revision = ++statusRevision;
     try {
         const status = await send<Status>('status');
-        if (revision !== requestRevision) {
+        if (revision !== statusRevision) {
             return;
         }
+        const previousReportId = currentStatus.report?.id;
         currentStatus = status;
+        if (previousReportId !== status.report?.id) {
+            clearAliasDeletionSelection();
+            if (aliasDeletionDialog?.phase === 'confirm') {
+                void closeAliasDeletionBatch();
+            }
+        }
         errorMessage = '';
         render();
-        if (activeView === 'dashboard' || activeView === 'findings') {
+        if (activeView === 'findings') {
             await loadFindings(true);
         }
         if (status.running) {
             watchStatus();
         }
     } catch (e) {
-        if (revision === requestRevision) {
+        if (revision === statusRevision) {
             showError(e);
         }
     }
@@ -4425,7 +6748,14 @@ function watchStatus(): void {
             if (instance !== selected) {
                 return;
             }
+            const previousReportId = currentStatus.report?.id;
             currentStatus = s;
+            if (previousReportId !== s.report?.id) {
+                clearAliasDeletionSelection();
+                if (aliasDeletionDialog?.phase === 'confirm') {
+                    void closeAliasDeletionBatch();
+                }
+            }
             render();
             if (s.running) {
                 watchStatus();
@@ -4440,34 +6770,70 @@ function watchStatus(): void {
         }
     }, 2400);
 }
-async function loadFindings(reset: boolean): Promise<void> {
+function loadFindings(reset: boolean): Promise<void> {
     if (reset) {
+        findingsRevision++;
         offset = 0;
         items = [];
+        findingsResetPending = true;
+        findingsAutoLoadBlocked = false;
     }
-    const revision = ++requestRevision;
-    const requestedOffset = offset;
-    try {
-        const response = await send<{ total: number; items: Finding[] }>('findings', {
-            offset: requestedOffset,
-            limit: RESULT_LIMIT,
-            ...filters,
-        });
-        if (revision !== requestRevision) {
-            return;
-        }
-        if (reset) {
-            items = [];
-        }
-        items = items.concat(response.items || []);
-        total = response.total || 0;
-        offset += response.items?.length || 0;
-        render();
-    } catch (e) {
-        if (revision === requestRevision) {
-            showError(e);
-        }
+    if (findingsRequest) {
+        return findingsRequest;
     }
+    const request = (async () => {
+        let resetRequest = findingsResetPending;
+        while (true) {
+            findingsResetPending = false;
+            const revision = ++findingsRevision;
+            const requestedOffset = resetRequest ? 0 : offset;
+            const requestInstance = selected;
+            try {
+                const response = await send<{ reportId?: string; total: number; items: Finding[] }>('findings', {
+                    offset: requestedOffset,
+                    limit: RESULT_LIMIT,
+                    ...filters,
+                });
+                if (revision === findingsRevision && requestInstance === selected) {
+                    if (response.reportId !== aliasDeletionSelectionReportId) {
+                        clearAliasDeletionSelection();
+                        aliasDeletionSelectionReportId = response.reportId ?? '';
+                    }
+                    const pageItems = response.items || [];
+                    const previousItems = resetRequest ? [] : items;
+                    const knownKeys = new Set(previousItems.map(item => item.key));
+                    const newItems = pageItems.filter(item => {
+                        if (knownKeys.has(item.key)) {
+                            return false;
+                        }
+                        knownKeys.add(item.key);
+                        return true;
+                    });
+                    items = previousItems.concat(newItems);
+                    total = response.total || 0;
+                    offset = requestedOffset + pageItems.length;
+                    findingsAutoLoadBlocked = pageItems.length === 0 && offset < total;
+                    render();
+                }
+            } catch (e) {
+                if (revision === findingsRevision && requestInstance === selected) {
+                    findingsAutoLoadBlocked = true;
+                    showError(e);
+                }
+            }
+            if (!findingsResetPending) {
+                break;
+            }
+            resetRequest = true;
+        }
+    })();
+    const trackedRequest = request.finally(() => {
+        if (findingsRequest === trackedRequest) {
+            findingsRequest = undefined;
+        }
+    });
+    findingsRequest = trackedRequest;
+    return trackedRequest;
 }
 async function loadHistory(): Promise<void> {
     const instance = selected;
@@ -4475,55 +6841,19 @@ async function loadHistory(): Promise<void> {
         const items = await send<typeof historyRows>('history');
         if (instance === selected && activeView === 'history') {
             historyRows = items;
+            const ids = new Set(historyRows.map(item => item.id));
+            if (!ids.has(historyCompareFrom)) {
+                historyCompareFrom = historyRows[1]?.id ?? '';
+            }
+            if (!ids.has(historyCompareTo)) {
+                historyCompareTo = historyRows[0]?.id ?? '';
+            }
             render();
         }
     } catch (e) {
         if (instance === selected && activeView === 'history') {
             showError(e);
         }
-    }
-}
-async function loadProfiles(): Promise<void> {
-    const instance = selected;
-    try {
-        const profiles = await send<typeof sourceProfiles>('profiles');
-        if (instance === selected && activeView === 'profiles') {
-            sourceProfiles = profiles;
-            render();
-        }
-    } catch (e) {
-        if (instance === selected && activeView === 'profiles') {
-            showError(e);
-        }
-    }
-}
-async function setProfile(id: string, enabled: boolean): Promise<void> {
-    try {
-        await send('setProfile', { id, enabled });
-        await loadProfiles();
-    } catch (e) {
-        showError(e);
-    }
-}
-async function removeProfile(id: string): Promise<void> {
-    try {
-        await send('removeProfile', { id });
-        await loadProfiles();
-    } catch (e) {
-        showError(e);
-    }
-}
-async function importFile(file?: File): Promise<void> {
-    if (!file) {
-        return;
-    }
-    try {
-        const parsed: unknown = JSON.parse(await file.text());
-        await send('importProfile', { profile: parsed });
-        errorMessage = t('importOk');
-        await loadProfiles();
-    } catch (e) {
-        showError(e);
     }
 }
 async function exportReport(): Promise<void> {
@@ -4576,18 +6906,6 @@ async function exportReport(): Promise<void> {
     }
     render();
 }
-function exportProfile(id: string): void {
-    const entry = sourceProfiles.custom.find(profile => profile.profile.id === id);
-    if (!entry) {
-        return;
-    }
-    const blob = new Blob([JSON.stringify(entry.profile, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `refcheck-profile-${id.replace(/[^a-zA-Z0-9._-]/g, '_')}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-}
 async function discoverInstances(): Promise<void> {
     if (preview) {
         instances = [
@@ -4630,8 +6948,8 @@ async function discoverInstances(): Promise<void> {
 function init(): void {
     document.documentElement.lang = lang;
     window.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && isAliasTargetPickerOpen()) {
-            closeAliasTargetPicker();
+        if (event.key === 'Escape' && isObjectPickerOpen()) {
+            closeObjectPicker();
             event.preventDefault();
             event.stopPropagation();
             return;
@@ -4665,7 +6983,7 @@ function init(): void {
     window.addEventListener(
         'pagehide',
         () => {
-            closeAliasTargetPicker();
+            closeObjectPicker();
             connection?.destroy();
         },
         { once: true },

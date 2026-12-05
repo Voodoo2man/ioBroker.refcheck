@@ -17,6 +17,75 @@ export interface ObjectReferenceScanResult {
     complete: boolean;
 }
 
+export interface CustomDataPointCandidate {
+    objectId: string;
+    reasons: ('0_userdata.0' | 'manual-description')[];
+}
+
+const MANUAL_DESCRIPTION_TRANSLATIONS = new Set(
+    [
+        'Manually created',
+        'Manuell erzeugt',
+        'Creación manual',
+        'Créé manuellement',
+        'Creato manualmente',
+        'Handmatig aangemaakt',
+        'Utworzone ręcznie',
+        'Criação manual',
+        'Создан в админ',
+        'Створено вручну',
+        '手动创建',
+    ].map(normalizeDescription),
+);
+
+function normalizeDescription(value: string): string {
+    return value.normalize('NFC').trim().toLocaleLowerCase('en-US');
+}
+
+function hasManualDescription(desc: unknown): boolean {
+    let values: unknown[];
+    try {
+        values = typeof desc === 'string' ? [desc] : isRecord(desc) ? Object.values(desc) : [];
+    } catch {
+        return false;
+    }
+    return values.some(
+        value => typeof value === 'string' && MANUAL_DESCRIPTION_TRANSLATIONS.has(normalizeDescription(value)),
+    );
+}
+
+/**
+ * Finds state objects that are custom-data-point candidates. A matching description is a recognition
+ * marker only; it does not establish that the object is unused or eligible for deletion.
+ *
+ * @param objects Objects returned by the existing object API.
+ *
+ * Marker source, verified at ioBroker.admin v8.3.25 (87a14cdfa75b91d07073fb8603ede5a351b02218):
+ * `src-admin/src/components/Object/ObjectAddNewObject.tsx` stores `I18n.t('Manually created')` in
+ * `common.desc`; `src-admin/src/i18n/*.json` supplies the translations below. The same key and
+ * assignment are present in v6.0.0 and v7.0.0; those checked releases do not add a distinct legacy wording.
+ */
+export function findCustomDataPointCandidates(objects: readonly unknown[]): CustomDataPointCandidate[] {
+    const candidates = new Map<string, Set<CustomDataPointCandidate['reasons'][number]>>();
+    for (const object of objects) {
+        if (!isRecord(object) || object.type !== 'state' || typeof object._id !== 'string') {
+            continue;
+        }
+        const reasons = candidates.get(object._id) ?? new Set<CustomDataPointCandidate['reasons'][number]>();
+        if (object._id.startsWith('0_userdata.0.')) {
+            reasons.add('0_userdata.0');
+        }
+        const common = object.common;
+        if (isRecord(common) && hasManualDescription(common.desc)) {
+            reasons.add('manual-description');
+        }
+        if (reasons.size > 0) {
+            candidates.set(object._id, reasons);
+        }
+    }
+    return [...candidates].map(([objectId, reasons]) => ({ objectId, reasons: [...reasons] }));
+}
+
 const DEFAULT_LIMITS = {
     maxDepth: 32,
     maxObjects: 10_000,
@@ -27,7 +96,7 @@ const DEFAULT_LIMITS = {
 const HARD_LIMITS = {
     maxDepth: 64,
     maxObjects: 100_000,
-    maxNodes: 100_000,
+    maxNodes: 1_000_000,
     maxCandidates: 10_000,
 } as const;
 
@@ -77,6 +146,7 @@ export function findObjectReferences(
         depth: number,
         objectId: string | undefined,
         kind: ObjectReferenceCandidate['kind'],
+        objectType: unknown,
         ancestors: WeakSet<object>,
     ): void => {
         if (stopped) {
@@ -120,7 +190,10 @@ export function findObjectReferences(
         ancestors.add(value);
         try {
             for (const key in value) {
-                if (!Object.prototype.hasOwnProperty.call(value, key)) {
+                if (
+                    !Object.prototype.hasOwnProperty.call(value, key) ||
+                    (objectType === 'script' && path.length === 1 && path[0] === 'common' && key === 'source')
+                ) {
                     continue;
                 }
                 let child: unknown;
@@ -132,7 +205,7 @@ export function findObjectReferences(
                 }
                 const childPath = appendPath(path, key, Array.isArray(value));
                 const childDepth = depth + 1;
-                visit(child, childPath, childDepth, objectId, kind, ancestors);
+                visit(child, childPath, childDepth, objectId, kind, objectType, ancestors);
                 if (stopped) {
                     break;
                 }
@@ -180,7 +253,7 @@ export function findObjectReferences(
                 complete = false;
                 continue;
             }
-            visit(value, [field], -1, objectId, kind, ancestors);
+            visit(value, [field], -1, objectId, kind, type, ancestors);
             if (stopped) {
                 break;
             }

@@ -97,6 +97,9 @@ function literal(node: ts.Expression): string | undefined {
     }
     return undefined;
 }
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 function isUnconfiguredId(node: ts.Expression): boolean {
     const id = literal(node);
     return (
@@ -129,7 +132,10 @@ function isSandboxCall(node: ts.CallExpression, name: string): boolean {
         (ts.isIdentifier(receiver) && ['adapter', 'obj', 'state', 'sendToHost'].includes(receiver.text))
     );
 }
-function getIds(expr: ts.Expression): {
+function getIds(
+    expr: ts.Expression,
+    allowSpecialLiterals = false,
+): {
     ids: Array<{ id: string; node: ts.Node }>;
     unconfigured: ts.Node[];
     hasDynamic: boolean;
@@ -145,7 +151,7 @@ function getIds(expr: ts.Expression): {
             unconfigured.push(n);
         } else if (id === undefined) {
             hasDynamic = true;
-        } else if (!/[*?$()]/.test(id)) {
+        } else if (!/[*?]/.test(id) && (allowSpecialLiterals || !/[$()]/.test(id))) {
             ids.push({ id, node: n });
         } else {
             hasDynamic = true;
@@ -311,16 +317,39 @@ function resolvedId(id: string, api: string, instance: string): string {
     return id;
 }
 
+function scriptTypeName(engineType: unknown): string {
+    switch (engineType) {
+        case 'Javascript/js':
+            return 'JavaScript';
+        case 'TypeScript/ts':
+            return 'TypeScript';
+        case 'Blockly':
+            return 'Blockly';
+        case 'Rules':
+            return 'Rules';
+        default:
+            return 'Unknown';
+    }
+}
+
 function extractJavascript(
     instanceId: string,
     objects: Obj[],
     budget: JavascriptBudget,
     targetUsage: boolean,
+    referenceSearch: boolean,
+    referenceSearchTargetId?: string,
+    targetUsageIds: readonly string[] = [],
 ): Extraction {
     const candidates: Candidate[] = [];
     const diagnostics: Diagnostic[] = [];
     let coverage: Extraction['coverage'] = 'complete';
     let usageUncertain = false;
+    const listedTargets = new Set(targetUsageIds);
+    if (targetUsageIds.some(id => !/^[\p{L}\p{N}_$-]+(?:\.[\p{L}\p{N}_$-]+)+$/u.test(id))) {
+        coverage = 'partial';
+        diagnostics.push(diagnostic('unsupported-target-id'));
+    }
     const addDiagnosticOnce = (code: string): void => {
         if (!diagnostics.some(item => item.code === code)) {
             diagnostics.push(diagnostic(code));
@@ -343,15 +372,15 @@ function extractJavascript(
         }
         const text = obj.common.source;
         const remainingSourceBytes = MAX_TOTAL_SCRIPT_SOURCE_BYTES - budget.parsedSourceBytes;
-        if (text.length > MAX_SCRIPT_SOURCE_BYTES || text.length > remainingSourceBytes) {
-            coverage = 'partial';
-            addDiagnosticOnce('script-byte-limit');
-            continue;
-        }
         const sourceBytes = Buffer.byteLength(text, 'utf8');
         if (sourceBytes > MAX_SCRIPT_SOURCE_BYTES || sourceBytes > remainingSourceBytes) {
             coverage = 'partial';
-            addDiagnosticOnce('script-byte-limit');
+            const formatBytes = (value: number): string => `${value} byte${value === 1 ? '' : 's'}`;
+            const label =
+                sourceBytes > MAX_SCRIPT_SOURCE_BYTES
+                    ? `Script size ${formatBytes(sourceBytes)} exceeds per-script maximum ${formatBytes(MAX_SCRIPT_SOURCE_BYTES)}`
+                    : `Script size ${formatBytes(sourceBytes)} exceeds remaining aggregate budget of ${formatBytes(remainingSourceBytes)} (${formatBytes(MAX_TOTAL_SCRIPT_SOURCE_BYTES)} total)`;
+            diagnostics.push(diagnostic('script-byte-limit', { objectId: obj._id, label }));
             continue;
         }
         budget.parsedSourceBytes += sourceBytes;
@@ -369,16 +398,31 @@ function extractJavascript(
         };
         const apiLiteralPositions = new Set<string>();
         const addListedTargets = (): void => {
-            if (!targetUsage || budget.candidateLimitReached) {
+            if ((!targetUsage && !referenceSearch) || budget.candidateLimitReached) {
                 return;
             }
             const pattern =
-                /(?<![\p{L}\p{N}_$.-])(?:alias\.0\.|0_userdata\.0\.)[\p{L}\p{N}_$-]+(?:\.[\p{L}\p{N}_$-]+)*(?![\p{L}\p{N}_$-])/gu;
+                referenceSearch && referenceSearchTargetId
+                    ? new RegExp(
+                          `(?<![\\p{L}\\p{N}_$.-])${escapeRegExp(referenceSearchTargetId)}(?![\\p{L}\\p{N}_$.-])`,
+                          'gu',
+                      )
+                    : referenceSearch
+                      ? /(?<![\p{L}\p{N}_$.-])(?:[\p{L}_$][\p{L}\p{N}_$-]*|0_userdata)(?:\.(?:[\p{L}_$][\p{L}\p{N}_$-]*|[0-9]+))+(?![\p{L}\p{N}_$-])/gu
+                      : /(?<![\p{L}\p{N}_$.-])[\p{L}\p{N}_$-]+(?:\.[\p{L}\p{N}_$-]+)+(?![\p{L}\p{N}_$-])/gu;
             let line = 1;
             let lineStart = 0;
             let nextNewline = text.indexOf('\n');
             for (const match of text.matchAll(pattern)) {
                 const index = match.index;
+                if (
+                    !referenceSearch &&
+                    !match[0].startsWith('alias.0.') &&
+                    !match[0].startsWith('0_userdata.0.') &&
+                    !listedTargets.has(match[0])
+                ) {
+                    continue;
+                }
                 while (nextNewline >= 0 && nextNewline < index) {
                     line++;
                     lineStart = nextNewline + 1;
@@ -393,12 +437,21 @@ function extractJavascript(
                     break;
                 }
                 candidates.push(
-                    makeCandidate(sourceId, instanceId, match[0], ['state'], 'read', 'javascript-listed-id', {
-                        objectId: obj._id,
-                        line,
-                        column,
-                        label: isBlockly ? 'generated Blockly code' : undefined,
-                    }),
+                    makeCandidate(
+                        sourceId,
+                        instanceId,
+                        match[0],
+                        ['state'],
+                        'read',
+                        referenceSearch ? 'javascript-text-literal' : 'javascript-listed-id',
+                        {
+                            objectId: obj._id,
+                            line,
+                            column,
+                            label: isBlockly ? 'generated Blockly code' : undefined,
+                        },
+                        { inactive: !enabled(obj), ...(referenceSearch ? { uncertain: true } : {}) },
+                    ),
                 );
             }
         };
@@ -407,7 +460,32 @@ function extractJavascript(
             (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
         if (parseDiagnostics.length) {
             coverage = 'partial';
-            diagnostics.push(diagnostic('script-parse-error', { objectId: obj._id }));
+            const parseError = parseDiagnostics[0];
+            const rawMessage = ts.flattenDiagnosticMessageText(parseError.messageText, ' ');
+            const message = [...rawMessage]
+                .map(character => {
+                    const code = character.charCodeAt(0);
+                    return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? ' ' : character;
+                })
+                .join('')
+                .replace(/\s+/gu, ' ')
+                .trim()
+                .slice(0, 160);
+            let line: number | undefined;
+            let column: number | undefined;
+            if (
+                typeof parseError.start === 'number' &&
+                Number.isSafeInteger(parseError.start) &&
+                parseError.start >= 0 &&
+                parseError.start <= code.length
+            ) {
+                const position = sf.getLineAndCharacterOfPosition(parseError.start);
+                line = position.line + 1;
+                column = position.character + 1;
+            }
+            const type = scriptTypeName(obj.common.engineType);
+            const label = `${type} syntax parse error${message ? `: ${message}` : ''}`;
+            diagnostics.push(diagnostic('script-parse-error', { objectId: obj._id, line, column, label }));
             addListedTargets();
             continue;
         }
@@ -538,7 +616,7 @@ function extractJavascript(
                         if (!locationExpr) {
                             addUnconfigured(n, ['state'], 'read');
                         } else if (ts.isObjectLiteralExpression(locationExpr)) {
-                            const result = getIds(locationExpr);
+                            const result = getIds(locationExpr, referenceSearch);
                             usageUncertain ||= result.hasDynamic;
                             for (const item of result.ids) {
                                 add(item.id, item.node, ['state'], 'read', name);
@@ -568,7 +646,7 @@ function extractJavascript(
                             ts.isNoSubstitutionTemplateLiteral(locationExpr)
                         ) {
                             const id = literal(locationExpr);
-                            if (id !== undefined && !/[*?$()]/.test(id)) {
+                            if (id !== undefined && !/[*?]/.test(id) && (referenceSearch || !/[$()]/.test(id))) {
                                 add(id, locationExpr, expected, usage, name);
                             } else {
                                 usageUncertain = true;
@@ -577,7 +655,7 @@ function extractJavascript(
                             ts.isArrayLiteralExpression(locationExpr) ||
                             ts.isObjectLiteralExpression(locationExpr)
                         ) {
-                            const result = getIds(locationExpr);
+                            const result = getIds(locationExpr, referenceSearch);
                             usageUncertain ||= result.hasDynamic;
                             for (const item of result.ids) {
                                 add(item.id, item.node, expected, usage, name);
@@ -669,7 +747,15 @@ export const javascriptSource: Source = {
             });
             try {
                 yield markInstanceInactive(
-                    extractJavascript(instanceId, eligible, budget, options?.targetUsage === true),
+                    extractJavascript(
+                        instanceId,
+                        eligible,
+                        budget,
+                        options?.targetUsage === true,
+                        options?.referenceSearch === true,
+                        options?.referenceSearchTargetId,
+                        options?.targetUsageIds,
+                    ),
                     instance,
                 );
             } catch {

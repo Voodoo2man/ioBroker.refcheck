@@ -19,6 +19,14 @@
         ] }, "cameras": [] } },
         { "_id": "system.adapter.alexa2.0", "type": "instance" },
         { "_id": "system.adapter.echarts.0", "type": "instance" },
+        { "_id": "system.adapter.scenes.0", "type": "instance" },
+        { "_id": "system.adapter.scheduler.0", "type": "instance", "native": { "holidayId": "test.0.scheduler-holiday", "profiles": [{ "id": "heating", "title": "Heating", "type": "profile", "data": { "members": ["test.0.scheduler"], "state": "test.0.scheduler-enable", "values": [{ "label": "eco", "id": "test.0.scheduler-value" }] } }] } },
+        { "_id": "system.adapter.eventlist.0", "type": "instance" },
+        { "_id": "system.adapter.iqontrol.0", "type": "instance", "native": { "lists": [{ "active": true, "calculations": [{ "calculationSteps": [{ "id": "test.0.iqontrol-calculation" }] }] }] } },
+        { "_id": "system.adapter.aura.0", "type": "instance" },
+        { "_id": "scene.0.contract", "type": "state", "common": { "engine": "system.adapter.scenes.0", "enabled": true, "name": "Scenes fixture" }, "native": { "members": [{ "id": "test.0.scene" }] } },
+        { "_id": "test.0.eventlist", "type": "state", "common": { "custom": { "eventlist.0": { "enabled": true } } } },
+        { "_id": "test.0.iqontrol-card", "type": "state", "common": { "custom": { "iqontrol.0": { "targetValueId": "test.0.iqontrol-target" } } } },
         { "_id": "script.js.contract", "type": "script", "common": { "source": "on({id: [].concat(['test.0.blockly']), change: 'ne'}, () => {});", "engine": "system.adapter.javascript.0", "engineType": "Blockly", "enabled": true } },
         { "_id": "alias.0.contract", "type": "state", "common": { "alias": { "id": "test.0.alias" } } },
         { "_id": "matter.0.bridges.fixture", "type": "channel", "native": { "enabled": true, "list": [{ "oid": "test.0.matter", "enabled": true, "endpoint": 123 }] } },
@@ -26,11 +34,17 @@
         { "_id": "alexa2.0.Echo-Devices.ECHO1.Info.serialNumber", "type": "state" },
         { "_id": "echarts.0.contract", "type": "chart", "native": { "data": { "l": [
             { "id": "test.0.chart", "aggregate": "current", "instance": "system.adapter.history.99", "chartType": "line" }
-        ] } } }
+        ] } } },
+        { "_id": "aura.0.config.dashboard", "type": "state" },
+        { "_id": "aura.0.config.group-defs", "type": "state" },
+        { "_id": "aura.0.config.popup-config", "type": "state" }
     ],
     "states": {
         "alexa2.0.Echo-Devices.GROUP.Info.multiroomMembers": "ECHO1,CLOUD_ONLY",
-        "alexa2.0.Echo-Devices.ECHO1.Info.serialNumber": "ECHO1"
+        "alexa2.0.Echo-Devices.ECHO1.Info.serialNumber": "ECHO1",
+        "aura.0.config.dashboard": "{\"state\":{\"layouts\":[{\"id\":\"home\",\"name\":\"Home\",\"sections\":[{\"name\":\"Main\",\"tabs\":[{\"name\":\"Overview\",\"widgets\":[{\"id\":\"switch\",\"type\":\"switch\",\"title\":\"Switch\",\"datapoint\":\"test.0.aura\",\"options\":{\"targetDp\":\"test.0.aura-target\"}}]}]}]}]},\"version\":0}",
+        "aura.0.config.group-defs": "{\"state\":{\"defs\":{}},\"version\":0}",
+        "aura.0.config.popup-config": "{\"state\":{\"views\":[]},\"version\":0}"
     },
     "vis": {
         "___settings": {},
@@ -49,6 +63,14 @@
         { "sourceId": "yahka", "id": "test.0.yahka", "type": "state" },
         { "sourceId": "alexa2", "id": "alexa2.0.Echo-Devices.ECHO1", "type": "device" },
         { "sourceId": "echarts", "id": "test.0.chart", "type": "state" },
-        { "sourceId": "alias", "id": "test.0.alias", "type": "state" }
+        { "sourceId": "alias", "id": "test.0.alias", "type": "state" },
+        { "sourceId": "scenes", "id": "test.0.scene", "type": "state" },
+        { "sourceId": "scheduler", "id": "test.0.scheduler-holiday", "type": "state" },
+        { "sourceId": "scheduler", "id": "test.0.scheduler", "type": "state" },
+        { "sourceId": "scheduler", "id": "test.0.scheduler-enable", "type": "state" },
+        { "sourceId": "scheduler", "id": "test.0.scheduler-value", "type": "state" },
+        { "sourceId": "iqontrol", "id": "test.0.iqontrol-calculation", "type": "state" },
+        { "sourceId": "aura", "id": "test.0.aura", "type": "state" },
+        { "sourceId": "aura", "id": "test.0.aura-target", "type": "state" }
     ]
 }

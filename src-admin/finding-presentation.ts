@@ -3,6 +3,36 @@ import type { Finding } from '../src/model';
 type FindingPresentation = Pick<Finding, 'kind' | 'outcome'>;
 type GuidanceKeys = readonly [meaning: string, action: string];
 
+type SourceLineFinding = Pick<Finding, 'sourceId' | 'kind' | 'outcome' | 'stale' | 'location'>;
+
+export function formatJavaScriptScriptPath(objectId?: string): string | undefined {
+    if (!objectId?.startsWith('script.js.')) {
+        return undefined;
+    }
+    const path = objectId.slice('script.js.'.length).split('.');
+    return path.length && path.every(Boolean) ? path.join(' / ') : undefined;
+}
+
+export function javascriptSourceLineLocation(
+    finding: SourceLineFinding,
+): { objectId: string; line: number } | undefined {
+    const { objectId, line } = finding.location;
+    if (
+        finding.sourceId !== 'javascript' ||
+        (finding.outcome !== 'missing' &&
+            finding.outcome !== 'dynamic' &&
+            !(finding.outcome === 'invalid' && finding.kind === 'javascript-target-unconfigured')) ||
+        finding.stale ||
+        typeof objectId !== 'string' ||
+        typeof line !== 'number' ||
+        !Number.isSafeInteger(line) ||
+        line <= 0
+    ) {
+        return undefined;
+    }
+    return { objectId, line };
+}
+
 const outcomeLabels: Record<Finding['outcome'], string> = {
     missing: 'missing',
     'type-conflict': 'typeConflict',

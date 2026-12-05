@@ -35,21 +35,28 @@ export const echartsSource = source(
                 diagnostics.push({ code: 'unrecognized-chart-data', location });
                 continue;
             }
-            const linesField = data._ids ? '_ids' : data.lines ? 'lines' : 'l';
+            const hasLineField = (field: string): boolean => Object.prototype.hasOwnProperty.call(data, field);
+            const linesField = hasLineField('_ids') ? '_ids' : hasLineField('lines') ? 'lines' : 'l';
             const rawLines = data[linesField];
-            const lines: unknown[] | undefined =
-                linesField === '_ids'
-                    ? typeof rawLines === 'string'
-                        ? rawLines.split(';').map(id => ({ id }))
-                        : undefined
-                    : Array.isArray(rawLines)
-                      ? rawLines
-                      : undefined;
+            const hasLines = hasLineField('_ids') || hasLineField('lines') || hasLineField('l');
+            const lines: unknown[] | undefined = !hasLines
+                ? []
+                : linesField === '_ids'
+                  ? typeof rawLines === 'string'
+                      ? rawLines.split(';').map(id => ({ id }))
+                      : undefined
+                  : Array.isArray(rawLines)
+                    ? rawLines
+                    : undefined;
             if (!lines) {
                 coverage = 'partial';
                 diagnostics.push({
                     code: 'unrecognized-chart-lines',
-                    location: { objectId: obj._id, path: [...dataPath, linesField] },
+                    location: {
+                        objectId: obj._id,
+                        path: [...dataPath, linesField],
+                        label: 'Expected an array of chart lines or a legacy semicolon-separated ID list',
+                    },
                 });
             }
 
@@ -94,9 +101,15 @@ export const echartsSource = source(
                     path: linesField === '_ids' ? linePath : [...linePath, 'id'],
                     ...(linesField === '_ids' ? { label: `_ids[${i}]` } : {}),
                 };
-                if (!isRecord(line) || typeof line.id !== 'string' || !line.id.trim()) {
+                if (!isRecord(line) || typeof line.id !== 'string') {
                     coverage = 'partial';
-                    diagnostics.push({ code: 'invalid-chart-line', location });
+                    diagnostics.push({
+                        code: 'invalid-chart-line',
+                        location: { ...location, label: `Line ${i + 1}: expected a string data-point ID` },
+                    });
+                    continue;
+                }
+                if (!line.id.trim()) {
                     continue;
                 }
                 const id = line.id;

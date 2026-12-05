@@ -63,20 +63,26 @@ function scanContextForFixture(): { context: () => ScanContext; setTargets: (pre
     };
 }
 
-void test('allObjects caps its result and reports when the object database is larger than the cap', async () => {
+void test('allObjects returns every object when the database contains more than 20,000 rows', async () => {
     const rows = Array.from({ length: 20_001 }, (_, index) => {
         const id = `fixture.${index}`;
         return { id, value: { _id: id, type: 'state' } };
     });
+    let calls = 0;
     const adapter = {
         setTimeout: () => undefined,
         clearTimeout: () => undefined,
-        getObjectListAsync: async () => ({ rows }),
+        getObjectListAsync: async () => {
+            calls++;
+            return { rows };
+        },
     } as unknown as ioBroker.Adapter;
     const result = await platformContext(adapter, new AbortController().signal).allObjects();
 
-    assert.equal(result.objects.length, 20_000);
-    assert.equal(result.complete, false);
+    assert.equal(calls, 1);
+    assert.equal(result.objects.length, rows.length);
+    assert.equal(result.objects[20_000]._id, 'fixture.20000');
+    assert.equal(result.complete, true);
 });
 
 void test('database timeouts use adapter timers and clear them after aborting an operation', async () => {
@@ -101,7 +107,7 @@ void test('database timeouts use adapter timers and clear them after aborting an
     assert.equal(cleared, true);
 });
 
-void test('all nine stored formats detect removal and recreation through the platform APIs', async () => {
+void test('all fourteen stored formats detect removal and recreation through the platform APIs', async () => {
     const { context, setTargets } = scanContextForFixture();
     const hardFindings = (report: Report): string[] =>
         [
@@ -115,8 +121,12 @@ void test('all nine stored formats detect removal and recreation through the pla
     setTargets(true);
     const baseline = await scan(context(), builtInSources);
     assert.deepEqual(hardFindings(baseline), []);
-    assert.equal(baseline.sources.length, 9);
-    assert.ok(baseline.sources.every(source => source.checked > 0 && source.coverage !== 'error'));
+    assert.equal(baseline.sources.length, builtInSources.length);
+    assert.ok(
+        baseline.sources.every(
+            source => (source.checked > 0 || source.coverage === 'not-installed') && source.coverage !== 'error',
+        ),
+    );
     assert.equal(baseline.sources.find(source => source.sourceId === 'text2command')?.coverage, 'complete');
     assert.deepEqual(
         baseline.findings

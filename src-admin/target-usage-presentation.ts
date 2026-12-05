@@ -1,14 +1,25 @@
 import type { TargetUsageStatus } from '../src/target-usage';
 
-export function targetUsageFamilyDiagnostic(code: string, translatedStateListLimit: string): string {
-    return code === 'state-list-limit' ? translatedStateListLimit : code;
+export function targetUsageFamilyDiagnostic(
+    code: string,
+    translatedStateListLimit: string,
+    translatedObjectScanIncomplete = 'object-scan-incomplete',
+): string {
+    if (code === 'state-list-limit') {
+        return translatedStateListLimit;
+    }
+    return code === 'object-scan-incomplete' ? translatedObjectScanIncomplete : code;
 }
 
 export function targetUsageSourceDiagnostic(
     code: string,
     translatedDynamicTargetUsage: string,
     translatedObjectScanIncomplete = 'object-scan-incomplete',
+    translatedUnsupportedTarget = 'unsupported-target-id',
 ): string {
+    if (code === 'unsupported-target-id') {
+        return translatedUnsupportedTarget;
+    }
     if (code === 'dynamic-target-usage') {
         return translatedDynamicTargetUsage;
     }

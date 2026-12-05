@@ -4,14 +4,14 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Candidate, ScanContext, Source } from '../src/model';
-import { profileSource, type Profile } from '../src/profiles';
 import { aliasSource } from '../src/sources/alias';
 import { javascriptSource } from '../src/sources/javascript';
+import { scenesSource } from '../src/sources/scenes';
 import { scan } from '../src/scan';
 import { deleteAliasObjectSafely } from '../src/alias-deletion';
 import { EnumMemberChangedError, removeEnumMemberSafely } from '../src/enum-members';
 import { RequestError, ScanService } from '../src/service';
-import { Storage } from '../src/storage';
+import { Storage, type HistoryItem } from '../src/storage';
 
 const context = (signal: AbortSignal): ScanContext => ({
     signal,
@@ -67,14 +67,6 @@ async function complete(service: ScanService): Promise<void> {
     }
     assert.notEqual(service.state, 'running');
 }
-
-const profile: Profile = {
-    id: 'sample-lamp-links',
-    version: 1,
-    adapter: 'samplelamp',
-    collection: { type: 'instance-config' },
-    rules: [{ id: 'primary-state', path: ['primaryState'], format: 'id', expected: ['state'], usage: 'read' }],
-};
 
 function usageCandidate(targetId: string, line: number): Candidate {
     return {
@@ -155,7 +147,6 @@ function enumMemberFixture(
         scanContext,
         async () => undefined,
         undefined,
-        undefined,
         async ({ enumId: requestedEnumId, index, targetId: expectedTargetId }) =>
             removeEnumMemberSafely(
                 requestedEnumId,
@@ -219,7 +210,6 @@ function aliasDeletionFixture(
         async () => undefined,
         undefined,
         undefined,
-        undefined,
         async ({ aliasId: requestedAliasId, direction, expectedTargetId }) =>
             deleteAliasObjectSafely(
                 requestedAliasId,
@@ -235,6 +225,700 @@ function aliasDeletionFixture(
     );
     return { service, aliasId, readAlias: () => aliasObject, deletionCount: () => deletions };
 }
+
+type BatchAliasInput = {
+    aliasId: string;
+    targetId: string;
+    aliasIdValue?: unknown;
+    enabled?: boolean;
+    unconfigured?: boolean;
+};
+
+function batchAliasDeletionFixture(
+    directory: string,
+    options: { aliases?: BatchAliasInput[]; lookupFailure?: boolean; deleteFailureAt?: number } = {},
+): {
+    service: ScanService;
+    storage: Storage;
+    aliases: Map<string, ioBroker.Object | null>;
+    targets: Map<string, ioBroker.Object>;
+    deleteAttempts: number;
+} {
+    const inputs = options.aliases ?? [{ aliasId: 'alias.0.room.lamp', targetId: 'device.0.missing' }];
+    const aliases = new Map<string, ioBroker.Object | null>();
+    const targets = new Map<string, ioBroker.Object>();
+    for (const input of inputs) {
+        aliases.set(input.aliasId, {
+            _id: input.aliasId,
+            type: 'state',
+            common: {
+                name: input.aliasId,
+                enabled: input.enabled ?? true,
+                ...(input.unconfigured ? {} : { alias: { id: input.aliasIdValue ?? input.targetId } }),
+            },
+            native: { retained: true },
+        } as unknown as ioBroker.Object);
+    }
+    let deleteAttempts = 0;
+    const aliasIds = new Set(inputs.map(input => input.aliasId));
+    const storage = new Storage(directory);
+    const scanContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async objects(type, prefix) {
+            return type === 'state' && prefix === 'alias.0.'
+                ? [...aliases.values()].filter((object): object is ioBroker.Object => !!object)
+                : [];
+        },
+        async allObjects() {
+            return {
+                complete: true,
+                objects: inputs.map((input, index) => ({
+                    _id: `script.js.fixture.${index}`,
+                    type: 'script',
+                    common: { refs: [input.aliasId] },
+                    native: {},
+                })) as unknown as ioBroker.Object[],
+            };
+        },
+        async object(id) {
+            return aliases.get(id) ?? targets.get(id) ?? null;
+        },
+    });
+    const referenceSource: Source = {
+        id: 'fixture-reference',
+        async *collect() {
+            yield {
+                instanceId: 'fixture-reference.0',
+                coverage: 'complete',
+                candidates: inputs.map((input, index) => ({
+                    sourceId: 'fixture-reference',
+                    instanceId: 'fixture-reference.0',
+                    targetId: input.aliasId,
+                    expected: ['state'] as const,
+                    usage: 'read' as const,
+                    kind: 'literal',
+                    location: { objectId: `script.js.consumer.${index}`, line: index + 1 },
+                })),
+                diagnostics: [],
+            };
+        },
+    };
+    const service = new ScanService(
+        storage,
+        [aliasSource, referenceSource],
+        scanContext,
+        async () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+            instanceId: 'refcheck.0',
+            getObject: async (id, user) => {
+                assert.equal(user, 'system.user.admin');
+                if (options.lookupFailure) {
+                    throw new Error('ACL denied');
+                }
+                return aliases.get(id) ?? targets.get(id) ?? null;
+            },
+            deleteObject: async (id, user) => {
+                assert.equal(user, 'system.user.admin');
+                assert.equal(aliasIds.has(id), true, 'only a selected alias ID may be deleted');
+                deleteAttempts++;
+                if (options.deleteFailureAt === deleteAttempts) {
+                    throw new Error('delete failed');
+                }
+                aliases.set(id, null);
+            },
+        },
+    );
+    return {
+        service,
+        storage,
+        aliases,
+        targets,
+        get deleteAttempts() {
+            return deleteAttempts;
+        },
+    };
+}
+
+const batchAuthorization = { user: 'system.user.admin', instanceId: 'refcheck.0' };
+
+void test('deletes selected simple missing aliases only after a private Admin-importable backup and reports inbound references', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = batchAliasDeletionFixture(directory);
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+    assert.ok(finding);
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: [finding.key] },
+        batchAuthorization,
+    )) as {
+        preparationId: string;
+        inboundCoverage: string;
+        items: { aliasId: string; targetId: string; inbound: { count: number } }[];
+        backup: { backupId: string; fileName: string; byteLength: number; ready: boolean };
+    };
+    assert.equal(prepared.inboundCoverage, 'partial');
+    assert.equal(prepared.items[0].aliasId, 'alias.0.room.lamp');
+    assert.equal(prepared.items[0].targetId, 'device.0.missing');
+    assert.ok(prepared.items[0].inbound.count >= 2);
+    assert.equal(prepared.backup.ready, true);
+    assert.equal(fixture.deleteAttempts, 0);
+    const backup = (await fixture.service.request(
+        { version: 1, action: 'downloadAliasDeletionBackup', backupId: prepared.backup.backupId },
+        batchAuthorization,
+    )) as { contents: string; byteLength: number };
+    assert.equal(backup.byteLength, prepared.backup.byteLength);
+    const imported = JSON.parse(backup.contents) as Record<string, ioBroker.Object>;
+    assert.deepEqual(Object.keys(imported), ['alias.0.room.lamp']);
+    assert.equal(imported['alias.0.room.lamp'].common.name, 'alias.0.room.lamp');
+    assert.equal(imported['alias.0.room.lamp'].native?.retained, true);
+
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 1,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { aliasId: string; targetId: string; status: string }[]; followUpScan?: { scanId: string } };
+    assert.deepEqual(result.outcomes, [
+        { aliasId: 'alias.0.room.lamp', targetId: 'device.0.missing', status: 'deleted', reason: undefined },
+    ]);
+    assert.ok(result.followUpScan?.scanId);
+    await complete(fixture.service);
+    assert.equal(fixture.aliases.get('alias.0.room.lamp'), null);
+    assert.equal(fixture.targets.has('device.0.missing'), false);
+    assert.equal(fixture.deleteAttempts, 1);
+    await fixture.service.stop();
+});
+
+void test('refuses batch deletion when the recovery backup is no longer private and verified', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-backup-changed-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = batchAliasDeletionFixture(directory);
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+    assert.ok(finding);
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: [finding.key] },
+        batchAuthorization,
+    )) as { preparationId: string };
+    fixture.storage.readAliasDeletionBackup = async () => {
+        throw new Error('Backup ACL or contents changed');
+    };
+
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 1,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { status: string; reason?: string }[]; followUpScan?: unknown };
+
+    assert.deepEqual(result.outcomes, [
+        {
+            aliasId: 'alias.0.room.lamp',
+            targetId: 'device.0.missing',
+            status: 'failed',
+            reason: 'backup-not-verified',
+        },
+    ]);
+    assert.equal(result.followUpScan, undefined);
+    assert.equal(fixture.deleteAttempts, 0);
+    assert.notEqual(fixture.aliases.get('alias.0.room.lamp'), null);
+    await fixture.service.stop();
+});
+
+void test('batch deletion accepts safe alias IDs with internal ASCII spaces through preparation and confirmation', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-spaces-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const aliasId = 'alias.0.Sensoren.Bewegungsmelder.Katzenklo Bewegungsmelder.occupancy_timeout';
+    const fixture = batchAliasDeletionFixture(directory, {
+        aliases: [{ aliasId, targetId: 'device.0.missing' }],
+    });
+    fixture.service.start();
+    await complete(fixture.service);
+    const report = fixture.storage.current.report;
+    assert.ok(report);
+    const finding = report.findings.find(item => item.location.objectId === aliasId);
+    assert.ok(finding);
+
+    const candidates = (await request(fixture.service, 'aliasDeletionCandidates', { reportId: report.id })) as {
+        eligibleCount: number;
+        eligibleKeys: string[];
+    };
+    assert.equal(candidates.eligibleCount, 1);
+    assert.deepEqual(candidates.eligibleKeys, [finding.key]);
+
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId: report.id, keys: [finding.key] },
+        batchAuthorization,
+    )) as { preparationId: string; count: number; items: { aliasId: string }[]; backup: { ready: boolean } };
+    assert.equal(prepared.count, 1);
+    assert.deepEqual(
+        prepared.items.map(item => item.aliasId),
+        [aliasId],
+    );
+    assert.equal(prepared.backup.ready, true);
+
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 1,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { aliasId: string; status: string }[] };
+    assert.deepEqual(result.outcomes, [
+        { aliasId, targetId: 'device.0.missing', status: 'deleted', reason: undefined },
+    ]);
+    await complete(fixture.service);
+    assert.equal(fixture.aliases.get(aliasId), null);
+    assert.equal(fixture.deleteAttempts, 1);
+    await fixture.service.stop();
+});
+
+void test('batch deletion prepares and deletes an individually deletable unconfigured alias', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-unconfigured-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const aliasId = 'alias.0.unconfigured';
+    const fixture = batchAliasDeletionFixture(directory, {
+        aliases: [{ aliasId, targetId: '', unconfigured: true }],
+    });
+    fixture.service.start();
+    await complete(fixture.service);
+    const report = fixture.storage.current.report;
+    assert.ok(report);
+    const finding = report.findings.find(item => item.location.objectId === aliasId);
+    assert.ok(finding);
+    assert.equal(finding.kind, 'alias-target-unconfigured');
+    assert.equal(finding.outcome, 'invalid');
+    assert.equal(finding.targetId, '');
+
+    const candidates = (await request(fixture.service, 'aliasDeletionCandidates', { reportId: report.id })) as {
+        eligibleCount: number;
+        eligibleKeys: string[];
+    };
+    assert.equal(candidates.eligibleCount, 1);
+    assert.deepEqual(candidates.eligibleKeys, [finding.key]);
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId: report.id, keys: [finding.key] },
+        batchAuthorization,
+    )) as { preparationId: string; count: number; backup: { backupId: string; ready: boolean } };
+    assert.equal(prepared.count, 1);
+    assert.equal(prepared.backup.ready, true);
+    const backup = (await fixture.service.request(
+        { version: 1, action: 'downloadAliasDeletionBackup', backupId: prepared.backup.backupId },
+        batchAuthorization,
+    )) as { contents: string };
+    assert.deepEqual(Object.keys(JSON.parse(backup.contents)), [aliasId]);
+    assert.equal(fixture.deleteAttempts, 0);
+
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 1,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { aliasId: string; targetId: string; status: string }[]; followUpScan?: { scanId: string } };
+    assert.deepEqual(result.outcomes, [{ aliasId, targetId: '', status: 'deleted', reason: undefined }]);
+    assert.ok(result.followUpScan?.scanId);
+    await complete(fixture.service);
+    assert.equal(fixture.aliases.get(aliasId), null);
+    assert.equal(fixture.deleteAttempts, 1);
+    await fixture.service.stop();
+});
+
+void test('deduplicates duplicate findings for one alias and rejects conflicting target evidence', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-deduplicate-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = batchAliasDeletionFixture(directory);
+    fixture.service.start();
+    await complete(fixture.service);
+    const report = fixture.storage.current.report;
+    assert.ok(report);
+    const finding = report.findings[0];
+    assert.ok(finding);
+    const duplicate = { ...finding, key: 'f'.repeat(64) };
+    report.findings.push(duplicate);
+
+    const candidates = (await request(fixture.service, 'aliasDeletionCandidates', { reportId: report.id })) as {
+        eligibleCount: number;
+        eligibleKeys: string[];
+    };
+    assert.equal(candidates.eligibleCount, 1);
+    assert.deepEqual(candidates.eligibleKeys, [finding.key]);
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId: report.id, keys: [finding.key, duplicate.key] },
+        batchAuthorization,
+    )) as { preparationId: string; count: number };
+    assert.equal(prepared.count, 1);
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 1,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { aliasId: string; status: string }[] };
+    assert.deepEqual(
+        result.outcomes.map(outcome => [outcome.aliasId, outcome.status]),
+        [['alias.0.room.lamp', 'deleted']],
+    );
+    assert.equal(fixture.deleteAttempts, 1);
+    await complete(fixture.service);
+    await fixture.service.stop();
+
+    const conflictDirectory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-conflicting-'));
+    t.after(() => rm(conflictDirectory, { recursive: true, force: true }));
+    const conflictFixture = batchAliasDeletionFixture(conflictDirectory);
+    conflictFixture.service.start();
+    await complete(conflictFixture.service);
+    const conflictReport = conflictFixture.storage.current.report;
+    assert.ok(conflictReport);
+    const original = conflictReport.findings[0];
+    assert.ok(original);
+    const conflicting = { ...original, key: 'e'.repeat(64), targetId: 'device.0.other-missing' };
+    conflictReport.findings.push(conflicting);
+
+    const conflictingCandidates = (await request(conflictFixture.service, 'aliasDeletionCandidates', {
+        reportId: conflictReport.id,
+    })) as { eligibleCount: number };
+    assert.equal(conflictingCandidates.eligibleCount, 0);
+    await assert.rejects(
+        conflictFixture.service.request(
+            {
+                version: 1,
+                action: 'prepareAliasDeletion',
+                reportId: conflictReport.id,
+                keys: [original.key, conflicting.key],
+            },
+            batchAuthorization,
+        ),
+        RequestError,
+    );
+    assert.equal(conflictFixture.deleteAttempts, 0);
+    await conflictFixture.service.stop();
+});
+
+void test('select-all candidate lookup covers filtered findings beyond the current findings page and enforces the batch bound', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-pages-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const aliases = Array.from({ length: 3 }, (_, index) => ({
+        aliasId: `alias.0.room.lamp${index}`,
+        targetId: `device.0.missing${index}`,
+    }));
+    const fixture = batchAliasDeletionFixture(directory, { aliases });
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const candidates = (await request(fixture.service, 'aliasDeletionCandidates', {
+        reportId,
+        offset: 0,
+        limit: 1,
+        sourceId: 'alias',
+        status: 'active',
+        outcomes: ['missing'],
+    })) as { eligibleCount: number; eligibleKeys: string[]; selectAllAcrossFilter: boolean };
+    assert.equal(candidates.eligibleCount, 3);
+    assert.equal(candidates.eligibleKeys.length, 3);
+    assert.equal(candidates.selectAllAcrossFilter, true);
+    await fixture.service.stop();
+});
+
+void test('fails closed on ineligible findings, manipulated keys, invalid counts, and lookup or backup failures', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-deny-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const cases: BatchAliasInput[] = [
+        {
+            aliasId: 'alias.0.directional',
+            targetId: 'device.0.missing-read',
+            aliasIdValue: { read: 'device.0.missing-read', write: 'device.0.present' },
+        },
+        { aliasId: 'alias.0.cycle', targetId: 'alias.0.other' },
+        { aliasId: 'alias.0.inactive', targetId: 'device.0.missing-inactive', enabled: false },
+    ];
+    const fixture = batchAliasDeletionFixture(directory, { aliases: cases });
+    fixture.targets.set('device.0.present', {
+        _id: 'device.0.present',
+        type: 'state',
+        common: {},
+        native: {},
+    } as unknown as ioBroker.Object);
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const findings = ((await request(fixture.service, 'findings')) as { items: { key: string; targetId: string }[] })
+        .items;
+    assert.ok(findings.length >= 3);
+    const candidateKeys = (await request(fixture.service, 'aliasDeletionCandidates', { reportId })) as {
+        eligibleKeys: string[];
+        eligibleCount: number;
+    };
+    assert.equal(candidateKeys.eligibleCount, 2);
+    await assert.rejects(
+        fixture.service.request(
+            { version: 1, action: 'prepareAliasDeletion', reportId, keys: ['a'.repeat(64)] },
+            batchAuthorization,
+        ),
+        RequestError,
+    );
+    await assert.rejects(
+        fixture.service.request({ version: 1, action: 'prepareAliasDeletion', reportId, keys: [] }, batchAuthorization),
+        RequestError,
+    );
+    const validDirectory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-lookup-fail-'));
+    t.after(() => rm(validDirectory, { recursive: true, force: true }));
+    const lookupFailure = batchAliasDeletionFixture(validDirectory, { lookupFailure: true });
+    lookupFailure.service.start();
+    await complete(lookupFailure.service);
+    const lookupReportId = (lookupFailure.service.status() as { report: { id: string } }).report.id;
+    const validFinding = ((await request(lookupFailure.service, 'findings')) as { items: { key: string }[] }).items[0];
+    await assert.rejects(
+        lookupFailure.service.request(
+            { version: 1, action: 'prepareAliasDeletion', reportId: lookupReportId, keys: [validFinding.key] },
+            batchAuthorization,
+        ),
+        RequestError,
+    );
+    assert.equal(lookupFailure.deleteAttempts, 0);
+    await lookupFailure.service.stop();
+
+    const backupFailureDirectory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-backup-fail-'));
+    t.after(() => rm(backupFailureDirectory, { recursive: true, force: true }));
+    const backupFailure = batchAliasDeletionFixture(backupFailureDirectory);
+    backupFailure.service.start();
+    await complete(backupFailure.service);
+    const backupFailureReportId = (backupFailure.service.status() as { report: { id: string } }).report.id;
+    const backupFailureFinding = ((await request(backupFailure.service, 'findings')) as { items: { key: string }[] })
+        .items[0];
+    backupFailure.storage.saveAliasDeletionBackup = async () => {
+        throw new Error('disk full');
+    };
+    await assert.rejects(
+        backupFailure.service.request(
+            {
+                version: 1,
+                action: 'prepareAliasDeletion',
+                reportId: backupFailureReportId,
+                keys: [backupFailureFinding.key],
+            },
+            batchAuthorization,
+        ),
+        RequestError,
+    );
+    assert.equal(backupFailure.deleteAttempts, 0);
+    await backupFailure.service.stop();
+    await fixture.service.stop();
+});
+
+void test('does not delete changed aliases or repaired targets and consumes expired or replayed preparations', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-changed-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = batchAliasDeletionFixture(directory, {
+        aliases: [
+            { aliasId: 'alias.0.room.lamp', targetId: 'device.0.missing' },
+            { aliasId: 'alias.0.room.fan', targetId: 'device.0.missing-fan' },
+        ],
+    });
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const findings = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items;
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: findings.map(item => item.key) },
+        batchAuthorization,
+    )) as { preparationId: string };
+    const alias = fixture.aliases.get('alias.0.room.lamp')!;
+    (alias.common as Record<string, unknown>).alias = { id: 'device.0.changed' };
+    fixture.targets.set('device.0.missing-fan', {
+        _id: 'device.0.missing-fan',
+        type: 'state',
+        common: {},
+        native: {},
+    } as unknown as ioBroker.Object);
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 2,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { status: string; reason?: string }[]; followUpScan?: unknown };
+    assert.deepEqual(
+        result.outcomes.map(item => item.status),
+        ['skipped', 'skipped'],
+    );
+    assert.equal(fixture.deleteAttempts, 0);
+    assert.equal(result.followUpScan, undefined);
+    await assert.rejects(
+        fixture.service.request(
+            {
+                version: 1,
+                action: 'confirmAliasDeletion',
+                preparationId: prepared.preparationId,
+                confirmedCount: 2,
+                riskAcknowledged: true,
+            },
+            batchAuthorization,
+        ),
+        RequestError,
+    );
+    await fixture.service.stop();
+});
+
+void test('returns per-alias partial failures, enqueues one follow-up scan, and rejects concurrent confirmations', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-partial-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const aliases = [
+        { aliasId: 'alias.0.room.lamp1', targetId: 'device.0.missing1' },
+        { aliasId: 'alias.0.room.lamp2', targetId: 'device.0.missing2' },
+    ];
+    const fixture = batchAliasDeletionFixture(directory, { aliases, deleteFailureAt: 2 });
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const findings = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items;
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: findings.map(item => item.key) },
+        batchAuthorization,
+    )) as { preparationId: string };
+    const outcomes = await Promise.allSettled([
+        fixture.service.request(
+            {
+                version: 1,
+                action: 'confirmAliasDeletion',
+                preparationId: prepared.preparationId,
+                confirmedCount: 2,
+                riskAcknowledged: true,
+            },
+            batchAuthorization,
+        ),
+        fixture.service.request(
+            {
+                version: 1,
+                action: 'confirmAliasDeletion',
+                preparationId: prepared.preparationId,
+                confirmedCount: 2,
+                riskAcknowledged: true,
+            },
+            batchAuthorization,
+        ),
+    ]);
+    const fulfilled = outcomes.find(item => item.status === 'fulfilled');
+    assert.ok(fulfilled && fulfilled.status === 'fulfilled');
+    const result = fulfilled.value as { outcomes: { status: string }[]; followUpScan?: { scanId: string } };
+    assert.deepEqual(
+        result.outcomes.map(item => item.status),
+        ['deleted', 'failed'],
+    );
+    assert.ok(result.followUpScan?.scanId);
+    assert.equal(outcomes.filter(item => item.status === 'rejected').length, 1);
+    assert.equal(fixture.deleteAttempts, 2);
+    await complete(fixture.service);
+    await fixture.service.stop();
+});
+
+void test('expires preparations, rejects instance or user mismatches, and fails closed on concurrent scans', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-expiry-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = batchAliasDeletionFixture(directory);
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: [finding.key] },
+        batchAuthorization,
+    )) as { preparationId: string };
+    await assert.rejects(
+        fixture.service.request(
+            {
+                version: 1,
+                action: 'confirmAliasDeletion',
+                preparationId: prepared.preparationId,
+                confirmedCount: 1,
+                riskAcknowledged: true,
+            },
+            { user: 'system.user.other', instanceId: 'refcheck.0' },
+        ),
+        RequestError,
+    );
+    await assert.rejects(
+        fixture.service.request(
+            {
+                version: 1,
+                action: 'confirmAliasDeletion',
+                preparationId: prepared.preparationId,
+                confirmedCount: 1,
+                riskAcknowledged: true,
+            },
+            { user: 'system.user.admin', instanceId: 'refcheck.1' },
+        ),
+        RequestError,
+    );
+    const internal = fixture.service as unknown as {
+        aliasDeletionPreparations: Map<string, { expiresAt: number }>;
+    };
+    internal.aliasDeletionPreparations.get(prepared.preparationId)!.expiresAt = Date.now() - 1;
+    await assert.rejects(
+        fixture.service.request(
+            {
+                version: 1,
+                action: 'confirmAliasDeletion',
+                preparationId: prepared.preparationId,
+                confirmedCount: 1,
+                riskAcknowledged: true,
+            },
+            batchAuthorization,
+        ),
+        RequestError,
+    );
+    assert.equal(fixture.deleteAttempts, 0);
+
+    const fresh = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: [finding.key] },
+        batchAuthorization,
+    )) as { preparationId: string };
+    fixture.service.start();
+    await assert.rejects(
+        fixture.service.request(
+            {
+                version: 1,
+                action: 'confirmAliasDeletion',
+                preparationId: fresh.preparationId,
+                confirmedCount: 1,
+                riskAcknowledged: true,
+            },
+            batchAuthorization,
+        ),
+        RequestError,
+    );
+    assert.equal(fixture.deleteAttempts, 0);
+    await complete(fixture.service);
+    await fixture.service.stop();
+});
 
 void test('deletes only the current unconfigured alias object and rescans', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-delete-'));
@@ -306,6 +990,31 @@ void test('rejects alias deletion when the alias target changed after the report
     assert.equal(fixture.deletionCount(), 0);
     assert.ok(fixture.readAlias());
     await fixture.service.stop();
+});
+
+void test('rejects individual alias deletion when it became disabled or deleted after the scan', async t => {
+    for (const marker of ['disabled', 'deleted'] as const) {
+        const directory = await mkdtemp(join(testTempRoot, `refcheck-alias-delete-${marker}-`));
+        t.after(() => rm(directory, { recursive: true, force: true }));
+        const fixture = aliasDeletionFixture(directory);
+        fixture.service.start();
+        await complete(fixture.service);
+        const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+        const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+        assert.ok(finding);
+        const alias = fixture.readAlias();
+        assert.ok(alias);
+        if (marker === 'disabled') {
+            (alias.common as Record<string, unknown>).enabled = false;
+        } else {
+            (alias.native as Record<string, unknown>).deleted = true;
+        }
+
+        await assert.rejects(request(fixture.service, 'removeAlias', { key: finding.key, reportId }), RequestError);
+        assert.equal(fixture.deletionCount(), 0);
+        assert.ok(fixture.readAlias());
+        await fixture.service.stop();
+    }
 });
 
 void test('removes only the exact missing IoT enum member and starts a fresh scan', async t => {
@@ -444,20 +1153,55 @@ void test('safely re-reads enum members and preserves the array when its index n
     assert.deepEqual(members, ['first', 'changed', 'last']);
 });
 
-void test('persists imported profiles and ignore decisions; restarting and rescanning needs no code changes', async t => {
+void test('ignores legacy custom profiles and rejects profile API requests', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-legacy-profiles-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    await writeFile(
+        join(directory, 'refcheck-v1.json'),
+        JSON.stringify({
+            version: 1,
+            history: [],
+            custom: [{ profile: { id: 'legacy', adapter: 'samplelamp' }, enabled: true }],
+            ignored: [],
+        }),
+    );
+    const store = new Storage(directory);
+    await store.load();
+    assert.deepEqual(store.current, { version: 1, history: [], ignored: [] });
+
+    const service = new ScanService(store, [], context, async () => undefined);
+    for (const action of ['profiles', 'importProfile', 'setProfile', 'removeProfile']) {
+        await assert.rejects(request(service, action), RequestError);
+    }
+    await service.stop();
+});
+
+void test('persists ignore decisions and reports across restart without profile imports', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-service-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const store = new Storage(directory);
     const builtIn: Source = {
-        id: 'alias',
+        id: 'fixture',
         async *collect() {
-            yield { instanceId: 'alias.0', coverage: 'complete', candidates: [], diagnostics: [] };
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'complete',
+                candidates: [
+                    {
+                        sourceId: 'fixture',
+                        instanceId: 'fixture.0',
+                        targetId: 'samplelamp.0.missing',
+                        expected: ['state'],
+                        usage: 'read',
+                        kind: 'literal',
+                        location: { objectId: 'fixture.0.config', path: ['native', 'primaryState'] },
+                    },
+                ],
+                diagnostics: [],
+            };
         },
     };
     const service = new ScanService(store, [builtIn], context, async () => undefined);
-    await assert.rejects(request(service, 'importProfile', { profile: { ...profile, id: 'alias' } }), RequestError);
-    await request(service, 'importProfile', { profile });
-    await request(service, 'setProfile', { id: profile.id, enabled: true });
     const initial = service.start();
     assert.deepEqual(service.start(), { ...initial, alreadyRunning: true });
     await complete(service);
@@ -471,7 +1215,6 @@ void test('persists imported profiles and ignore decisions; restarting and resca
     await restored.load();
     const restarted = new ScanService(restored, [builtIn], context, async () => undefined);
     assert.equal(restored.current.report?.id, first?.id);
-    assert.equal(restored.current.custom[0].enabled, true);
     restarted.start();
     await complete(restarted);
     assert.notEqual(restored.current.report?.id, first?.id);
@@ -485,60 +1228,10 @@ void test('persists imported profiles and ignore decisions; restarting and resca
     await restarted.stop();
 });
 
-void test('automatically loads adapter-provided profiles without replacing built-in or custom profiles', async t => {
-    const directory = await mkdtemp(join(testTempRoot, 'refcheck-auto-profile-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const builtIn: Source = {
-        id: 'alias',
-        async *collect() {
-            yield { instanceId: 'alias.0', coverage: 'complete', candidates: [], diagnostics: [] };
-        },
-    };
-    const automatic: Profile = {
-        ...profile,
-        id: 'sample-lamp-automatic',
-    };
-    const store = new Storage(directory);
-    const service = new ScanService(
-        store,
-        [builtIn],
-        context,
-        async () => undefined,
-        async () => [profileSource(automatic)],
-    );
-    const manual = { ...profile, id: 'sample-lamp-manual' };
-    await request(service, 'importProfile', { profile: manual });
-    await request(service, 'setProfile', { id: manual.id, enabled: true });
-    const profileInfo = (await request(service, 'profiles')) as {
-        builtIn: string[];
-        automatic: string[];
-        custom: { profile: { id: string }; enabled: boolean }[];
-    };
-    assert.deepEqual(profileInfo.builtIn, ['alias']);
-    assert.deepEqual(profileInfo.automatic, [automatic.id]);
-    assert.deepEqual(
-        profileInfo.custom.map(entry => [entry.profile.id, entry.enabled]),
-        [[manual.id, true]],
-    );
-    await assert.rejects(request(service, 'importProfile', { profile: automatic }), RequestError);
-
-    service.start();
-    await complete(service);
-    assert.deepEqual(
-        new Set(store.current.report?.sources.map(source => source.sourceId)),
-        new Set(['alias', `profile:${automatic.id}`, `profile:${manual.id}`]),
-    );
-    assert.deepEqual(
-        new Set(store.current.report?.findings.map(finding => finding.sourceId)),
-        new Set([`profile:${automatic.id}`, `profile:${manual.id}`]),
-    );
-    await service.stop();
-});
-
-void test('on-demand target usage includes built-in and enabled profiles without persisting scan data', async t => {
+void test('on-demand target usage includes built-in sources without persisting scan data', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
-    const targets = ['alias.0.direct', 'alias.0.profile', '0_userdata.0.direct', '0_userdata.0.disabled'].map(
+    const targets = ['alias.0.direct', 'alias.0.unused', '0_userdata.0.direct', '0_userdata.0.unused'].map(
         id => ({ _id: id, type: 'state' }) as unknown as ioBroker.Object,
     );
     const builtIn: Source = {
@@ -571,13 +1264,6 @@ void test('on-demand target usage includes built-in and enabled profiles without
             };
         },
     };
-    const automatic: Profile = { ...profile, id: 'sample-lamp-automatic' };
-    const manual: Profile = { ...profile, id: 'sample-lamp-manual' };
-    const disabled: Profile = {
-        ...profile,
-        id: 'sample-lamp-disabled',
-        rules: [{ id: 'disabled-target', path: ['disabledTarget'], format: 'id', expected: ['state'], usage: 'read' }],
-    };
     const store = new Storage(directory);
     const service = new ScanService(
         store,
@@ -585,35 +1271,11 @@ void test('on-demand target usage includes built-in and enabled profiles without
         signal => ({
             ...context(signal),
             async objects(type, prefix) {
-                if (type === 'instance' && prefix === 'system.adapter.samplelamp.') {
-                    return [
-                        {
-                            _id: `${prefix}0`,
-                            type: 'instance',
-                            common: { enabled: true },
-                            native: { primaryState: 'alias.0.profile', disabledTarget: '0_userdata.0.disabled' },
-                        } as unknown as ioBroker.Object,
-                    ];
-                }
                 return type === 'state' ? targets.filter(object => object._id.startsWith(prefix)) : [];
-            },
-            async object(id) {
-                return id === 'system.adapter.samplelamp.0'
-                    ? ({
-                          _id: id,
-                          type: 'instance',
-                          common: { enabled: true },
-                          native: { primaryState: 'alias.0.profile', disabledTarget: '0_userdata.0.disabled' },
-                      } as unknown as ioBroker.Object)
-                    : null;
             },
         }),
         async () => undefined,
-        async () => [profileSource(automatic)],
     );
-    await request(service, 'importProfile', { profile: manual });
-    await request(service, 'setProfile', { id: manual.id, enabled: true });
-    await request(service, 'importProfile', { profile: disabled });
 
     const result = (await request(service, 'targetUsage')) as {
         coverage: string;
@@ -624,14 +1286,14 @@ void test('on-demand target usage includes built-in and enabled profiles without
         result.items.map(item => [item.targetId, item.status]),
         [
             ['0_userdata.0.direct', 'used'],
-            ['0_userdata.0.disabled', 'not-referenced'],
+            ['0_userdata.0.unused', 'not-referenced'],
             ['alias.0.direct', 'used'],
-            ['alias.0.profile', 'used'],
+            ['alias.0.unused', 'not-referenced'],
         ],
     );
     assert.deepEqual(
-        result.items.find(item => item.targetId === 'alias.0.profile')?.references.map(reference => reference.sourceId),
-        ['profile:sample-lamp-automatic', 'profile:sample-lamp-manual'],
+        result.items.find(item => item.targetId === 'alias.0.direct')?.references.map(reference => reference.sourceId),
+        ['fixture'],
     );
     assert.equal(store.current.report, undefined);
     await service.stop();
@@ -1018,6 +1680,139 @@ void test('target usage reports exact object configuration and enum references i
         sourceId: 'enum-reference',
         instanceId: '',
         location: { objectId: 'enum.rooms.living', path: ['common', 'members', 0] },
+    });
+    await service.stop();
+});
+
+void test('includes manually created States across namespaces and validates custom-target details', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-manual-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const target = {
+        _id: 'javascript.0.manuallyCreated',
+        type: 'state',
+        common: { desc: 'Manually created' },
+    } as unknown as ioBroker.Object;
+    const ordinaryState = { _id: 'javascript.0.ordinary', type: 'state', common: {}, native: {} } as ioBroker.Object;
+    const scene = {
+        _id: 'scene.0.manual-target',
+        type: 'state',
+        common: { engine: 'system.adapter.scenes.0', enabled: true },
+        native: { members: [{ id: target._id }] },
+    } as unknown as ioBroker.Object;
+    const sceneInstance = {
+        _id: 'system.adapter.scenes.0',
+        type: 'instance',
+        common: { enabled: true },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const scanContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async allObjects() {
+            return { objects: [target, ordinaryState, scene, sceneInstance], complete: true };
+        },
+        async objects(type, prefix) {
+            if (type === 'instance' && prefix === 'system.adapter.scenes.') {
+                return [sceneInstance];
+            }
+            if (type === 'state' && prefix === 'scene.0.') {
+                return [scene];
+            }
+            return [];
+        },
+        async object(id) {
+            return [target, ordinaryState, scene, sceneInstance].find(object => object._id === id) ?? null;
+        },
+    });
+    const service = new ScanService(new Storage(directory), [scenesSource], scanContext, async () => undefined);
+
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        families: { 'custom-data': { coverage: string } };
+        items: {
+            targetId: string;
+            family: string;
+            status: string;
+            references: { sourceId: string; location: { objectId?: string } }[];
+        }[];
+    };
+    assert.equal(result.coverage, 'complete');
+    assert.equal(result.families['custom-data'].coverage, 'complete');
+    assert.deepEqual(
+        result.items.map(item => [item.targetId, item.family, item.status]),
+        [['javascript.0.manuallyCreated', 'custom-data', 'used']],
+    );
+    assert.equal(result.items[0].references[0].sourceId, 'object-configuration');
+    assert.equal(result.items[0].references[0].location.objectId, scene._id);
+
+    await assert.rejects(request(service, 'targetUsageReferences', { targetId: ordinaryState._id }), RequestError);
+    const detail = (await request(service, 'targetUsageReferences', { targetId: target._id })) as {
+        references: { sourceId: string }[];
+    };
+    assert.equal(detail.references[0].sourceId, 'object-configuration');
+    await service.stop();
+});
+
+void test('custom data point object scans find references beyond 20,000 objects without partial coverage', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-over-20000-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const targetId = 'javascript.0.manuallyCreatedAfterTwentyThousand';
+    const reference = {
+        _id: 'scene.0.manual-target',
+        type: 'state',
+        common: { linked: targetId },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const target = {
+        _id: targetId,
+        type: 'state',
+        common: { desc: 'Manually created' },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const objects = [
+        ...Array.from({ length: 20_000 }, (_, index) => ({ _id: `fixture.${index}`, type: 'state' })),
+        reference,
+        target,
+    ] as unknown as ioBroker.Object[];
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const scanContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async allObjects() {
+            return { objects, complete: true };
+        },
+        async object(id) {
+            return id === targetId ? target : null;
+        },
+    });
+    const service = new ScanService(new Storage(directory), [source], scanContext, async () => undefined);
+
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        families: { 'custom-data': { coverage: string } };
+        sources: { sourceId: string; coverage: string }[];
+        items: {
+            targetId: string;
+            status: string;
+            references: { sourceId: string; location: { objectId?: string; path?: (string | number)[] } }[];
+        }[];
+    };
+    assert.equal(objects[20_000]._id, reference._id);
+    assert.equal(objects[20_001]._id, targetId);
+    assert.equal(result.coverage, 'complete');
+    assert.equal(result.families['custom-data'].coverage, 'complete');
+    assert.equal(result.sources.find(entry => entry.sourceId === 'object-configuration')?.coverage, 'complete');
+    assert.deepEqual(
+        result.items.map(item => [item.targetId, item.status]),
+        [[targetId, 'used']],
+    );
+    assert.deepEqual(result.items[0].references[0], {
+        sourceId: 'object-configuration',
+        instanceId: '',
+        location: { objectId: reference._id, path: ['common', 'linked'] },
     });
     await service.stop();
 });
@@ -1735,7 +2530,6 @@ void test('repairs the current alias direction and rescans after concurrent scan
         [source],
         scanContext,
         async () => undefined,
-        undefined,
         async update => {
             updates.push(update);
             updateStarted();
@@ -1831,7 +2625,6 @@ void test('repairs unconfigured direct aliases with absent or empty metadata wit
         [aliasSource],
         scanContext,
         async () => undefined,
-        undefined,
         async update => {
             updates.push(update);
             const common = aliasObject.common as Record<string, unknown>;
@@ -1940,4 +2733,382 @@ void test('a failed or stopped run does not replace a valid saved report', { tim
     await service.stop();
     assert.equal(store.current.report?.id, baseline.scanId);
     assert.equal(store.current.history.length, 1);
+});
+
+void test('global reference search returns exact and uncertain hits with stable cached pagination', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-global-search-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const targetId = 'device.0.temperature';
+    let collectCount = 0;
+    const source: Source = {
+        id: 'fixture',
+        async *collect(_ctx, options) {
+            collectCount++;
+            assert.equal(options?.referenceSearch, true);
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'complete',
+                diagnostics: [],
+                candidates: [
+                    {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        targetId,
+                        expected: ['state'],
+                        usage: 'read',
+                        kind: 'javascript-api-state-id',
+                        location: { objectId: 'script.js.home', line: 12, column: 8 },
+                    },
+                    {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        targetId,
+                        expected: ['state'],
+                        usage: 'read',
+                        kind: 'javascript-text-literal',
+                        uncertain: true,
+                        location: { objectId: 'script.js.home', line: 13, column: 4 },
+                    },
+                ],
+            };
+        },
+    };
+    let suggestionCount = 1;
+    const searchContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async allObjects() {
+            return {
+                complete: true,
+                objects: [
+                    {
+                        _id: 'adapter.0.config',
+                        type: 'instance',
+                        common: {},
+                        native: { monitoredId: targetId },
+                    } as unknown as ioBroker.Object,
+                ],
+            };
+        },
+        async object(id) {
+            return id === targetId
+                ? ({ _id: targetId, type: 'state', common: {}, native: {} } as unknown as ioBroker.Object)
+                : null;
+        },
+        async objectIds(type, prefix, limit) {
+            assert.equal(type, 'state');
+            return Array.from({ length: Math.min(suggestionCount, limit) }, (_, index) =>
+                index === 0 ? `${prefix}temperature` : `${prefix}temperature${index}`,
+            );
+        },
+    });
+    const service = new ScanService(new Storage(directory), [source], searchContext, async () => undefined);
+    t.after(() => service.stop());
+
+    const first = (await request(service, 'searchReferences', { targetId, limit: 1 })) as {
+        scanId: string;
+        targetExists: boolean;
+        total: number;
+        references: { confidence: string; sourceId: string }[];
+        nextPage?: number;
+    };
+    assert.equal(first.targetExists, true);
+    assert.equal(first.total, 3);
+    assert.equal(first.references[0].confidence, 'confirmed');
+    assert.equal(first.nextPage, 1);
+
+    const secondSearch = (await request(service, 'searchReferences', { targetId, limit: 1 })) as { scanId: string };
+    assert.notEqual(secondSearch.scanId, first.scanId);
+    assert.equal(collectCount, 2);
+
+    const next = (await request(service, 'searchReferences', {
+        targetId,
+        scanId: first.scanId,
+        offset: 1,
+        limit: 1,
+    })) as { references: { confidence: string }[]; nextPage?: number };
+    assert.equal(next.references[0].confidence, 'uncertain');
+    assert.equal(next.nextPage, 2);
+    assert.equal(collectCount, 2);
+
+    const queryFiltered = (await request(service, 'searchReferences', {
+        targetId,
+        scanId: first.scanId,
+        query: '13',
+        sort: 'location',
+        limit: 1,
+    })) as { total: number; references: { confidence: string }[] };
+    assert.equal(queryFiltered.total, 1);
+    assert.equal(queryFiltered.references[0].confidence, 'uncertain');
+    assert.equal(collectCount, 2);
+
+    const filtered = (await request(service, 'searchReferences', { targetId, sourceId: 'javascript' })) as {
+        total: number;
+        references: { sourceId: string }[];
+    };
+    assert.equal(filtered.total, 2);
+    assert.ok(filtered.references.every(reference => reference.sourceId === 'javascript'));
+
+    const suggestions = (await request(service, 'referenceSuggestions', {
+        prefix: 'device.0.',
+        objectType: 'state',
+    })) as { available: boolean; suggestions: string[] };
+    assert.equal(suggestions.available, true);
+    assert.deepEqual(suggestions.suggestions, ['device.0.temperature']);
+    suggestionCount = 20;
+    const suggestionsTruncated = (await request(service, 'referenceSuggestions', {
+        prefix: 'device.0.',
+        objectType: 'state',
+    })) as { truncated: boolean; suggestions: string[] };
+    assert.equal(suggestionsTruncated.truncated, true);
+    assert.equal(suggestionsTruncated.suggestions.length, 20);
+    await assert.rejects(request(service, 'searchReferences', { targetId, sort: 'unstable' }), RequestError);
+    await assert.rejects(request(service, 'searchReferences', { targetId: 'device.0.*' }), RequestError);
+    await service.stop();
+});
+
+void test('reference search retains a literal Blockly target from multiple scripts', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-global-search-blockly-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const targetId = 'alias.0.Lampen.3D Drucker Licht (AC).Switch';
+    const scripts = [
+        {
+            _id: 'script.js.livingroom.first',
+            type: 'script',
+            common: {
+                source: `getState(${JSON.stringify(targetId)});`,
+                engine: 'system.adapter.javascript.0',
+                engineType: 'Blockly',
+                enabled: true,
+            },
+            native: {},
+        },
+        {
+            _id: 'script.js.livingroom.second',
+            type: 'script',
+            common: {
+                source: [
+                    '',
+                    `getState(${JSON.stringify(targetId)});`,
+                    `getState(${JSON.stringify(`${targetId}.child`)});`,
+                    'getState("alias.0.Lampen.3D Drucker Licht (AC).*");',
+                    'getState(prefix + "Switch");',
+                ].join('\n'),
+                engine: 'system.adapter.javascript.0',
+                engineType: 'Blockly',
+                enabled: true,
+            },
+            native: {},
+        },
+    ] as unknown as ioBroker.Object[];
+    const instance = {
+        _id: 'system.adapter.javascript.0',
+        type: 'instance',
+        common: { enabled: true },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const searchContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async objects(type, prefix) {
+            if (type === 'instance' && prefix === 'system.adapter.javascript.') {
+                return [instance];
+            }
+            if (type === 'script' && prefix === 'script.js.') {
+                return scripts;
+            }
+            return [];
+        },
+        async object(id) {
+            return id === targetId
+                ? ({ _id: targetId, type: 'state', common: {}, native: {} } as unknown as ioBroker.Object)
+                : null;
+        },
+    });
+    const service = new ScanService(new Storage(directory), [javascriptSource], searchContext, async () => undefined);
+    t.after(() => service.stop());
+
+    const result = (await request(service, 'searchReferences', { targetId })) as {
+        total: number;
+        coverage: string;
+        diagnostics: string[];
+        references: { location: { objectId?: string; line?: number; column?: number; label?: string } }[];
+        graph: {
+            nodes: { label: string; target: boolean }[];
+            edges: { referenceCount: number; references: { location: { objectId?: string; line?: number } }[] }[];
+        };
+    };
+    assert.equal(result.total, 2);
+    assert.equal(result.coverage, 'partial');
+    assert.ok(result.diagnostics.includes('dynamic-target-usage'));
+    assert.deepEqual(
+        result.references.map(reference => reference.location),
+        [
+            {
+                objectId: 'script.js.livingroom.first',
+                line: 1,
+                column: 10,
+                label: 'generated Blockly code',
+            },
+            {
+                objectId: 'script.js.livingroom.second',
+                line: 2,
+                column: 10,
+                label: 'generated Blockly code',
+            },
+        ],
+    );
+    assert.equal(result.graph.edges.length, 2);
+    assert.ok(result.graph.edges.every(edge => edge.referenceCount === 1));
+    assert.deepEqual(result.graph.edges.map(edge => edge.references[0].location.objectId).sort(), [
+        'script.js.livingroom.first',
+        'script.js.livingroom.second',
+    ]);
+    assert.deepEqual(
+        result.graph.nodes
+            .filter(node => !node.target)
+            .map(node => node.label)
+            .sort(),
+        ['script.js.livingroom.first', 'script.js.livingroom.second'],
+    );
+    const ordinaryReport = await scan(
+        {
+            ...searchContext(new AbortController().signal),
+            async object() {
+                return null;
+            },
+        },
+        [javascriptSource],
+    );
+    assert.deepEqual(ordinaryReport.findings, []);
+    await service.stop();
+});
+
+void test('scan comparison orders reversed requests chronologically', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-history-order-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const store = new Storage(directory);
+    const entry = (id: string, startedAt: number, finishedAt: number, key: string): HistoryItem => ({
+        id,
+        startedAt,
+        finishedAt,
+        coverage: 'complete',
+        sources: [{ sourceId: 'fixture', instanceId: 'fixture.0', coverage: 'complete', checked: 1 }],
+        count: 1,
+        findingSummaries: [
+            {
+                key,
+                sourceId: 'fixture',
+                instanceId: 'fixture.0',
+                targetId: 'device.0.missing',
+                outcome: 'missing',
+            },
+        ],
+    });
+    await store.update(current => ({
+        ...current,
+        history: [entry('newer', 20, 30, 'b'.repeat(64)), entry('older', 10, 15, 'a'.repeat(64))],
+    }));
+    const service = new ScanService(store, [], context, async () => undefined);
+    t.after(() => service.stop());
+
+    const result = (await request(service, 'compareScans', { fromId: 'newer', toId: 'older' })) as {
+        fromId: string;
+        toId: string;
+        counts: Record<string, number>;
+    };
+    assert.equal(result.fromId, 'older');
+    assert.equal(result.toId, 'newer');
+    assert.equal(result.counts.new, 1);
+    assert.equal(result.counts.resolved, 1);
+    await service.stop();
+});
+
+void test('scan history comparison marks findings from changed coverage as not verifiable', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-history-compare-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    let coverage: 'complete' | 'partial' = 'complete';
+    let targetId = 'device.0.old';
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield {
+                instanceId: 'fixture.0',
+                coverage,
+                diagnostics: [],
+                candidates: [
+                    {
+                        sourceId: 'fixture',
+                        instanceId: 'fixture.0',
+                        targetId,
+                        expected: ['state'],
+                        usage: 'read',
+                        kind: 'fixture-reference',
+                        location: { objectId: 'adapter.0.config', path: ['native', 'target'] },
+                    },
+                ],
+            };
+        },
+    };
+    const service = new ScanService(new Storage(directory), [source], context, async () => undefined);
+    t.after(() => service.stop());
+
+    service.start();
+    await complete(service);
+    const older = ((await request(service, 'history')) as { id: string; findingSummaries?: unknown[] }[])[0];
+    assert.equal(older.findingSummaries?.length, 1);
+
+    targetId = 'device.0.new';
+    coverage = 'partial';
+    service.start();
+    await complete(service);
+    const newer = ((await request(service, 'history')) as { id: string }[])[0];
+    const comparison = (await request(service, 'compareScans', { fromId: older.id, toId: newer.id })) as {
+        counts: Record<string, number>;
+        coverageComparable: boolean;
+    };
+    assert.equal(comparison.coverageComparable, false);
+    assert.equal(comparison.counts['not-verifiable'], 2);
+    assert.equal(comparison.counts.resolved, 0);
+    assert.equal(comparison.counts.new, 0);
+    await service.stop();
+});
+
+void test('custom data point object scan handles more than 50,000 nodes without hiding real limits', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-nodes-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const target = {
+        _id: 'device.0.manual',
+        type: 'state',
+        common: { desc: 'Manually created' },
+        native: {},
+    } as unknown as ioBroker.Object;
+    const objects = [
+        ...Array.from({ length: 10_001 }, (_, i) => ({
+            _id: `fixture.${i}`,
+            type: 'state',
+            common: { a: 1, b: 2, c: 3, d: 4 },
+            native: {},
+        })),
+        target,
+        { _id: 'fixture.reference', type: 'state', common: { linked: target._id }, native: {} },
+    ] as ioBroker.Object[];
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const scanContext = (signal: AbortSignal): ScanContext => ({
+        ...context(signal),
+        async allObjects() {
+            return { objects, complete: true };
+        },
+    });
+    const service = new ScanService(new Storage(directory), [source], scanContext, async () => undefined);
+    const result = (await request(service, 'targetUsage')) as {
+        coverage: string;
+        items: { targetId: string; status: string }[];
+    };
+    assert.equal(result.coverage, 'complete');
+    assert.equal(result.items.find(item => item.targetId === target._id)?.status, 'used');
+    await service.stop();
 });

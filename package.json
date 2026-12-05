@@ -59,7 +59,6 @@
     "files": [
         "admin/",
         "build/",
-        "profiles/",
         "doc/",
         "io-package.json",
         "LICENSE"

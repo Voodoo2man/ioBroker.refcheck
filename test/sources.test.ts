@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Extraction, ScanContext, Source } from '../src/model';
+import type { Extraction, ScanContext, Source, SourceCollectionOptions } from '../src/model';
 import { scan } from '../src/scan';
 import {
     aliasSource,
     alexa2Source,
+    auraSource,
     builtInSources,
     echartsSource,
+    eventlistSource,
+    iqontrolSource,
     iotSource,
     javascriptSource,
     matterSource,
+    schedulerSource,
+    scenesSource,
     text2commandSource,
     vis2Source,
     yahkaSource,
@@ -36,6 +41,7 @@ function context(
         states?: Record<string, unknown>;
         project?: unknown;
         instances?: string[];
+        instanceObjects?: ioBroker.Object[];
         disabledInstances?: string[];
     } = {},
 ): ScanContext {
@@ -47,15 +53,18 @@ function context(
         timeout: () => () => undefined,
         objects: async (type, prefix) => {
             if (type === 'instance') {
-                return (options.instances ?? []).map(id =>
-                    fixtureObject(
-                        {
-                            _id: `system.adapter.${id}`,
-                            common: options.disabledInstances?.includes(id) ? { enabled: false } : {},
-                            native: {},
-                        },
-                        'instance',
-                    ),
+                return (
+                    options.instanceObjects ??
+                    (options.instances ?? []).map(id =>
+                        fixtureObject(
+                            {
+                                _id: `system.adapter.${id}`,
+                                common: options.disabledInstances?.includes(id) ? { enabled: false } : {},
+                                native: {},
+                            },
+                            'instance',
+                        ),
+                    )
                 );
             }
             return objects.filter(o => o._id.startsWith(prefix) && (type === 'object' || o.type === type));
@@ -80,9 +89,9 @@ function context(
         },
     };
 }
-async function collect(source: Source, ctx: ScanContext): Promise<Extraction[]> {
+async function collect(source: Source, ctx: ScanContext, options?: SourceCollectionOptions): Promise<Extraction[]> {
     const out = [];
-    for await (const extraction of source.collect(ctx)) {
+    for await (const extraction of source.collect(ctx, options)) {
         out.push(extraction);
     }
     return out;
@@ -97,10 +106,25 @@ function vis2Chart(data: Record<string, unknown>): unknown {
     return { main: { widgets: { chart: { tpl: 'tplEchartsChart', data } } } };
 }
 
-void test('registers all nine stable builtin source ids', () => {
+void test('registers all fourteen stable builtin source ids', () => {
     assert.deepEqual(
         builtInSources.map(source => source.id),
-        ['javascript', 'vis-2', 'text2command', 'matter', 'iot', 'yahka', 'alexa2', 'echarts', 'alias'],
+        [
+            'javascript',
+            'vis-2',
+            'text2command',
+            'matter',
+            'iot',
+            'yahka',
+            'alexa2',
+            'echarts',
+            'alias',
+            'scenes',
+            'scheduler',
+            'eventlist',
+            'iqontrol',
+            'aura',
+        ],
     );
 });
 
@@ -356,6 +380,23 @@ void test('JavaScript lists custom IDs once per occurrence across scripts and pr
     );
 });
 
+void test('global reference search marks text-only 0_userdata IDs uncertain', async () => {
+    const script = javascriptScript('script.js.notes', 'javascript.0', 'const note = "0_userdata.0.room.temp";');
+    const extractions: Extraction[] = [];
+    for await (const extraction of javascriptSource.collect(
+        context({ instances: ['javascript.0'], objects: [script] }),
+        { referenceSearch: true },
+    )) {
+        extractions.push(extraction);
+    }
+
+    const match = extractions
+        .flatMap(extraction => extraction.candidates)
+        .find(candidate => candidate.targetId === '0_userdata.0.room.temp');
+    assert.equal(match?.kind, 'javascript-text-literal');
+    assert.equal(match?.uncertain, true);
+});
+
 void test('JavaScript marks wildcard foreign API targets usage-uncertain without affecting normal findings', async () => {
     const script = javascriptScript(
         'script.js.foreign-patterns',
@@ -372,30 +413,189 @@ void test('JavaScript marks wildcard foreign API targets usage-uncertain without
     assert.equal(report.coverage, 'complete');
 });
 
-void test('JavaScript skips oversized UTF-8 scripts before parsing and reports sanitized partial coverage', async () => {
+void test('JavaScript reports the UTF-8 size and per-script limit for oversized scripts', async () => {
     const source = `getState('demo.0.skipped');\n//${'é'.repeat(1024 * 1024)}`;
-    assert.ok(source.length < 2 * 1024 * 1024);
-    assert.ok(Buffer.byteLength(source, 'utf8') > 2 * 1024 * 1024);
+    const sourceBytes = Buffer.byteLength(source, 'utf8');
+    const perScriptMaximum = 2 * 1024 * 1024;
+    assert.ok(source.length < perScriptMaximum);
+    assert.ok(sourceBytes > perScriptMaximum);
     const script = javascriptScript('script.js.large', 'javascript.0', source);
     const ctx = context({ instances: ['javascript.0'], objects: [script] });
     const [extraction] = await collect(javascriptSource, ctx);
+    const expectedDiagnostic = {
+        code: 'script-byte-limit',
+        location: {
+            objectId: 'script.js.large',
+            label: `Script size ${sourceBytes} bytes exceeds per-script maximum ${perScriptMaximum} bytes`,
+        },
+    };
 
     assert.equal(extraction.coverage, 'partial');
     assert.deepEqual(extraction.candidates, []);
-    assert.deepEqual(
-        extraction.diagnostics.map(item => item.code),
-        ['script-byte-limit'],
-    );
+    assert.deepEqual(extraction.diagnostics, [expectedDiagnostic]);
 
     const report = await scan(ctx, [javascriptSource]);
     assert.equal(report.coverage, 'partial');
     assert.equal(report.sources[0].coverage, 'partial');
-    assert.deepEqual(report.sources[0].diagnostics, [{ code: 'script-byte-limit' }]);
+    assert.deepEqual(report.sources[0].diagnostics, [expectedDiagnostic]);
     assert.deepEqual(report.findings, []);
+});
+
+void test('JavaScript accepts scripts at the per-script byte limit and rejects the first byte over', async () => {
+    const perScriptMaximum = 2 * 1024 * 1024;
+    const prefix = "getState('demo.0.edge');\n";
+    for (const size of [perScriptMaximum - 1, perScriptMaximum, perScriptMaximum + 1]) {
+        const source = `${prefix}${' '.repeat(size - Buffer.byteLength(prefix, 'utf8'))}`;
+        assert.equal(Buffer.byteLength(source, 'utf8'), size);
+        const script = javascriptScript(`script.js.${size}`, 'javascript.0', source);
+        const [extraction] = await collect(
+            javascriptSource,
+            context({ instances: ['javascript.0'], objects: [script] }),
+        );
+
+        if (size <= perScriptMaximum) {
+            assert.equal(extraction.coverage, 'complete');
+            assert.deepEqual(extraction.diagnostics, []);
+            assert.deepEqual(
+                extraction.candidates.map(candidate => candidate.targetId),
+                ['demo.0.edge'],
+            );
+        } else {
+            assert.equal(extraction.coverage, 'partial');
+            assert.deepEqual(extraction.candidates, []);
+            assert.equal(extraction.diagnostics[0].code, 'script-byte-limit');
+            assert.equal(extraction.diagnostics[0].location?.objectId, `script.js.${size}`);
+        }
+    }
+});
+
+void test('JavaScript accepts the exact aggregate byte budget and reports the exhausted remainder', async () => {
+    const aggregateMaximum = 8 * 1024 * 1024;
+    const scriptLimit = 2 * 1024 * 1024;
+    const collectWithSizes = async (sizes: number[]): Promise<Extraction> => {
+        const scripts = sizes.map((size, index) =>
+            javascriptScript(`script.js.budget${index}`, 'javascript.0', ' '.repeat(size)),
+        );
+        const [extraction] = await collect(
+            javascriptSource,
+            context({ instances: ['javascript.0'], objects: scripts }),
+        );
+        return extraction;
+    };
+
+    const below = await collectWithSizes([scriptLimit, scriptLimit, scriptLimit, scriptLimit - 1]);
+    assert.equal(below.coverage, 'complete');
+    assert.deepEqual(below.diagnostics, []);
+
+    const exact = await collectWithSizes([scriptLimit, scriptLimit, scriptLimit, scriptLimit]);
+    assert.equal(exact.coverage, 'complete');
+    assert.deepEqual(exact.diagnostics, []);
+
+    const over = await collectWithSizes([scriptLimit, scriptLimit, scriptLimit, scriptLimit, 1]);
+    assert.equal(over.coverage, 'partial');
+    assert.deepEqual(over.diagnostics, [
+        {
+            code: 'script-byte-limit',
+            location: {
+                objectId: 'script.js.budget4',
+                label: `Script size 1 byte exceeds remaining aggregate budget of 0 bytes (${aggregateMaximum} bytes total)`,
+            },
+        },
+    ]);
+});
+
+void test('JavaScript accepts modern JavaScript and TypeScript syntax without reducing coverage', async () => {
+    const scripts = [
+        fixtureObject(
+            {
+                _id: 'script.js.modern',
+                common: {
+                    source: "const value = globalThis?.optional ?? 'fallback'; getState('demo.0.javascript');",
+                    engine: 'system.adapter.javascript.0',
+                    engineType: 'Javascript/js',
+                    enabled: true,
+                },
+                native: {},
+            },
+            'script',
+        ),
+        fixtureObject(
+            {
+                _id: 'script.js.typed',
+                common: {
+                    source: "type StateId = string; const id: StateId = 'demo.0.typescript'; getState('demo.0.typescript');",
+                    engine: 'system.adapter.javascript.0',
+                    engineType: 'TypeScript/ts',
+                    enabled: true,
+                },
+                native: {},
+            },
+            'script',
+        ),
+    ];
+    const [extraction] = await collect(javascriptSource, context({ instances: ['javascript.0'], objects: scripts }));
+
+    assert.equal(extraction.coverage, 'complete');
+    assert.deepEqual(extraction.diagnostics, []);
+    assert.deepEqual(
+        extraction.candidates.map(candidate => candidate.targetId),
+        ['demo.0.javascript', 'demo.0.typescript'],
+    );
+});
+
+void test('JavaScript reports the first syntax error location and continues parsing later scripts', async () => {
+    const broken = fixtureObject(
+        {
+            _id: 'script.js.broken',
+            common: {
+                source: 'const = 1;',
+                engine: 'system.adapter.javascript.0',
+                engineType: 'Javascript/js',
+                enabled: true,
+            },
+            native: {},
+        },
+        'script',
+    );
+    const valid = javascriptScript('script.js.valid', 'javascript.0', "getState('demo.0.valid');");
+    const [extraction] = await collect(
+        javascriptSource,
+        context({ instances: ['javascript.0'], objects: [broken, valid] }),
+    );
+
+    assert.equal(extraction.coverage, 'partial');
+    const expectedDiagnostic = {
+        code: 'script-parse-error',
+        location: {
+            objectId: 'script.js.broken',
+            line: 1,
+            column: 7,
+            label: 'JavaScript syntax parse error: Variable declaration expected.',
+        },
+    };
+    assert.deepEqual(extraction.diagnostics, [expectedDiagnostic]);
+    assert.deepEqual(
+        extraction.candidates.map(candidate => candidate.targetId),
+        ['demo.0.valid'],
+    );
+
+    const report = await scan(context({ instances: ['javascript.0'], objects: [broken, valid] }), [javascriptSource]);
+    assert.deepEqual(report.sources[0].diagnostics, [expectedDiagnostic]);
 });
 
 void test('JavaScript applies an aggregate source budget across instances and retains earlier candidates', async () => {
     const padding = 'x'.repeat(2000 * 1024);
+    const aggregateMaximum = 8 * 1024 * 1024;
+    const scriptBytes = Buffer.byteLength(`getState('demo.0.kept0');\n//${padding}`, 'utf8');
+    const skippedScriptBytes = Buffer.byteLength(`getState('demo.0.skipped');\n//${padding}`, 'utf8');
+    const remainingBytes = aggregateMaximum - scriptBytes * 4;
+    const expectedDiagnostic = {
+        code: 'script-byte-limit',
+        location: {
+            objectId: 'script.js.second',
+            label: `Script size ${skippedScriptBytes} bytes exceeds remaining aggregate budget of ${remainingBytes} bytes (${aggregateMaximum} bytes total)`,
+        },
+    };
     const scripts = [
         ...Array.from({ length: 4 }, (_, index) =>
             javascriptScript(
@@ -416,10 +616,7 @@ void test('JavaScript applies an aggregate source budget across instances and re
     );
     assert.equal(second.coverage, 'partial');
     assert.deepEqual(second.candidates, []);
-    assert.deepEqual(
-        second.diagnostics.map(item => item.code),
-        ['script-byte-limit'],
-    );
+    assert.deepEqual(second.diagnostics, [expectedDiagnostic]);
 
     const report = await scan(ctx, [javascriptSource]);
     assert.equal(report.coverage, 'partial');
@@ -427,7 +624,7 @@ void test('JavaScript applies an aggregate source budget across instances and re
         report.sources.map(source => source.coverage),
         ['complete', 'partial'],
     );
-    assert.deepEqual(report.sources[1].diagnostics, [{ code: 'script-byte-limit' }]);
+    assert.deepEqual(report.sources[1].diagnostics, [expectedDiagnostic]);
     assert.deepEqual(report.findings.map(finding => finding.targetId).sort(), [
         'demo.0.kept0',
         'demo.0.kept1',
@@ -513,6 +710,47 @@ void test('Blockly checks literal IDs in generated concat subscriptions and igno
     assert.deepEqual(
         report.findings.map(finding => finding.outcome),
         ['missing'],
+    );
+});
+
+void test('Reference search matches special literal IDs in Blockly subscriptions and text', async () => {
+    const targetId = 'alias.0.Lampen.3D Drucker Licht (AC).Switch';
+    const script = fixtureObject(
+        {
+            _id: 'script.js.blockly-special-id',
+            common: {
+                source: [
+                    `on({ id: ${JSON.stringify(targetId)}, change: 'ne' }, () => {});`,
+                    `on({ id: ${JSON.stringify(`${targetId}.*`)}, change: 'ne' }, () => {});`,
+                    `// ${targetId}`,
+                ].join('\n'),
+                engine: 'system.adapter.javascript.0',
+                engineType: 'Blockly',
+                enabled: true,
+            },
+        },
+        'script',
+    );
+    const [extraction] = await collect(javascriptSource, context({ instances: ['javascript.0'], objects: [script] }), {
+        referenceSearch: true,
+        referenceSearchTargetId: targetId,
+    });
+
+    assert.equal(extraction.coverage, 'complete');
+    assert.equal(extraction.usageUncertain, true);
+    assert.ok(extraction.candidates.some(candidate => candidate.targetId === targetId && candidate.kind === 'on'));
+    assert.equal(
+        extraction.candidates.some(candidate => candidate.targetId === `${targetId}.*`),
+        false,
+    );
+    assert.deepEqual(
+        extraction.candidates
+            .filter(candidate => candidate.kind === 'javascript-text-literal')
+            .map(({ location }) => [location.objectId, location.line, location.column, location.label]),
+        [
+            ['script.js.blockly-special-id', 1, 11, 'generated Blockly code'],
+            ['script.js.blockly-special-id', 3, 4, 'generated Blockly code'],
+        ],
     );
 });
 
@@ -898,6 +1136,64 @@ void test('ECharts checks lines and only explicit or selected history providers'
     );
 });
 
+void test('ECharts accepts optional empty lines and presets without any line configuration', async () => {
+    const objects = [
+        fixtureObject({ _id: 'echarts.0.emptyLine', native: { data: { l: [{ id: '' }] } } }, 'chart'),
+        fixtureObject({ _id: 'echarts.0.blankLegacyLine', native: { data: { lines: [{ id: '  ' }] } } }, 'chart'),
+        fixtureObject({ _id: 'echarts.0.noLines', native: { data: {} } }, 'chart'),
+        fixtureObject({ _id: 'echarts.0.emptyLegacyIds', native: { data: { _ids: '' } } }, 'chart'),
+    ];
+    const [extraction] = await collect(echartsSource, context({ instances: ['echarts.0'], objects }));
+
+    assert.equal(extraction.coverage, 'complete');
+    assert.deepEqual(extraction.diagnostics, []);
+    assert.deepEqual(extraction.candidates, []);
+});
+
+void test('ECharts identifies malformed line entries by preset and line index', async () => {
+    const objects = [
+        fixtureObject({ _id: 'echarts.0.broken', native: { data: { l: [null, { unit: '°C' }] } } }, 'chart'),
+    ];
+    const ctx = context({ instances: ['echarts.0'], objects });
+    const [extraction] = await collect(echartsSource, ctx);
+
+    assert.equal(extraction.coverage, 'partial');
+    assert.deepEqual(
+        extraction.diagnostics.map(({ code, location }) => ({ code, location })),
+        [
+            {
+                code: 'invalid-chart-line',
+                location: {
+                    objectId: 'echarts.0.broken',
+                    path: ['native', 'data', 'l', 0, 'id'],
+                    label: 'Line 1: expected a string data-point ID',
+                },
+            },
+            {
+                code: 'invalid-chart-line',
+                location: {
+                    objectId: 'echarts.0.broken',
+                    path: ['native', 'data', 'l', 1, 'id'],
+                    label: 'Line 2: expected a string data-point ID',
+                },
+            },
+        ],
+    );
+
+    const report = await scan(ctx, [echartsSource]);
+    assert.deepEqual(
+        report.sources[0].diagnostics,
+        extraction.diagnostics.map(({ code, location }) => ({
+            code,
+            location: {
+                objectId: location?.objectId,
+                path: location?.path,
+                label: location?.label,
+            },
+        })),
+    );
+});
+
 void test('aliases expose read/write targets and mark prohibited alias chains', async () => {
     const all = aliases.map(o => fixtureObject(o, 'state'));
     all.push(fixtureObject({ _id: 'alias.0.cycle', common: { alias: { id: 'alias.9.other' } } }, 'state'));
@@ -978,6 +1274,300 @@ void test('marks references from disabled alias objects inactive', async () => {
     assert.equal(extraction.candidates[0].inactive, true);
 });
 
+void test('scenes checks active member, trigger and exact placeholder references without treating values as IDs', async () => {
+    const [extraction] = await collect(
+        scenesSource,
+        context({
+            instances: ['scenes.0'],
+            objects: [
+                fixtureObject(
+                    {
+                        _id: 'scene.0.lights',
+                        common: { engine: 'system.adapter.scenes.0', enabled: true, name: 'Lights' },
+                        native: {
+                            members: [
+                                {
+                                    id: 'demo.0.switch',
+                                    setIfTrue: '{{demo.0.level}}',
+                                    condition: 'on',
+                                    value: 'not-an-id',
+                                },
+                                { id: 'demo.0.disabled', disabled: true },
+                                { id: 'demo.0.enum-member', enums: ['enum.rooms.living'] },
+                            ],
+                            onTrue: { trigger: { id: 'demo.0.trigger' } },
+                            onFalse: { trigger: { id: 'demo.0.disabled-trigger', enabled: false } },
+                        },
+                    },
+                    'state',
+                ),
+                fixtureObject(
+                    {
+                        _id: 'scene.0.disabled-trigger',
+                        common: { engine: 'system.adapter.scenes.0', enabled: true },
+                        native: { onFalse: { enabled: false, trigger: { id: 'demo.0.disabled-group-trigger' } } },
+                    },
+                    'state',
+                ),
+            ],
+        }),
+    );
+    assert.deepEqual(extraction.candidates.map(({ targetId, usage }) => `${targetId}:${usage}`).sort(), [
+        'demo.0.enum-member:read',
+        'demo.0.enum-member:write',
+        'demo.0.level:read',
+        'demo.0.switch:read',
+        'demo.0.switch:write',
+        'demo.0.trigger:trigger',
+    ]);
+    assert.equal(extraction.coverage, 'partial', 'dynamic enum expansion is reported as partial');
+    assert.equal(
+        extraction.candidates.every(candidate => candidate.location.label === 'Lights'),
+        true,
+    );
+});
+
+void test('scheduler checks state references but ignores generated states, profile IDs and schedule values', async () => {
+    const [extraction] = await collect(
+        schedulerSource,
+        context({
+            instances: ['scheduler.2'],
+            objectMap: {
+                'system.adapter.scheduler.2': fixtureObject(
+                    {
+                        _id: 'system.adapter.scheduler.2',
+                        native: {
+                            holidayId: 'calendar.0.holiday',
+                            profiles: [
+                                { id: 'profile-internal', type: 'folder' },
+                                {
+                                    id: 'profile-internal-2',
+                                    title: 'Heating',
+                                    type: 'profile',
+                                    data: {
+                                        members: ['heating.0.target'],
+                                        state: 'heating.0.enabled',
+                                        activeState: 'heating.0._active',
+                                        values: [
+                                            { label: 'Comfort', value: '21' },
+                                            { label: 'Eco', id: 'heating.0.eco' },
+                                        ],
+                                        intervals: [6, 7, 8],
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                    'instance',
+                ),
+            },
+        }),
+    );
+    assert.deepEqual(extraction.candidates.map(({ targetId, usage }) => `${targetId}:${usage}`).sort(), [
+        'calendar.0.holiday:read',
+        'heating.0.eco:read',
+        'heating.0.enabled:read',
+        'heating.0.target:write',
+    ]);
+    assert.equal(
+        extraction.candidates.every(
+            candidate => candidate.location.label === 'Heating' || candidate.kind === 'scheduler-holiday',
+        ),
+        true,
+    );
+});
+
+void test('eventlist uses only active custom state configurations and never scans history records', async () => {
+    const [extraction] = await collect(
+        eventlistSource,
+        context({
+            instances: ['eventlist.0'],
+            objects: [
+                fixtureObject(
+                    {
+                        _id: 'demo.0.active',
+                        common: { custom: { 'eventlist.0': { enabled: true, event: 'changed' } } },
+                    },
+                    'state',
+                ),
+                fixtureObject(
+                    { _id: 'demo.0.disabled', common: { custom: { 'eventlist.0': { enabled: false } } } },
+                    'state',
+                ),
+                fixtureObject(
+                    { _id: 'eventlist.0.eventListRaw', common: {}, native: { id: 'demo.0.deleted' } },
+                    'state',
+                ),
+            ],
+        }),
+    );
+    assert.deepEqual(extraction.candidates.map(candidate => `${candidate.targetId}:${candidate.usage}`).sort(), [
+        'demo.0.active:read',
+        'demo.0.active:trigger',
+    ]);
+    assert.equal(extraction.coverage, 'complete');
+});
+
+void test('iQontrol checks explicit calculations and custom target fields but reports selector and consumer gaps', async () => {
+    const [extraction] = await collect(
+        iqontrolSource,
+        context({
+            instanceObjects: [
+                fixtureObject(
+                    {
+                        _id: 'system.adapter.iqontrol.1',
+                        common: {},
+                        native: {
+                            lists: [
+                                {
+                                    active: true,
+                                    selectors: [{ type: 'enum', value: 'enum.rooms' }],
+                                    calculations: [
+                                        { calculationSteps: [{ id: 'sensor.0.input', value: 'not-an-id' }] },
+                                    ],
+                                },
+                                { active: false, calculations: [{ calculationSteps: [{ id: 'sensor.0.inactive' }] }] },
+                            ],
+                        },
+                    },
+                    'instance',
+                ),
+            ],
+            objects: [
+                fixtureObject(
+                    {
+                        _id: 'device.0.switch',
+                        common: {
+                            name: 'Switch',
+                            custom: {
+                                'iqontrol.1': {
+                                    targetValueId: 'device.0.command',
+                                    targetValues: [
+                                        { key: 'on', targetValue: 'true', targetDatapointId: 'device.0.target' },
+                                    ],
+                                },
+                            },
+                        },
+                    },
+                    'state',
+                ),
+            ],
+        }),
+    );
+    assert.deepEqual(extraction.candidates.map(({ targetId, usage }) => `${targetId}:${usage}`).sort(), [
+        'device.0.command:write',
+        'device.0.target:write',
+        'sensor.0.input:read',
+    ]);
+    assert.equal(extraction.coverage, 'partial');
+    assert.ok(extraction.diagnostics.some(item => item.code === 'dynamic-iqontrol-selectors'));
+    assert.ok(extraction.diagnostics.some(item => item.code === 'unverified-iqontrol-target-consumer'));
+    assert.ok(
+        extraction.candidates
+            .filter(candidate => candidate.targetId.startsWith('device.0.'))
+            .every(candidate => candidate.uncertain),
+    );
+});
+
+void test('Aura scans persisted dashboards, group and popup widgets plus explicit conditions', async () => {
+    const states = {
+        'aura.0.config.dashboard': JSON.stringify({
+            state: {
+                layouts: [
+                    {
+                        id: 'layout-internal',
+                        name: 'Home',
+                        sections: [
+                            {
+                                name: 'Main',
+                                condition: {
+                                    clauses: [
+                                        { datapoint: 'sensor.0.visible', operator: '==', value: 'true' },
+                                        {
+                                            datapoint: 'sensor.0.compare',
+                                            operator: '==',
+                                            value: 'sensor.0.expected',
+                                            valueType: 'datapoint',
+                                        },
+                                    ],
+                                },
+                                tabs: [
+                                    {
+                                        id: 'tab-internal',
+                                        name: 'Overview',
+                                        widgets: [
+                                            {
+                                                id: 'widget-internal',
+                                                type: 'switch',
+                                                title: 'Pump',
+                                                datapoint: 'sensor.0.pump?soc',
+                                                options: { targetDp: 'sensor.0.command', note: 'not.an.object.id' },
+                                            },
+                                            {
+                                                id: 'group-host',
+                                                type: 'group',
+                                                title: 'Group',
+                                                datapoint: '',
+                                                options: { defId: 'group-1' },
+                                            },
+                                        ],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+            version: 0,
+        }),
+        'aura.0.config.group-defs': JSON.stringify({
+            state: {
+                defs: {
+                    'group-1': [{ id: 'child-id', type: 'value', title: 'Child', datapoint: 'sensor.0.group-child' }],
+                },
+            },
+            version: 0,
+        }),
+        'aura.0.config.popup-config': JSON.stringify({
+            state: {
+                views: [
+                    {
+                        id: 'popup-internal',
+                        name: 'Details',
+                        widgets: [
+                            { id: 'popup-widget', type: 'chart', title: 'Popup chart', datapoint: 'sensor.0.popup' },
+                        ],
+                    },
+                ],
+            },
+            version: 0,
+        }),
+    };
+    const [extraction] = await collect(auraSource, context({ instances: ['aura.0'], states }));
+
+    assert.deepEqual(
+        [...new Set(extraction.candidates.map(candidate => candidate.targetId))].sort(),
+        [
+            'sensor.0.command',
+            'sensor.0.compare',
+            'sensor.0.expected',
+            'sensor.0.group-child',
+            'sensor.0.pump',
+            'sensor.0.popup',
+            'sensor.0.visible',
+        ].sort(),
+    );
+    assert.equal(extraction.candidates.filter(candidate => candidate.targetId === 'sensor.0.pump').length, 2);
+    assert.equal(extraction.coverage, 'partial', 'Aura PIN-vault contents cannot be inspected by the object scan');
+    assert.ok(extraction.candidates.some(candidate => candidate.location.objectId === 'aura.0.config.group-defs'));
+    assert.ok(
+        extraction.candidates.every(
+            candidate =>
+                !candidate.targetId.includes('layout-internal') && !candidate.targetId.includes('widget-internal'),
+        ),
+    );
+});
+
 void test('deleted then recreated JavaScript/vis shared targets produce two distinct uses', async () => {
     const script = fixtureObject(scenario.script, 'script');
     const scriptCtx = context({ instances: ['javascript.0'], objects: [script] });
@@ -1014,4 +1604,22 @@ void test('deleted then recreated JavaScript/vis shared targets produce two dist
         partial,
     );
     assert.equal(recreated.findings.length, 0);
+});
+
+void test('target usage finds manually created IDs in script text and flags unsupported IDs', async () => {
+    const script = javascriptScript(
+        'script.js.manual',
+        'javascript.0',
+        '// javascript.0.manual\nconst x = "javascript.0.manual";',
+    );
+    const [result] = await collect(javascriptSource, context({ instances: ['javascript.0'], objects: [script] }), {
+        targetUsage: true,
+        targetUsageIds: ['javascript.0.manual', 'javascript.0.with space'],
+    });
+    assert.deepEqual(
+        result.candidates.map(item => item.targetId),
+        ['javascript.0.manual', 'javascript.0.manual'],
+    );
+    assert.equal(result.coverage, 'partial');
+    assert.ok(result.diagnostics.some(item => item.code === 'unsupported-target-id'));
 });

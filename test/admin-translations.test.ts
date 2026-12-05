@@ -81,9 +81,80 @@ void test('dashboard translations cover every required locale with matching non-
     for (const [locale, label] of Object.entries(guidanceToggleLabels)) {
         assert.equal(locales.get(locale)?.get('guidanceToggle'), label, `${locale} finding guidance toggle`);
     }
-    assert.equal(locales.get('en')?.get('targetUsage'), 'Unused custom data points');
-    assert.equal(locales.get('de')?.get('targetUsage'), 'Unbenutzte Custom-Datenpunkte');
+    const referenceIssuesTabLabels: Record<string, string> = {
+        de: 'Referenzprobleme',
+        en: 'Reference issues',
+        es: 'Problemas de referencias',
+        fr: 'Problèmes de référence',
+        it: 'Problemi di riferimento',
+        nl: 'Referentieproblemen',
+        pl: 'Problemy z referencjami',
+        pt: 'Problemas de referência',
+        ru: 'Проблемы со ссылками',
+        uk: 'Проблеми з посиланнями',
+        'zh-cn': '引用问题',
+    };
+    for (const [locale, label] of Object.entries(referenceIssuesTabLabels)) {
+        assert.equal(locales.get(locale)?.get('referenceIssuesTab'), label, `${locale} reference issues tab`);
+    }
+    const referencePickerLabels: Record<string, string> = {
+        de: 'Objekte durchsuchen…',
+        en: 'Browse objects…',
+        es: 'Explorar objetos…',
+        fr: 'Parcourir les objets…',
+        it: 'Sfoglia oggetti…',
+        nl: 'Objecten doorzoeken…',
+        pl: 'Przeglądaj obiekty…',
+        pt: 'Procurar objetos…',
+        ru: 'Обзор объектов…',
+        uk: 'Переглянути об’єкти…',
+        'zh-cn': '浏览对象…',
+    };
+    for (const [locale, label] of Object.entries(referencePickerLabels)) {
+        assert.equal(locales.get(locale)?.get('referenceSearchBrowse'), label, `${locale} object picker button`);
+        assert.ok(locales.get(locale)?.get('referencePickerUnavailable'), `${locale} object picker error`);
+    }
+    const targetUsageTabLabels: Record<string, string> = {
+        de: 'Custom Datenpunkte',
+        en: 'Custom data points',
+        es: 'Puntos de datos personalizados',
+        fr: 'Points de données personnalisés',
+        it: 'Punti dati personalizzati',
+        nl: 'Aangepaste gegevenspunten',
+        pl: 'Niestandardowe punkty danych',
+        pt: 'Pontos de dados personalizados',
+        ru: 'Пользовательские точки данных',
+        uk: 'Користувацькі точки даних',
+        'zh-cn': '自定义数据点',
+    };
+    for (const [locale, label] of Object.entries(targetUsageTabLabels)) {
+        assert.equal(locales.get(locale)?.get('targetUsage'), label, `${locale} custom data points tab`);
+    }
+    assert.equal(locales.get('en')?.get('targetUsageGraphShow'), 'Show dependency graph');
+    assert.equal(locales.get('en')?.get('targetUsageGraphHide'), 'Hide dependency graph');
+    assert.equal(locales.get('de')?.get('targetUsageGraphShow'), 'Abhängigkeitsdiagramm anzeigen');
+    assert.equal(locales.get('de')?.get('targetUsageGraphHide'), 'Abhängigkeitsdiagramm ausblenden');
     assert.equal(locales.get('en')?.get('targetUsageReview'), 'Review candidates');
+    assert.match(locales.get('en')?.get('aliasBatchBackupRestore') ?? '', /same ID may be overwritten/);
+    assert.match(locales.get('de')?.get('aliasBatchBackupRestore') ?? '', /derselben ID kann überschrieben werden/);
+    const adminLoginInstructions: Record<string, string> = {
+        de: 'Melde dich als Administrator in Admin an',
+        en: 'Log in to Admin as an administrator',
+        es: 'Inicia sesión en Admin como administrador',
+        fr: 'Connectez-vous à Admin en tant qu’administrateur',
+        it: 'Accedi ad Admin come amministratore',
+        nl: 'Meld je bij Admin aan als beheerder',
+        pl: 'Zaloguj się do Admin jako administrator',
+        pt: 'Inicie sessão no Admin como administrador',
+        ru: 'Войдите в Admin как администратор',
+        uk: 'Увійдіть в Admin як адміністратор',
+        'zh-cn': '请以管理员身份登录 Admin',
+    };
+    for (const [locale, instruction] of Object.entries(adminLoginInstructions)) {
+        for (const key of ['aliasObjectForbidden', 'aliasRepairForbidden', 'acl']) {
+            assert.ok(locales.get(locale)?.get(key)?.includes(instruction), `${locale}.${key} instructs admin login`);
+        }
+    }
     const noReferenceLabels: Record<string, string> = {
         de: 'Keine Referenz/Verbindung gefunden',
         en: 'No reference found',
@@ -126,9 +197,29 @@ void test('dashboard translations cover every required locale with matching non-
     }
     assert.equal(locales.get('en')?.get('targetUsageUsed'), 'Referenced (confirmed)');
     assert.equal(locales.get('de')?.get('targetUsageUsed'), 'Verwendet (bestätigt)');
+    const targetUsageReferenceSearchLabels: Record<string, string> = {
+        de: 'In Referenzsuche anzeigen',
+        en: 'Show in reference search',
+        es: 'Mostrar en la búsqueda de referencias',
+        fr: 'Afficher dans la recherche de références',
+        it: 'Mostra nella ricerca dei riferimenti',
+        nl: 'Tonen in referentiezoekopdracht',
+        pl: 'Pokaż w wyszukiwaniu odwołań',
+        pt: 'Mostrar na pesquisa de referências',
+        ru: 'Показать в поиске ссылок',
+        uk: 'Показати в пошуку посилань',
+        'zh-cn': '在引用搜索中显示',
+    };
+    for (const [locale, label] of Object.entries(targetUsageReferenceSearchLabels)) {
+        assert.equal(
+            locales.get(locale)?.get('targetUsageReferenceSearch'),
+            label,
+            `${locale} target usage reference search button`,
+        );
+    }
     const usageIntro = locales.get('en')?.get('targetUsageIntro') ?? '';
     assert.match(usageIntro, /not runtime access/);
-    assert.match(usageIntro, /not confirmed unused/);
+    assert.match(usageIntro, /Partial coverage may miss matches/);
     const incompleteUsage = locales.get('en')?.get('targetUsageIncomplete') ?? '';
     assert.match(incompleteUsage, /Overall coverage is partial/);
     assert.match(incompleteUsage, /No reference found/);
@@ -207,7 +298,7 @@ void test('custom data point result rows use compact badges and keep full labels
     assert.match(narrowStyles, /\.finding-row\.target-usage-row \.finding-outcome\s*\{\s*grid-column: 2;/);
 });
 
-void test('finding details guidance is collapsed and the wider layout is scoped to desktop details', () => {
+void test('finding details guidance is collapsed and detail content stays vertically stacked', () => {
     const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
     const modalStart = dashboard.indexOf('function renderModal(');
     const modalEnd = dashboard.indexOf('function bind():', modalStart);
@@ -217,7 +308,7 @@ void test('finding details guidance is collapsed and the wider layout is scoped 
     assert.match(modal, /<section class="dialog finding-dialog"/);
     assert.match(
         modal,
-        /<details class="finding-guidance-disclosure">\s*<summary class="button button-secondary">\$\{esc\(t\('guidanceToggle'\)\)\}<\/summary>/,
+        /<details class="finding-guidance-disclosure">\s*<summary>\$\{esc\(t\('guidanceToggle'\)\)\}<\/summary>/,
     );
     assert.doesNotMatch(modal, /<details class="finding-guidance-disclosure"[^>]*\bopen\b/);
     assert.match(
@@ -231,11 +322,358 @@ void test('finding details guidance is collapsed and the wider layout is scoped 
     assert.match(dashboard, /data-action="targetUsageBackdrop"><section class="dialog"/);
 
     const styles = readFileSync(join(process.cwd(), 'admin', 'dashboard.css'), 'utf8');
+    assert.match(
+        styles,
+        /\.finding-guidance-disclosure > summary\s*\{[^}]*border:\s*0;[^}]*padding:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s,
+    );
+    assert.match(styles, /\.finding-guidance-disclosure > summary::before\s*\{[^}]*transform: rotate\(-45deg\)/s);
+    assert.match(
+        styles,
+        /\.finding-guidance-disclosure\[open\] > summary::before\s*\{[^}]*transform: rotate\(45deg\)/s,
+    );
     assert.match(styles, /\.dialog\s*\{[^}]*width: min\(680px, 100%\)/s);
     assert.match(
         styles,
         /@media \(min-width: 861px\)\s*\{\s*\.dialog\.finding-dialog\s*\{\s*width: min\(920px, 100%\);/,
     );
+    assert.match(styles, /\.finding-dialog \.detail-grid\s*\{\s*grid-template-columns: minmax\(0, 1fr\);\s*gap: 2px;/);
+    assert.match(styles, /\.finding-action-groups\s*\{\s*display: flex;/);
+    const actionGroupStart = styles.indexOf('.finding-action-group {');
+    const actionGroupEnd = styles.indexOf('.finding-action-group .button', actionGroupStart);
+    assert.ok(actionGroupStart >= 0 && actionGroupEnd > actionGroupStart, 'action group styles exist');
+    assert.match(styles.slice(actionGroupStart, actionGroupEnd), /display: flex;/);
+    assert.doesNotMatch(styles.slice(actionGroupStart, actionGroupEnd), /\b(?:padding|border|background)\s*:/);
+    assert.match(
+        styles,
+        /\.finding-dialog \.button-secondary,\s*\.finding-dialog \.button-quiet\s*\{\s*border-color: color-mix\(in srgb, var\(--teal\) 35%, var\(--line\)\);/,
+    );
+});
+
+void test('dashboard header keeps only the integration status pill and preserves routing', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const headerStart = dashboard.indexOf('<header class="topbar">');
+    const headerEnd = dashboard.indexOf('</header>', headerStart);
+    assert.ok(headerStart >= 0 && headerEnd > headerStart, 'dashboard header exists');
+    const header = dashboard.slice(headerStart, headerEnd);
+
+    assert.doesNotMatch(header, /instance-picker|instanceSelect/u);
+    assert.match(header, /class="brand-icon"/u);
+    assert.match(header, /class="brand"><h1>.*t\('title'\).*t\('subtitle'\)/u);
+    assert.match(header, /class="top-status">\$\{renderIntegrationSummary\(r\)\}<\/div>/u);
+    assert.doesNotMatch(header, /top-finding-count|r\.count|t\('found'\)/u, 'finding count is absent');
+    const styles = readFileSync(join(process.cwd(), 'admin', 'dashboard.css'), 'utf8');
+    assert.doesNotMatch(styles, /\.top-finding-count/u, 'finding count styles are absent');
+    assert.doesNotMatch(header, /data-action="export"/u, 'the duplicate header export action is absent');
+    const findingsStart = dashboard.indexOf('function renderFindings(): string {');
+    const findingsEnd = dashboard.indexOf('function renderFindingList(', findingsStart);
+    assert.ok(findingsStart >= 0 && findingsEnd > findingsStart, 'Findings renderer exists');
+    assert.match(
+        dashboard.slice(findingsStart, findingsEnd),
+        /data-action="export"/u,
+        'findings export remains available',
+    );
+    assert.match(dashboard, /instances = await connection\.getAdapterInstances\('refcheck', true\);/u);
+    assert.match(dashboard, /connection\.sendTo<Envelope<T>>\(selected, 'refcheck'/u);
+});
+
+void test('Findings page explains checkbox selection for eligible aliases only', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const findingsStart = dashboard.indexOf('function renderFindings(): string {');
+    const listStart = dashboard.indexOf('function renderFindingList(', findingsStart);
+    const listEnd = dashboard.indexOf('function renderHistory()', listStart);
+    assert.ok(findingsStart >= 0 && listStart > findingsStart && listEnd > listStart, 'Findings renderers exist');
+
+    const findingsRenderer = dashboard.slice(findingsStart, listStart);
+    const listRenderer = dashboard.slice(listStart, listEnd);
+    assert.match(
+        findingsRenderer,
+        /class="alias-batch-instruction">\$\{esc\(t\('aliasBatchSelectHint'\)\)\}/u,
+        'the selection instructions are visible above the action controls',
+    );
+    assert.match(listRenderer, /const selectable = activeView === 'findings' && aliasBatchDeletable\(f\);/u);
+    assert.match(listRenderer, /id="alias-batch-finding-\$\{esc\(f\.key\)\}"/u);
+    assert.match(dashboard, /replacement\?\.focus\(\{ preventScroll: true \}\)/u);
+    assert.match(listRenderer, /data-action="toggleAliasDeletionFinding"/u);
+    assert.match(listRenderer, /aliasDeletionSelection\.size >= 25 \? 'disabled' : ''/u);
+    assert.match(dashboard, /aliasDeletionSelection\.size < 25/u);
+});
+
+void test('alias batch confirmation displays the count and requires risk acknowledgement without count entry', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const start = dashboard.indexOf('function renderAliasDeletionDialog');
+    const end = dashboard.indexOf('function renderFindings()', start);
+    assert.ok(start >= 0 && end > start);
+    const dialog = dashboard.slice(start, end);
+    assert.match(dialog, /<strong>\$\{preparation\.count\}<\/strong>/u);
+    assert.match(dialog, /aliasDeletionRiskAcknowledged/u);
+    assert.doesNotMatch(dialog, /aliasBatchCount|aliasDeletionConfirmedCount/u);
+    const confirmStart = dashboard.indexOf('async function confirmAliasDeletionBatch()');
+    const confirmEnd = dashboard.indexOf('async function downloadAliasDeletionBackup()', confirmStart);
+    assert.ok(confirmStart >= 0 && confirmEnd > confirmStart);
+    const confirm = dashboard.slice(confirmStart, confirmEnd);
+    assert.match(confirm, /!aliasDeletionRiskAcknowledged/u);
+    assert.match(confirm, /confirmedCount: preparation\.count/u);
+    assert.match(confirm, /riskAcknowledged: true/u);
+});
+
+void test('all dashboard tabs use a common page header with view-specific actions and content', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const navStart = dashboard.indexOf('<nav class="nav"');
+    const navEnd = dashboard.indexOf('</nav>', navStart);
+    assert.notEqual(navStart, -1, 'navigation exists');
+    assert.notEqual(navEnd, -1, 'navigation closes');
+    const navigation = dashboard.slice(navStart, navEnd);
+    assert.match(dashboard, /let activeView = 'findings';/);
+    assert.doesNotMatch(navigation, /dashboard|Overview/u);
+    for (const [view, label] of [
+        ['findings', 'referenceIssuesTab'],
+        ['targetUsage', 'targetUsage'],
+        ['referenceSearch', 'referenceSearch'],
+        ['history', 'history'],
+    ]) {
+        assert.match(navigation, new RegExp(`\\['${view}', '${label}'\\]`));
+    }
+    assert.doesNotMatch(navigation, /\['findings', 'findings'\]/u);
+    assert.doesNotMatch(dashboard, /renderDashboard|activeView === 'dashboard'/);
+
+    const renderStart = dashboard.indexOf('function render(): void {');
+    const renderEnd = dashboard.indexOf('function renderScanSummary(): string {', renderStart);
+    const renderer = dashboard.slice(renderStart, renderEnd);
+    assert.match(
+        renderer,
+        /class="top-status">\$\{renderIntegrationSummary\(r\)\}/,
+        "the integration pill is the header's only status indicator",
+    );
+    const tabEnd = renderer.indexOf('</nav>');
+    const actionSlot = renderer.indexOf("${activeView === 'findings' ? renderScanSummary()", tabEnd);
+    const pageSlot = renderer.indexOf("${activeView === 'findings' ? renderFindings()", actionSlot);
+    assert.ok(tabEnd >= 0 && actionSlot > tabEnd && pageSlot > actionSlot, 'page action area follows the tabs');
+    assert.match(
+        renderer,
+        /activeView === 'findings' \? renderScanSummary\(\) : activeView === 'targetUsage' \? renderTargetUsageActionBar\(\) : activeView === 'referenceSearch' \? renderReferenceSearchActionBar\(\) : renderHistoryActionBar\(\)/,
+        'each view routes to a page header',
+    );
+    assert.match(
+        renderer,
+        /activeView === 'findings' \? renderFindings\(\) : activeView === 'targetUsage' \? renderTargetUsage\(\) : activeView === 'referenceSearch' \? renderReferenceSearch\(\) : renderHistory\(\)/,
+        'each view retains its own page content',
+    );
+
+    const scanSummaryStart = dashboard.indexOf('function renderScanSummary(): string {');
+    const integrationSummaryStart = dashboard.indexOf('function renderIntegrationSummary(', scanSummaryStart);
+    const integrationSummaryEnd = dashboard.indexOf('function renderTargetUsageActionBar(', integrationSummaryStart);
+    const targetActionEnd = dashboard.indexOf('function targetUsageLocation(', integrationSummaryEnd);
+    const referenceActionStart = dashboard.indexOf('function renderReferenceSearchActionBar(');
+    const referenceSearchStart = dashboard.indexOf('function renderReferenceSearch(): string {', referenceActionStart);
+    const referenceSearchEnd = dashboard.indexOf('function render(): void {', referenceSearchStart);
+    const historyActionStart = dashboard.indexOf('function renderHistoryActionBar(): string {');
+    const historyContentStart = dashboard.indexOf('function renderHistory(): string {', historyActionStart);
+    const historyContentEnd = dashboard.indexOf('function sourceLineAvailable(', historyContentStart);
+    const scanSummary = dashboard.slice(scanSummaryStart, integrationSummaryStart);
+    const integrationSummary = dashboard.slice(integrationSummaryStart, integrationSummaryEnd);
+    const targetAction = dashboard.slice(integrationSummaryEnd, targetActionEnd);
+    const referenceAction = dashboard.slice(referenceActionStart, referenceSearchStart);
+    const referenceSearch = dashboard.slice(referenceSearchStart, referenceSearchEnd);
+    const historyAction = dashboard.slice(historyActionStart, historyContentStart);
+    const historyContent = dashboard.slice(historyContentStart, historyContentEnd);
+    for (const [view, header] of [
+        ['Reference issues', scanSummary],
+        ['Custom data points', targetAction],
+        ['Reference search', referenceAction],
+        ['History', historyAction],
+    ]) {
+        assert.match(header, /<section class="page-action-bar(?:\s[^"]*)?"/u, `${view} uses the shared tile`);
+        assert.match(header, /<h2/u, `${view} has a title`);
+        assert.match(header, /<p class="muted">/u, `${view} has an introduction`);
+    }
+    assert.match(scanSummary, /t\('referenceIssuesTab'\)/);
+    assert.match(scanSummary, /date\(report\.finishedAt\)/, 'scan date remains visible');
+    assert.doesNotMatch(
+        scanSummary,
+        /t\('checkedSources'\)|report\?\.sources\.length/,
+        'source count stays out of the header',
+    );
+    assert.doesNotMatch(scanSummary, /coverageBadge\(report\.coverage\)/, 'coverage stays out of the header');
+    assert.match(scanSummary, /currentStatus\.lastError/, 'scan errors remain visible');
+    assert.match(scanSummary, /class="progress"/, 'active scans keep their progress indicator');
+    assert.doesNotMatch(scanSummary, /class="hero/u, 'the scan tile uses the shared light design');
+    assert.match(scanSummary, /data-action="start"/);
+    assert.match(integrationSummary, /integrationStatusCounts\(report\.sources\)/);
+    assert.match(integrationSummary, /class="integration-count-pill"/u, 'integration status pill remains visible');
+    assert.match(integrationSummary, /report\.sources\s*\.map\(source => \{/u, 'tooltip rows include every source');
+    assert.doesNotMatch(integrationSummary, /report\.sources\s*\.filter/u, 'tooltip rows are not filtered by coverage');
+    assert.match(integrationSummary, /aria-describedby="integrationStatusDetails"/);
+    assert.match(integrationSummary, /source\.diagnostics/);
+    assert.match(integrationSummary, /formatCoverageDiagnostic/);
+    assert.match(targetAction, /data-action="targetUsage"/);
+    assert.match(referenceAction, /data-action="referenceSearch"/);
+    assert.doesNotMatch(referenceSearch, /data-action="referenceSearch"/);
+    assert.match(referenceSearch, /reference-search-card/);
+    assert.match(historyAction, /t\('historyIntro'\)/);
+    assert.doesNotMatch(historyAction, /<button|data-action=/u, 'history comparison actions stay in the page content');
+    assert.match(historyContent, /id="historyCompareFrom"/);
+    assert.match(historyContent, /id="historyCompareTo"/);
+    assert.match(historyContent, /data-action="compareScans"/);
+    assert.equal((historyContent.match(/data-action="compareScans"/gu) ?? []).length, 1);
+
+    const styles = readFileSync(join(process.cwd(), 'admin', 'dashboard.css'), 'utf8');
+    assert.match(styles, /\.integration-summary:hover \.integration-summary-details/);
+    assert.match(styles, /\.integration-summary:focus-within \.integration-summary-details/);
+    assert.match(styles, /\.integration-summary:focus-visible/);
+    assert.match(styles, /\.scan-summary-meta\s*\{[^}]*flex-wrap:\s*wrap/s);
+    assert.doesNotMatch(styles, /\.scan-summary\s*\{[^}]*grid-template-columns/s);
+    assert.match(styles, /\.page-action-bar\s*\{[^}]*align-items:\s*flex-start;[^}]*flex-direction:\s*column/s);
+    assert.match(styles, /\.page-action-bar\s*\{[^}]*background:\s*var\(--surface\)/s);
+    assert.match(styles, /\.page-action-bar > div\s*\{[^}]*width:\s*100%/s);
+    assert.match(styles, /\.page-action-bar \.button\s*\{[^}]*align-self:\s*flex-start/s);
+    assert.doesNotMatch(styles, /\.page-action-bar \.button\s*\{[^}]*width:\s*100%/s);
+});
+
+void test('finding rows keep aligned columns and finding details are emphasized', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const rowStart = dashboard.indexOf('function renderFindingList(');
+    const rowEnd = dashboard.indexOf('function renderHistoryActionBar()', rowStart);
+    const rowRenderer = dashboard.slice(rowStart, rowEnd);
+    assert.match(rowRenderer, /const unconfiguredAlias = f\.kind === 'alias-target-unconfigured';/);
+    assert.match(rowRenderer, /class="alias-batch-checkbox"/);
+    assert.match(rowRenderer, /class="alias-batch-checkbox-placeholder"/);
+    assert.match(rowRenderer, /class="finding-select-row"/);
+    assert.ok(
+        rowRenderer.includes("class=\"finding-row${unconfiguredAlias ? ' finding-row-alias-unconfigured' : ''}\""),
+        'the unconfigured alias row receives its inline layout',
+    );
+    assert.ok(
+        rowRenderer.includes(
+            "class=\"badge finding-outcome ${severity}${unconfiguredAlias ? ' alias-without-target' : ''}\"",
+        ),
+        'the unconfigured alias badge retains its marker',
+    );
+
+    const modalStart = dashboard.indexOf('function renderModal(');
+    const modalEnd = dashboard.indexOf('function bind():', modalStart);
+    const modal = dashboard.slice(modalStart, modalEnd);
+    assert.match(modal, /<h2 id="detailTitle"/u);
+
+    const styles = readFileSync(join(process.cwd(), 'admin', 'dashboard.css'), 'utf8');
+    assert.doesNotMatch(styles, /\.finding-row-alias-unconfigured\s*\{/);
+    assert.doesNotMatch(styles, /\.finding-outcome\.alias-without-target\s*\{/);
+    assert.match(styles, /\.finding-select-row\s*\{[^}]*grid-template-columns:\s*2rem minmax\(0, 1fr\)/s);
+    assert.match(
+        styles,
+        /\.finding-row\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) minmax\(7rem, 0\.4fr\) 10rem/s,
+    );
+    const containerStart = styles.indexOf('@container (max-width: 28rem)');
+    const containerEnd = styles.indexOf('.toolbar', containerStart);
+    const narrowStyles = styles.slice(containerStart, containerEnd);
+    assert.match(narrowStyles, /\.finding-row\s*\{\s*grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\);/);
+    assert.match(narrowStyles, /\.finding-content\s*\{\s*grid-column: 1 \/ -1;/);
+    assert.match(styles, /\.finding-dialog h2\s*\{\s*font-size:\s*22px;/);
+});
+
+void test('finding-details modal status badge shares the title row and preserves the close button', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const modalStart = dashboard.indexOf('function renderModal(');
+    const modalEnd = dashboard.indexOf('function bind():', modalStart);
+    assert.ok(modalStart >= 0 && modalEnd > modalStart, 'finding details modal renderer exists');
+    const modal = dashboard.slice(modalStart, modalEnd);
+    const headerStart = modal.indexOf('<div class="dialog-header finding-dialog-header">');
+    const closeIndex = modal.indexOf('class="close"', headerStart);
+    const headerEnd = modal.indexOf('</div>', closeIndex);
+    assert.ok(headerStart >= 0 && headerEnd > closeIndex, 'finding details header exists');
+    const header = modal.slice(headerStart, headerEnd);
+    const titleIndex = header.indexOf('<h2 id="detailTitle">');
+    const statusIndex = header.indexOf('class="badge finding-dialog-status ');
+    const headerCloseIndex = header.indexOf('class="close"');
+    assert.ok(
+        titleIndex >= 0 && titleIndex < statusIndex && statusIndex < headerCloseIndex,
+        'title, status badge, and close button share the header row in order',
+    );
+    assert.match(header, /<h2 id="detailTitle">\$\{esc\(t\('details'\)\)\}<\/h2>/u);
+    assert.match(
+        header,
+        /<div class="badge finding-dialog-status \$\{f\.outcome === 'missing' \? 'bad' : 'warn'\}">\$\{esc\(findingLabel\(f\)\)\}<\/div>/u,
+    );
+    assert.match(header, /<button class="close" data-action="close"/u);
+
+    const styles = readFileSync(join(process.cwd(), 'admin', 'dashboard.css'), 'utf8');
+    assert.match(
+        styles,
+        /\.finding-dialog-header\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*minmax\(0, 1fr\) max-content max-content;\s*align-items:\s*center;/,
+    );
+    assert.match(styles, /\.finding-dialog-header > h2\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/s);
+    assert.match(styles, /\.finding-dialog-status\s*\{\s*white-space:\s*nowrap;/);
+    assert.match(styles, /\.finding-dialog h2\s*\{\s*font-size:\s*22px;/);
+});
+
+void test('Reference search exposes the Admin object list and selection does not run the search', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const picker = readFileSync(join(process.cwd(), 'src-admin', 'alias-picker.ts'), 'utf8');
+    const referenceSearchStart = dashboard.indexOf('function renderReferenceSearch(): string {');
+    const referenceSearchEnd = dashboard.indexOf('function render(): void {', referenceSearchStart);
+    const referenceSearch = dashboard.slice(referenceSearchStart, referenceSearchEnd);
+    assert.ok(
+        referenceSearchStart >= 0 && referenceSearchEnd > referenceSearchStart,
+        'Reference search renderer exists',
+    );
+    assert.match(
+        referenceSearch,
+        /class="reference-target-picker"[\s\S]*data-action="referenceBrowse"[\s\S]*aria-haspopup="dialog"/u,
+    );
+    assert.match(
+        referenceSearch,
+        /id="referenceTarget" type="search"/u,
+        'manual exact-ID or prefix input remains available',
+    );
+    assert.match(
+        referenceSearch,
+        /REFERENCE_OBJECT_TYPES\.map/u,
+        'the suggestion object-type filter remains available',
+    );
+    const suggestionsStart = dashboard.indexOf('function scheduleReferenceSuggestions(): void {');
+    const suggestionsEnd = dashboard.indexOf('function scheduleReferencePage(): void {', suggestionsStart);
+    const suggestions = dashboard.slice(suggestionsStart, suggestionsEnd);
+    assert.match(suggestions, /const prefix = referenceTargetQuery\.trim\(\)/u);
+    assert.match(suggestions, /const objectType = referenceObjectType/u);
+    assert.match(suggestions, /send<ReferenceSuggestions>\('referenceSuggestions', \{ prefix, objectType \}\)/u);
+
+    const browseStart = dashboard.indexOf("if (name === 'referenceBrowse') {");
+    const browseEnd = dashboard.indexOf("if (name === 'referenceBack'", browseStart);
+    const browseAction = dashboard.slice(browseStart, browseEnd);
+    assert.ok(browseStart >= 0 && browseEnd > browseStart, 'object browse action exists');
+    assert.match(browseAction, /openAdminObjectPicker\(/u);
+    assert.match(browseAction, /types: REFERENCE_PICKER_TYPES/u);
+    assert.match(
+        browseAction,
+        /filters: referenceTargetQuery\.trim\(\) \? \{ id: `\$\{referenceTargetQuery\.trim\(\)\}\*` \} : undefined/u,
+        'the current prefix narrows the Admin object list without requiring an exact ID',
+    );
+    assert.match(browseAction, /onSelect: selectReferenceTarget/u);
+    assert.doesNotMatch(
+        browseAction,
+        /loadReferenceSearch\s*\(/u,
+        'opening or choosing from the picker does not search',
+    );
+
+    const selectStart = dashboard.indexOf('function selectReferenceTarget(');
+    const selectEnd = dashboard.indexOf('function scheduleReferenceSuggestions(', selectStart);
+    const selectTarget = dashboard.slice(selectStart, selectEnd);
+    assert.match(selectTarget, /referenceTargetQuery = objectId/u);
+    assert.doesNotMatch(selectTarget, /loadReferenceSearch\s*\(|scheduleReferenceSuggestions\s*\(/u);
+    assert.match(picker, /createElement\(DialogSelectID/u, 'selection uses the existing Admin object picker');
+    assert.match(picker, /types: options\.types/u);
+});
+
+void test('dependency graph zoom preserves the page scroll position', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const zoomStart = dashboard.indexOf(
+        "if (name === 'referenceZoomIn' || name === 'referenceZoomOut' || name === 'referenceZoomFit') {",
+    );
+    const zoomEnd = dashboard.indexOf("if (name === 'referenceSearch')", zoomStart);
+    assert.ok(zoomStart >= 0 && zoomEnd > zoomStart, 'dependency graph zoom action exists');
+    const zoomAction = dashboard.slice(zoomStart, zoomEnd);
+
+    assert.match(zoomAction, /renderPreservingPageScroll\(render, window\);/u);
+    assert.doesNotMatch(zoomAction, /\brender\(\);/u);
 });
 
 void test('review filters preserve confirmed references as a selectable result', () => {
