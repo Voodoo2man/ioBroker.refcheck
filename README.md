@@ -1,5 +1,10 @@
 # ioBroker.refcheck
 
+[![NPM version](http://img.shields.io/npm/v/iobroker.refcheck.svg)](https://www.npmjs.com/package/iobroker.refcheck)
+![Number of Installations](http://iobroker.live/badges/refcheck-stable.svg)
+![Number of Installations](http://iobroker.live/badges/refcheck-installed.svg)
+
+
 Refcheck scans stored ioBroker configurations for references to missing or incompatible objects. It reports the target, where it was used, and the check that found it. The automation does not need to run. Refcheck does not repair or modify the configurations it scans.
 
 <img src="admin/refcheck.png" alt="Refcheck dashboard" width="60%">
