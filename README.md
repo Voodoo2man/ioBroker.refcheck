@@ -66,6 +66,10 @@ References from disabled adapter instances and disabled alias objects are retain
 
 Scanning and object lookup stay inside ioBroker; Refcheck does not transmit configuration data externally. Reports and logs do not contain raw configuration dumps, script bodies, or conversion expressions. Finding IDs and locations may reveal the structure of your installation, so share JSON exports only with intended recipients.
 
+<a href="https://www.paypal.com/donate/?hosted_button_id=3RJQGSJNRSHUJ">
+  <img src=".github/Donate_eng.png" alt="Mit PayPal spenden" width="220">
+</a>
+
 ## Changelog
 ### 0.0.2 (2026-12-05)
 
@@ -87,6 +91,4 @@ MIT. See [LICENSE](LICENSE).
 
 Copyright (c) 2026 Voodoo2man <Voodoo2man@outlook.de>
 
-<a href="https://www.paypal.com/donate/?hosted_button_id=3RJQGSJNRSHUJ">
-  <img src=".github/Donate_eng.png" alt="Mit PayPal spenden" width="220">
-</a>
+
