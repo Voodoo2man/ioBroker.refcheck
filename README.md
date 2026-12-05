@@ -67,7 +67,7 @@ References from disabled adapter instances and disabled alias objects are retain
 Scanning and object lookup stay inside ioBroker; Refcheck does not transmit configuration data externally. Reports and logs do not contain raw configuration dumps, script bodies, or conversion expressions. Finding IDs and locations may reveal the structure of your installation, so share JSON exports only with intended recipients.
 
 ## Changelog
-### **WORK IN PROGRESS**
+### 0.0.2 (2026-12-05)
 
 - (Voodoo2man) Expanded reference checks to additional adapters, custom data points, and larger inventories; incomplete coverage is reported.
 - (Voodoo2man) Added global Reference search and the Dependency Explorer, with support for IDs containing spaces or parentheses.

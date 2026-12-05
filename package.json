@@ -1,6 +1,6 @@
 {
     "name": "iobroker.refcheck",
-    "version": "0.0.1",
+    "version": "0.0.2",
     "description": "Find missing ioBroker references in stored configurations",
     "author": {
         "name": "Voodoo2man",
