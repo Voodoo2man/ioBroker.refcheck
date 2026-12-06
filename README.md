@@ -75,8 +75,7 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 </a>
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 0.0.3 (2026-12-06)
 
 - (Voodoo2man) Renamed the Admin navigation entry to **Reference Check**.
 - (Voodoo2man) Detected missing data points in Eventlist history and iQontrol views and exact ID selectors, and merged duplicate Aura read/write findings, including in saved reports.
@@ -108,5 +107,3 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 MIT. See [LICENSE](LICENSE).
 
 Copyright (c) 2026 Voodoo2man <Voodoo2man@outlook.de>
-
-
