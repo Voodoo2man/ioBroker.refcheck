@@ -75,8 +75,7 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 </a>
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 0.0.4 (2026-12-06)
 
 - (@Voodoo2man) Added all supported adapters to the global reference search filter and made unexpected dashboard action errors visible.
 - (@Voodoo2man) Removed obsolete alias deletion code; verified backups and confirmation remain mandatory.
