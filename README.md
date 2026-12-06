@@ -11,7 +11,7 @@ Refcheck finds references to missing, incompatible, or uncertain objects in save
 ## Requirements and installation
 
 - Node.js **22.19.0** or later, js-controller **7.2.5** or later, and Admin **8.3.15** or later.
-- Install the published package from Admin or with `iob url iobroker.refcheck`, then create a Refcheck instance.
+- In Admin, open the adapter installation dialog, select **Custom**, enter `iobroker.refcheck`, and click **Install**. Enable **Create instance if none exists** or create a Refcheck instance afterward. Alternatively, install from the command line with `iob url iobroker.refcheck`, then create an instance if needed.
 - Dashboard actions require a running Admin instance and an administrator identity (`system.user.admin` or a member of `system.group.administrator`). If Admin authentication is disabled, anyone who can reach Admin may be able to use these actions; do not expose Admin to untrusted users.
 
 ## Using Refcheck
