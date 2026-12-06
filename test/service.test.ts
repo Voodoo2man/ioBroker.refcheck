@@ -311,7 +311,6 @@ function batchAliasDeletionFixture(
         async () => undefined,
         undefined,
         undefined,
-        undefined,
         {
             instanceId: 'refcheck.0',
             getObject: async (id, user) => {

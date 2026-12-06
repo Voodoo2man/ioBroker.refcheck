@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { REFERENCE_SOURCE_IDS } from '../src-admin/reference-search-filters';
 import type { Candidate } from '../src/model';
+import { builtInSources } from '../src/sources';
 import { ReferenceSearchIndex, buildReferenceGraph, isReferenceId } from '../src/reference-search';
 
 function candidate(overrides: Partial<Candidate> = {}): Candidate {
@@ -15,6 +17,13 @@ function candidate(overrides: Partial<Candidate> = {}): Candidate {
         ...overrides,
     };
 }
+
+void test('global search offers every built-in adapter and both object-reference filters', () => {
+    assert.deepEqual(
+        [...REFERENCE_SOURCE_IDS].sort(),
+        [...builtInSources.map(source => source.id), 'object-configuration', 'enum-reference'].sort(),
+    );
+});
 
 void test('validates exact object IDs without accepting wildcard or control characters', () => {
     assert.equal(isReferenceId('device.0.temperature'), true);

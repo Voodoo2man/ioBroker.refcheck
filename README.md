@@ -18,7 +18,7 @@ Refcheck finds references to missing, incompatible, or uncertain objects in save
 
 Open **Reference Check** in the Admin navigation and start a scan from **Reference issues**. Refcheck initially selects an available instance; use the instance selector to switch between enabled Refcheck instances. Set **Scan interval (minutes)** to a positive number for periodic scans; `0` disables the schedule.
 
-The dashboard also provides **Custom data points**, **Reference search**, and **History**:
+The dedicated Admin tab provides cross-adapter searches, dependency graphs, and scan comparisons without crowding the instance settings. It contains **Custom data points**, **Reference search**, and **History**:
 
 - **Custom data points** checks `alias.0.*`, `0_userdata.0.*`, and State objects marked with an ioBroker Admin manual-creation description. The description identifies candidates but does not prove their origin or use. Refcheck searches exact IDs in stored object configuration, including enum members, and in supported script sources. A match means the ID appears in stored data; it does not prove that automation uses it at runtime. Plain-text matches can include comments or string literals. **No reference found** does not prove a data point is unused; **Unclear** marks a candidate whose reference could not be verified.
 - **Reference search** finds incoming references to an exact object ID across stored configuration and supported sources. You can browse for an object or enter its ID. The **Dependency explorer** shows known incoming references; it is not a complete runtime dependency graph.
@@ -75,6 +75,13 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 </a>
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- (@Voodoo2man) Added all supported adapters to the global reference search filter and made unexpected dashboard action errors visible.
+- (@Voodoo2man) Removed obsolete alias deletion code; verified backups and confirmation remain mandatory.
+- (@Voodoo2man) Corrected the Russian wording for the custom data point limit.
+
 ### 0.0.3 (2026-12-06)
 
 - (Voodoo2man) Renamed the Admin navigation entry to **Reference Check**.
