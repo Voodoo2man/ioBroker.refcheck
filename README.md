@@ -74,7 +74,15 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
   <img src=".github/Donate_eng.png" alt="Donate with PayPal" width="220">
 </a>
 
+## Dependency update review
+
+Dependabot npm updates wait at least seven days before normal version-update PRs are opened. Major Node type updates are blocked. To opt in to an automated merge after review, approve the exact commit, apply the `dependabot-automerge` label, and run or rerun **Test and Release**. The workflow only merges successful npm Dependabot PRs targeting `main` that change only the manifest or lockfile. Actions updates always require a manual merge.
+
 ## Changelog
+### **WORK IN PROGRESS**
+
+- (@Voodoo2man) Aligned Dependabot, Node.js 22 typings, and editor schemas with the repository checker; archived the oldest changelog entry.
+
 ### 0.0.5 (2026-12-06)
 
 - (@Voodoo2man) Renamed the Admin tab to Refcheck – Reference Check.
@@ -110,9 +118,7 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 - (Voodoo2man) Secured Windows batch alias backups and made their final move write-through.
 - (Voodoo2man) Removed custom profile import support.
 
-### 0.0.1 (2026-12-01)
-
-- (Voodoo2man) Initial Version
+[Older releases](CHANGELOG_OLD.md)
 
 ## License
 
