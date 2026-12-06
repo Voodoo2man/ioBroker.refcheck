@@ -84,6 +84,7 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 - (Voodoo2man) Simplified alias selection and deletion review, and made backup feedback and UTC filenames clearer.
 - (Voodoo2man) Improved finding details with scene paths, clearer Text2Command rule and global locations, and context-specific actions. Fixed links to Text2Command, vis-2, and Aura.
 - (Voodoo2man) Improved startup and Windows backup diagnostics and localized the Admin tab name.
+- (Voodoo2man) Marked uninstalled source adapters as skipped instead of failed.
 - (Voodoo2man) Preserved verified backups during alias deletion, clarified the Admin tab for multiple instances, and completed translations for all public states.
 
 ### 0.0.2 (2026-12-05)
