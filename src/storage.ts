@@ -76,6 +76,7 @@ function Assert-PrivateDacl {
     }
 }
 
+$stage = 'initialization'
 try {
     $operation = $env:IOBROKER_REFCHECK_BACKUP_OPERATION
     $directoryPath = $env:IOBROKER_REFCHECK_BACKUP_DIRECTORY
@@ -104,6 +105,7 @@ try {
             [System.Security.AccessControl.AccessControlType]::Allow
         )
         [void]$directoryAcl.AddAccessRule($directoryRule)
+        $stage = 'directory-acl-set'
         [System.IO.Directory]::SetAccessControl($directoryPath, $directoryAcl)
     } elseif ($operation -eq 'rename') {
         if ([string]::IsNullOrWhiteSpace($temporaryPath) -or [string]::IsNullOrWhiteSpace($filePath)) {
@@ -120,8 +122,11 @@ try {
             [System.Security.AccessControl.AccessControlType]::Allow
         )
         [void]$fileAcl.AddAccessRule($fileRule)
+        $stage = 'file-acl-set'
         [System.IO.File]::SetAccessControl($temporaryPath, $fileAcl)
+        $stage = 'file-acl-verify'
         Assert-PrivateDacl $fileAcl $identity $false
+        $stage = 'file-flush'
         $fileStream = [System.IO.File]::Open(
             $temporaryPath,
             [System.IO.FileMode]::Open,
@@ -133,6 +138,7 @@ try {
         } finally {
             $fileStream.Dispose()
         }
+        $stage = 'file-rename'
         [void](Add-Type -TypeDefinition $moveFileExSource -ErrorAction Stop)
         if (
             -not [RefcheckWindowsMoveFile]::MoveFileEx(
@@ -149,19 +155,30 @@ try {
     }
 
     if ($operation -eq 'prepare' -or $operation -eq 'verify') {
+        $stage = 'directory-acl-verify'
         $directoryAcl = [System.IO.Directory]::GetAccessControl($directoryPath, $ownerAndAccessSections)
         Assert-PrivateDacl $directoryAcl $identity $true
         if ($operation -eq 'verify') {
             if ([string]::IsNullOrWhiteSpace($filePath)) {
                 throw 'Windows backup file path is unavailable'
             }
+            $stage = 'file-acl-verify'
             $fileAcl = [System.IO.File]::GetAccessControl($filePath, $ownerAndAccessSections)
             Assert-PrivateDacl $fileAcl $identity $false
         }
     }
     exit 0
 } catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
+    $exception = $_.Exception
+    $win32Code = -1
+    while ($null -ne $exception) {
+        if ($exception -is [System.ComponentModel.Win32Exception]) {
+            $win32Code = $exception.NativeErrorCode
+            break
+        }
+        $exception = $exception.InnerException
+    }
+    [Console]::Out.WriteLine("REFCHECK_DIAG:$($stage):$($win32Code)")
     exit 1
 }`;
 
@@ -182,12 +199,12 @@ async function runWindowsBackupOperation(
     }
     const powershellPath = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     await new Promise<void>((resolve, reject) => {
-        execFile(
+        let timedOut = false;
+        const child = execFile(
             powershellPath,
             ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', windowsBackupSecurityScript],
             {
                 windowsHide: true,
-                timeout: 15_000,
                 maxBuffer: 16 * 1024,
                 env: {
                     ...process.env,
@@ -197,14 +214,34 @@ async function runWindowsBackupOperation(
                     IOBROKER_REFCHECK_BACKUP_FILE: filePath ?? '',
                 },
             },
-            error => {
+            (error, stdout) => {
+                // The execFile callback runs asynchronously, after the timer is initialized.
+                // eslint-disable-next-line @typescript-eslint/no-use-before-define
+                clearTimeout(timer);
                 if (error) {
-                    reject(new Error('Windows alias backup security or durability operation failed', { cause: error }));
+                    const diagnostic =
+                        /^REFCHECK_DIAG:(initialization|directory-acl-set|directory-acl-verify|file-acl-set|file-acl-verify|file-flush|file-rename):(-?\d{1,10})\s*$/u.exec(
+                            stdout,
+                        );
+                    const code = typeof error.code === 'number' ? String(error.code) : 'unavailable';
+                    const signal =
+                        typeof error.signal === 'string' && /^SIG[A-Z0-9]+$/u.test(error.signal)
+                            ? error.signal
+                            : 'none';
+                    reject(
+                        new Error(
+                            `Windows alias backup security or durability operation failed: operation=${operation}, exit=${code}, signal=${signal}, timeout=${timedOut}, step=${diagnostic?.[1] ?? 'unavailable'}, win32=${diagnostic?.[2] ?? 'unavailable'}`,
+                        ),
+                    );
                 } else {
                     resolve();
                 }
             },
         );
+        const timer = setTimeout(() => {
+            timedOut = true;
+            child.kill();
+        }, 15_000);
     });
 }
 

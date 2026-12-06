@@ -79,7 +79,7 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 - (Voodoo2man) Added instance and JavaScript scan-scope selection with per-script exceptions. Separated intentional exclusions from failures and reported partial JavaScript coverage above 100,000 scripts.
 - (Voodoo2man) Simplified alias selection and deletion review, and made backup feedback and UTC filenames clearer.
 - (Voodoo2man) Improved finding details with scene paths, clearer Text2Command rule and global locations, and context-specific actions. Fixed links to Text2Command, vis-2, and Aura.
-- (Voodoo2man) Improved startup diagnostics and localized the Admin tab name.
+- (Voodoo2man) Improved startup and Windows backup diagnostics and localized the Admin tab name.
 
 ### 0.0.2 (2026-12-05)
 

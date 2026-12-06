@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Finding, Report } from '../src/model';
@@ -314,7 +314,14 @@ void test('creates and verifies alias deletion backups with platform-supported p
             stdio: 'ignore',
             windowsHide: true,
         });
-        await assert.rejects(storage.readAliasDeletionBackup(backup.backupId));
+        await assert.rejects(storage.readAliasDeletionBackup(backup.backupId), (error: Error) => {
+            assert.match(
+                error.message,
+                /^Windows alias backup security or durability operation failed: operation=verify, exit=1, signal=none, timeout=false, step=directory-acl-verify, win32=-1$/u,
+            );
+            assert.equal(error.cause, undefined);
+            return true;
+        });
 
         const secondBackup = await storage.saveAliasDeletionBackup([alias]);
         const secondBackupPath = join(backupDirectory, secondBackup.fileName);
@@ -347,7 +354,7 @@ void test('concurrent backups have distinct names and retain their own contents;
         assert.deepEqual(JSON.parse(result.contents), { [objects[index]._id]: objects[index] });
     }
     const legacyId = '12345678-1234-1234-1234-123456789abc';
-    await copyFile(
+    await rename(
         join(directory, 'alias-deletion-backups', backups[0].fileName),
         join(directory, 'alias-deletion-backups', `alias-deletion-${legacyId}.json`),
     );
