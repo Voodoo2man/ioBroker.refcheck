@@ -75,11 +75,11 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 </a>
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 0.0.5 (2026-12-06)
 
 - (@Voodoo2man) Renamed the Admin tab to Refcheck – Reference Check.
 - (@Voodoo2man) Removed nine unused dashboard translation keys across all supported languages.
+- (@Voodoo2man) Added Dependabot for npm and GitHub Actions, and JSON schema validation in VS Code.
 
 ### 0.0.4 (2026-12-06)
 

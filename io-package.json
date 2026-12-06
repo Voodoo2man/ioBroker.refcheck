@@ -1,7 +1,7 @@
 {
     "common": {
         "name": "refcheck",
-        "version": "0.0.4",
+        "version": "0.0.5",
         "titleLang": {
             "en": "Refcheck",
             "de": "Refcheck",
@@ -90,6 +90,19 @@
         "nogit": true,
         "messagebox": true,
         "news": {
+            "0.0.5": {
+                "en": "Renamed the Admin tab to Refcheck – Reference Check.\nRemoved nine unused dashboard translation keys in all supported languages.\nAdded Dependabot for npm and GitHub Actions, and JSON schema validation in VS Code.",
+                "de": "Der Admin-Tab heißt jetzt „Refcheck – Reference Check“.\nNeun ungenutzte Dashboard-Übersetzungsschlüssel wurden in allen unterstützten Sprachen entfernt.\nDependabot für npm und GitHub Actions sowie die JSON-Schema-Prüfung in VS Code ergänzt.",
+                "ru": "Вкладка администратора переименована в «Refcheck – Reference Check».\nУдалены девять неиспользуемых ключей перевода панели управления во всех поддерживаемых языках.\nДобавлены Dependabot для npm и GitHub Actions и проверка схем JSON в VS Code.",
+                "pt": "O separador de administração passou a chamar-se «Refcheck – Reference Check».\nForam removidas nove chaves de tradução não utilizadas no painel em todos os idiomas suportados.\nForam adicionados o Dependabot para npm e GitHub Actions e a validação de esquemas JSON no VS Code.",
+                "nl": "Het beheertabblad heet nu „Refcheck – Reference Check”.\nNegen ongebruikte vertaalsleutels voor het dashboard zijn in alle ondersteunde talen verwijderd.\nDependabot voor npm en GitHub Actions en JSON-schemavalidatie in VS Code zijn toegevoegd.",
+                "fr": "L’onglet d’administration s’appelle désormais « Refcheck – Reference Check ».\nNeuf clés de traduction inutilisées ont été supprimées du tableau de bord dans toutes les langues prises en charge.\nAjout de Dependabot pour npm et GitHub Actions, et de la validation des schémas JSON dans VS Code.",
+                "it": "La scheda di amministrazione si chiama ora «Refcheck – Reference Check».\nSono state rimosse nove chiavi di traduzione inutilizzate della dashboard in tutte le lingue supportate.\nAggiunti Dependabot per npm e GitHub Actions e la validazione degli schemi JSON in VS Code.",
+                "es": "La pestaña de administración ahora se llama «Refcheck – Reference Check».\nSe eliminaron nueve claves de traducción sin usar del panel en todos los idiomas compatibles.\nSe añadieron Dependabot para npm y GitHub Actions y la validación de esquemas JSON en VS Code.",
+                "pl": "Karta administratora nosi teraz nazwę „Refcheck – Reference Check”.\nUsunięto dziewięć nieużywanych kluczy tłumaczeń panelu we wszystkich obsługiwanych językach.\nDodano Dependabot dla npm i GitHub Actions oraz sprawdzanie schematów JSON w VS Code.",
+                "uk": "Вкладка адміністратора тепер називається «Refcheck – Reference Check».\nВидалено дев’ять невикористаних ключів перекладу панелі керування в усіх підтримуваних мовах.\nДодано Dependabot для npm і GitHub Actions та перевірку схем JSON у VS Code.",
+                "zh-cn": "管理选项卡已重命名为“Refcheck – Reference Check”。\n移除了所有受支持语言中的九个未使用的仪表板翻译键。\n为 npm 和 GitHub Actions 添加了 Dependabot，并在 VS Code 中添加了 JSON 架构验证。"
+            },
             "0.0.4": {
                 "en": "Added all supported adapters to the global reference search filter and made unexpected dashboard action errors visible.\nRemoved obsolete alias deletion code; verified backups and confirmation remain mandatory.\nCorrected the Russian wording for the custom data point limit.",
                 "de": "Der globale Referenzsuchfilter enthält jetzt alle unterstützten Adapter. Unerwartete Fehler bei Dashboard-Aktionen werden angezeigt.\nVeralteter Code zur Aliaslöschung wurde entfernt. Geprüfte Backups und Bestätigung bleiben Pflicht.\nDie russische Formulierung zum Limit für benutzerdefinierte Datenpunkte wurde korrigiert.",
