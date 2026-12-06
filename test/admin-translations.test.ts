@@ -271,17 +271,17 @@ void test('Admin tab name is localized for every supported language', () => {
     const names = ioPackage.common.adminTab.name;
     assert.deepEqual(Object.keys(names).sort(), [...requiredLocales].sort());
     assert.deepEqual(names, {
-        en: 'References',
-        de: 'Referenzen',
-        ru: 'Ссылки',
-        pt: 'Referências',
-        nl: 'Referenties',
-        fr: 'Références',
-        it: 'Riferimenti',
-        es: 'Referencias',
-        pl: 'Referencje',
-        uk: 'Посилання',
-        'zh-cn': '引用',
+        en: 'Refcheck – References',
+        de: 'Refcheck – Referenzen',
+        ru: 'Refcheck – Ссылки',
+        pt: 'Refcheck – Referências',
+        nl: 'Refcheck – Referenties',
+        fr: 'Refcheck – Références',
+        it: 'Refcheck – Riferimenti',
+        es: 'Refcheck – Referencias',
+        pl: 'Refcheck – Referencje',
+        uk: 'Refcheck – Посилання',
+        'zh-cn': 'Refcheck – 引用',
     });
 });
 
@@ -386,7 +386,11 @@ void test('dashboard header keeps only the integration status pill and preserves
     assert.ok(headerStart >= 0 && headerEnd > headerStart, 'dashboard header exists');
     const header = dashboard.slice(headerStart, headerEnd);
 
-    assert.doesNotMatch(header, /instance-picker|instanceSelect/u);
+    assert.match(header, /\$\{renderInstanceSelector\(\)\}/u);
+    const selectorStart = dashboard.indexOf('function renderInstanceSelector(): string {');
+    const selectorEnd = dashboard.indexOf('function isSelectionChanged(', selectorStart);
+    assert.ok(selectorStart >= 0 && selectorEnd > selectorStart, 'instance selector renderer exists');
+    assert.match(dashboard.slice(selectorStart, selectorEnd), /instance-picker[\s\S]*id="instanceSelect"/u);
     assert.match(header, /class="brand-icon"/u);
     assert.match(header, /class="brand"><h1>.*t\('title'\).*t\('subtitle'\)/u);
     assert.match(header, /class="top-status">\$\{renderIntegrationSummary\(r\)\}<\/div>/u);
@@ -402,7 +406,7 @@ void test('dashboard header keeps only the integration status pill and preserves
         /data-action="export"/u,
         'findings export remains available',
     );
-    assert.match(dashboard, /instances = await connection\.getAdapterInstances\('refcheck', true\);/u);
+    assert.match(dashboard, /instances = \(await connection\.getAdapterInstances\('refcheck', true\)\)\.filter/u);
     assert.match(dashboard, /connection\.sendTo<Envelope<T>>\(target, 'refcheck'/u);
 });
 
@@ -424,8 +428,11 @@ void test('alias deletion preparation exposes an indeterminate status and clears
         dashboard.indexOf('async function removeAliasObjectWithConfirmation'),
         dashboard.indexOf('async function openAliasPicker'),
     );
-    assert.match(single, /aliasObjectStatus = 'aliasObjectRemoving';\s*render\(\);[\s\S]*?await send\('removeAlias'/u);
-    assert.match(single, /aliasObjectStatus = ' ';|aliasObjectStatus = '';/u);
+    assert.match(
+        single,
+        /clearAliasDeletionSelection\(\);[\s\S]*?aliasDeletionSelection\.add\(finding\.key\);[\s\S]*?await prepareAliasDeletionBatch\(\);/u,
+    );
+    assert.doesNotMatch(single, /send\('removeAlias'/u);
     const preparation = dashboard.slice(
         dashboard.indexOf('async function prepareAliasDeletionBatch()'),
         dashboard.indexOf('async function confirmAliasDeletionBatch()'),
@@ -1168,9 +1175,9 @@ void test('custom data point filter changes during the initial request load the 
         'async function loadTargetUsageReferences(page: number): Promise<void> {',
         pageStart,
     );
-    const actionStart = dashboard.indexOf("    if (name === 'targetUsage') {");
-    const actionEnd = dashboard.indexOf("    if (name === 'toggleOutcomeFilter')", actionStart);
-    assert.ok(pageStart >= 0 && pageEnd > pageStart && actionStart >= 0 && actionEnd > actionStart);
+    const helperStart = dashboard.indexOf('async function checkTargetUsage(): Promise<void> {');
+    const helperEnd = dashboard.indexOf('async function action(', helperStart);
+    assert.ok(pageStart >= 0 && pageEnd > pageStart && helperStart >= 0 && helperEnd > helperStart);
     const pageRequests: Record<string, unknown>[] = [];
     let resolveInitial!: (value: unknown) => void;
     const initialRequest = new Promise<unknown>(resolve => {
@@ -1205,7 +1212,7 @@ void test('custom data point filter changes during the initial request load the 
             });
         },
     };
-    const source = `${dashboard.slice(pageStart, pageEnd)}\nasync function runTargetUsage() { const name = 'targetUsage'; ${dashboard.slice(actionStart, actionEnd)} }`;
+    const source = `${dashboard.slice(pageStart, pageEnd)}\n${dashboard.slice(helperStart, helperEnd)}\nasync function runTargetUsage() { await checkTargetUsage(); }`;
     runInNewContext(ts.transpile(source), context);
     const runTargetUsage = (context as typeof context & { runTargetUsage(): Promise<void> }).runTargetUsage;
     const loadPage = (context as typeof context & { loadTargetUsagePage(page: number): Promise<void> })

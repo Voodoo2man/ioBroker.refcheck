@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
-import { renameSync } from 'node:fs';
+import { constants as fsConstants, renameSync } from 'node:fs';
 import { chmod, link, lstat, mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { aliasObjectFingerprint, isDeletableAliasId } from './alias-deletion';
 import type { Finding, FindingKind, Report, SourceReport } from './model';
@@ -28,221 +29,228 @@ const aliasDeletionBackupObjectLimit = 25;
 const aliasDeletionBackupFileLimit = 32;
 const aliasDeletionBackupByteLimit = 1024 * 1024;
 const isWindows = process.platform === 'win32';
+const windowsSidPattern = /\bS-\d-\d+(?:-\d+){1,14}\b/gu;
 
-// Windows PowerShell applies and verifies a single-user DACL, then uses MOVEFILE_WRITE_THROUGH for the final rename.
-const windowsBackupSecurityScript = String.raw`$ErrorActionPreference = 'Stop'
-$moveFileExSource = @'
-using System.Runtime.InteropServices;
-public static class RefcheckWindowsMoveFile {
-    public const int MoveFileWriteThrough = 0x8;
-    [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    public static extern bool MoveFileEx(string existingFileName, string newFileName, int flags);
-}
-'@
-
-function Assert-PrivateDacl {
-    param($security, $sid, [bool]$isDirectory)
-
-    if ($security.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
-        throw 'Backup ACL owner mismatch'
-    }
-    $rules = @($security.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-    if ($rules.Count -ne 1) {
-        throw 'Unexpected backup ACL entries'
-    }
-    $rule = $rules[0]
-    if (
-        $rule.IdentityReference.Value -ne $sid.Value -or
-        $rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or
-        $rule.FileSystemRights -ne $expectedRights -or
-        $rule.PropagationFlags -ne [System.Security.AccessControl.PropagationFlags]::None
-    ) {
-        throw 'Unexpected backup ACL rule'
-    }
-    if ($isDirectory) {
-        if (
-            -not $security.AreAccessRulesProtected -or
-            $rule.IsInherited -or
-            $rule.InheritanceFlags -ne $directoryInheritance
-        ) {
-            throw 'Backup directory ACL is not explicitly private'
-        }
-    } elseif (
-        -not $security.AreAccessRulesProtected -or
-        $rule.IsInherited -or
-        $rule.InheritanceFlags -ne [System.Security.AccessControl.InheritanceFlags]::None
-    ) {
-        throw 'Backup file ACL is not explicitly private'
-    }
+// Keep the successful identity lookup for this process; Windows process tokens do not change.
+interface WindowsBackupIdentity {
+    sid: string;
+    sddlAlias?: string;
 }
 
-$stage = 'initialization'
-try {
-    $operation = $env:IOBROKER_REFCHECK_BACKUP_OPERATION
-    $directoryPath = $env:IOBROKER_REFCHECK_BACKUP_DIRECTORY
-    $temporaryPath = $env:IOBROKER_REFCHECK_BACKUP_TEMPORARY
-    $filePath = $env:IOBROKER_REFCHECK_BACKUP_FILE
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-    $expectedRights = [System.Security.AccessControl.FileSystemRights]::FullControl
-    $directoryInheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-    $ownerAndAccessSections = [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Access
-    if (
-        $null -eq $identity -or
-        [string]::IsNullOrWhiteSpace($directoryPath)
-    ) {
-        throw 'Windows backup identity or directory is unavailable'
-    }
+let windowsUser: WindowsBackupIdentity | undefined;
 
-    if ($operation -eq 'prepare') {
-        $directoryAcl = [System.Security.AccessControl.DirectorySecurity]::new()
-        $directoryAcl.SetAccessRuleProtection($true, $false)
-        $directoryAcl.SetOwner($identity)
-        $directoryRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
-            $identity,
-            $expectedRights,
-            $directoryInheritance,
-            [System.Security.AccessControl.PropagationFlags]::None,
-            [System.Security.AccessControl.AccessControlType]::Allow
-        )
-        [void]$directoryAcl.AddAccessRule($directoryRule)
-        $stage = 'directory-acl-set'
-        [System.IO.Directory]::SetAccessControl($directoryPath, $directoryAcl)
-    } elseif ($operation -eq 'rename') {
-        if ([string]::IsNullOrWhiteSpace($temporaryPath) -or [string]::IsNullOrWhiteSpace($filePath)) {
-            throw 'Windows backup rename paths are unavailable'
-        }
-        $fileAcl = [System.Security.AccessControl.FileSecurity]::new()
-        $fileAcl.SetAccessRuleProtection($true, $false)
-        $fileAcl.SetOwner($identity)
-        $fileRule = [System.Security.AccessControl.FileSystemAccessRule]::new(
-            $identity,
-            $expectedRights,
-            [System.Security.AccessControl.InheritanceFlags]::None,
-            [System.Security.AccessControl.PropagationFlags]::None,
-            [System.Security.AccessControl.AccessControlType]::Allow
-        )
-        [void]$fileAcl.AddAccessRule($fileRule)
-        $stage = 'file-acl-set'
-        [System.IO.File]::SetAccessControl($temporaryPath, $fileAcl)
-        $stage = 'file-acl-verify'
-        Assert-PrivateDacl $fileAcl $identity $false
-        $stage = 'file-flush'
-        $fileStream = [System.IO.File]::Open(
-            $temporaryPath,
-            [System.IO.FileMode]::Open,
-            [System.IO.FileAccess]::ReadWrite,
-            [System.IO.FileShare]::Read
-        )
-        try {
-            $fileStream.Flush($true)
-        } finally {
-            $fileStream.Dispose()
-        }
-        $stage = 'file-rename'
-        [void](Add-Type -TypeDefinition $moveFileExSource -ErrorAction Stop)
-        if (
-            -not [RefcheckWindowsMoveFile]::MoveFileEx(
-                $temporaryPath,
-                $filePath,
-                [RefcheckWindowsMoveFile]::MoveFileWriteThrough
-            )
-        ) {
-            $win32Error = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            throw [System.ComponentModel.Win32Exception]::new($win32Error)
-        }
-    } elseif ($operation -ne 'verify') {
-        throw 'Invalid Windows backup operation'
-    }
+type WindowsBackupOperation = 'prepare' | 'publish' | 'verify';
+type WindowsBackupStep =
+    'initialization' | 'directory-acl-set' | 'directory-acl-verify' | 'file-acl-set' | 'file-acl-verify' | 'file-flush';
+type WindowsProcessError = Error & {
+    code?: number | string | null;
+    signal?: string | null;
+    killed?: boolean;
+};
 
-    if ($operation -eq 'prepare' -or $operation -eq 'verify') {
-        $stage = 'directory-acl-verify'
-        $directoryAcl = [System.IO.Directory]::GetAccessControl($directoryPath, $ownerAndAccessSections)
-        Assert-PrivateDacl $directoryAcl $identity $true
-        if ($operation -eq 'verify') {
-            if ([string]::IsNullOrWhiteSpace($filePath)) {
-                throw 'Windows backup file path is unavailable'
+function windowsBackupFailure(
+    operation: WindowsBackupOperation,
+    step: WindowsBackupStep,
+    error?: WindowsProcessError,
+    exitOverride?: number,
+    win32 = 'unavailable',
+): Error {
+    const code = exitOverride ?? (typeof error?.code === 'number' ? error.code : 'unavailable');
+    const signal = typeof error?.signal === 'string' && /^SIG[A-Z0-9]+$/u.test(error.signal) ? error.signal : 'none';
+    // Child-process errors do not distinguish a timeout from other termination causes.
+    const timeout = error?.killed ? 'possible' : 'unknown';
+    const failure = new Error(
+        `Windows alias backup security or durability operation failed: operation=${operation}, exit=${code}, signal=${signal}, timeout=${timeout}, step=${step}, win32=${win32}`,
+    );
+    failure.name = 'WindowsBackupOperationError';
+    return failure;
+}
+
+function windowsToolPath(name: string, operation: WindowsBackupOperation): string {
+    const systemRoot = process.env.SystemRoot;
+    if (!systemRoot) {
+        throw windowsBackupFailure(operation, 'initialization', undefined, 1, '-1');
+    }
+    return join(systemRoot, 'System32', name);
+}
+
+function runWindowsTool(
+    operation: WindowsBackupOperation,
+    step: WindowsBackupStep,
+    executable: string,
+    args: string[],
+): Promise<string> {
+    return new Promise((resolve, reject) => {
+        execFile(executable, args, { windowsHide: true, timeout: 15_000, maxBuffer: 16 * 1024 }, (error, stdout) => {
+            if (error) {
+                reject(windowsBackupFailure(operation, step, error));
+            } else {
+                resolve(stdout);
             }
-            $stage = 'file-acl-verify'
-            $fileAcl = [System.IO.File]::GetAccessControl($filePath, $ownerAndAccessSections)
-            Assert-PrivateDacl $fileAcl $identity $false
-        }
-    }
-    exit 0
-} catch {
-    $exception = $_.Exception
-    $win32Code = -1
-    while ($null -ne $exception) {
-        if ($exception -is [System.ComponentModel.Win32Exception]) {
-            $win32Code = $exception.NativeErrorCode
-            break
-        }
-        $exception = $exception.InnerException
-    }
-    [Console]::Out.WriteLine("REFCHECK_DIAG:$($stage):$($win32Code)")
-    exit 1
-}`;
+        });
+    });
+}
 
-type WindowsBackupOperation = 'prepare' | 'rename' | 'verify';
+// SDDL can abbreviate the built-in local Administrator even when its account was renamed.
+export function windowsBackupIdentity(sid: string, account: string, computer: string): WindowsBackupIdentity {
+    const localAdministrator =
+        /^S-1-5-21-\d+-\d+-\d+-500$/u.test(sid) &&
+        account.split('\\')[0]?.toLowerCase() === computer.toLowerCase() &&
+        account.includes('\\');
+    const sddlAlias = localAdministrator
+        ? 'LA'
+        : (
+              {
+                  'S-1-5-18': 'SY',
+                  'S-1-5-19': 'LS',
+                  'S-1-5-20': 'NS',
+              } as Record<string, string>
+          )[sid];
+    return { sid, sddlAlias };
+}
+
+async function currentWindowsUser(operation: WindowsBackupOperation): Promise<WindowsBackupIdentity> {
+    if (windowsUser) {
+        return windowsUser;
+    }
+    const output = await runWindowsTool(operation, 'initialization', windowsToolPath('whoami.exe', operation), [
+        '/user',
+        '/fo',
+        'csv',
+        '/nh',
+    ]);
+    const matches = [...output.matchAll(windowsSidPattern)].map(match => match[0]);
+    if (matches.length !== 1) {
+        throw windowsBackupFailure(operation, 'initialization', undefined, 1, '-1');
+    }
+    const account = /^\s*"([^"\r\n]+)"\s*,/u.exec(output)?.[1] ?? '';
+    windowsUser = windowsBackupIdentity(matches[0], account, hostname());
+    return windowsUser;
+}
+
+function decodeWindowsAclFile(contents: Buffer): string {
+    if (contents[0] === 0xff && contents[1] === 0xfe) {
+        return contents.subarray(2).toString('utf16le');
+    }
+    if (contents[0] === 0xfe && contents[1] === 0xff) {
+        return Buffer.from(contents.subarray(2)).swap16().toString('utf16le');
+    }
+    if (contents.length >= 4 && contents[1] === 0 && contents[3] === 0) {
+        return contents.toString('utf16le');
+    }
+    return contents.toString('utf8');
+}
+
+async function setWindowsBackupAcl(
+    operation: WindowsBackupOperation,
+    path: string,
+    isDirectory: boolean,
+    sid: string,
+): Promise<void> {
+    const executable = windowsToolPath('icacls.exe', operation);
+    const step = isDirectory ? 'directory-acl-set' : 'file-acl-set';
+    await runWindowsTool(operation, step, executable, [path, '/setowner', `*${sid}`]);
+    await runWindowsTool(operation, step, executable, [path, '/reset']);
+    await runWindowsTool(operation, step, executable, [path, '/inheritance:r']);
+    const permission = isDirectory ? `*${sid}:(OI)(CI)F` : `*${sid}:F`;
+    await runWindowsTool(operation, step, executable, [path, '/grant:r', permission]);
+}
+
+// Accept equivalent SDDL spellings, not broader permissions or an inherited ACE.
+export function privateWindowsBackupAcl(
+    contents: Buffer,
+    isDirectory: boolean,
+    identity: WindowsBackupIdentity,
+): 'valid' | 'syntax' | 'protection' | 'inheritance' | 'rights' | 'identity' {
+    const dacl = decodeWindowsAclFile(contents)
+        .split(/\r\n|[\r\n]/u)
+        .map(line => {
+            const trimmed = line.trim();
+            const aclOffset = trimmed.lastIndexOf(' D:');
+            return aclOffset >= 0 ? trimmed.slice(aclOffset + 1) : trimmed;
+        })
+        .filter(line => line.startsWith('D:'));
+    const rule =
+        dacl.length === 1 && /^D:((?:AI|AR|P)*)\(A;((?:OI|CI)*);(FA|0x[0-9a-f]{1,8});;;([A-Z0-9-]+)\)$/iu.exec(dacl[0]);
+    if (!rule) {
+        return 'syntax';
+    }
+    const protection: string[] = rule[1].match(/AI|AR|P/giu) ?? [];
+    if (!protection.includes('P') || new Set(protection).size !== protection.length) {
+        return 'protection';
+    }
+    if (isDirectory ? rule[2] !== 'OICI' && rule[2] !== 'CIOI' : rule[2] !== '') {
+        return 'inheritance';
+    }
+    if (rule[3] !== 'FA' && Number(rule[3]) !== 0x1f01ff) {
+        return 'rights';
+    }
+    return rule[4] === identity.sid || rule[4] === identity.sddlAlias ? 'valid' : 'identity';
+}
+
+// icacls /save exposes the DACL only; ownership is set when each backup path is created.
+async function verifyWindowsBackupAcl(
+    operation: WindowsBackupOperation,
+    path: string,
+    directory: string,
+    isDirectory: boolean,
+    identity: WindowsBackupIdentity,
+): Promise<void> {
+    const step = isDirectory ? 'directory-acl-verify' : 'file-acl-verify';
+    const executable = windowsToolPath('icacls.exe', operation);
+    const aclPath = join(directory, `.alias-deletion-acl-${randomUUID()}.tmp`);
+    try {
+        await runWindowsTool(operation, step, executable, [path, '/save', aclPath, '/q']);
+        const result = privateWindowsBackupAcl(await readFile(aclPath), isDirectory, identity);
+        if (result !== 'valid') {
+            throw Object.assign(windowsBackupFailure(operation, step, undefined, 1, '-1'), { aclCheck: result });
+        }
+    } catch (error) {
+        if (error instanceof Error && error.name === 'WindowsBackupOperationError') {
+            throw error;
+        }
+        throw windowsBackupFailure(operation, step, error as WindowsProcessError);
+    } finally {
+        await rm(aclPath, { force: true }).catch(() => undefined);
+    }
+}
 
 async function runWindowsBackupOperation(
     operation: WindowsBackupOperation,
     directory: string,
-    temporaryPath?: string,
     filePath?: string,
 ): Promise<void> {
     if (!isWindows) {
         return;
     }
-    const systemRoot = process.env.SystemRoot;
-    if (!systemRoot) {
-        throw new Error('Windows system directory is unavailable');
+    const identity = await currentWindowsUser(operation);
+    if (operation === 'prepare') {
+        await setWindowsBackupAcl(operation, directory, true, identity.sid);
+        await verifyWindowsBackupAcl(operation, directory, directory, true, identity);
+        return;
     }
-    const powershellPath = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    await new Promise<void>((resolve, reject) => {
-        let timedOut = false;
-        const child = execFile(
-            powershellPath,
-            ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', windowsBackupSecurityScript],
-            {
-                windowsHide: true,
-                maxBuffer: 16 * 1024,
-                env: {
-                    ...process.env,
-                    IOBROKER_REFCHECK_BACKUP_OPERATION: operation,
-                    IOBROKER_REFCHECK_BACKUP_DIRECTORY: directory,
-                    IOBROKER_REFCHECK_BACKUP_TEMPORARY: temporaryPath ?? '',
-                    IOBROKER_REFCHECK_BACKUP_FILE: filePath ?? '',
-                },
-            },
-            (error, stdout) => {
-                // The execFile callback runs asynchronously, after the timer is initialized.
-                // eslint-disable-next-line @typescript-eslint/no-use-before-define
-                clearTimeout(timer);
-                if (error) {
-                    const diagnostic =
-                        /^REFCHECK_DIAG:(initialization|directory-acl-set|directory-acl-verify|file-acl-set|file-acl-verify|file-flush|file-rename):(-?\d{1,10})\s*$/u.exec(
-                            stdout,
-                        );
-                    const code = typeof error.code === 'number' ? String(error.code) : 'unavailable';
-                    const signal =
-                        typeof error.signal === 'string' && /^SIG[A-Z0-9]+$/u.test(error.signal)
-                            ? error.signal
-                            : 'none';
-                    reject(
-                        new Error(
-                            `Windows alias backup security or durability operation failed: operation=${operation}, exit=${code}, signal=${signal}, timeout=${timedOut}, step=${diagnostic?.[1] ?? 'unavailable'}, win32=${diagnostic?.[2] ?? 'unavailable'}`,
-                        ),
-                    );
-                } else {
-                    resolve();
-                }
-            },
-        );
-        const timer = setTimeout(() => {
-            timedOut = true;
-            child.kill();
-        }, 15_000);
-    });
+    if (operation === 'publish') {
+        if (!filePath) {
+            throw windowsBackupFailure(operation, 'initialization', undefined, 1, '-1');
+        }
+        await setWindowsBackupAcl(operation, filePath, false, identity.sid);
+        await verifyWindowsBackupAcl(operation, filePath, directory, false, identity);
+        try {
+            const handle = await open(filePath, fsConstants.O_RDWR | fsConstants.O_SYNC);
+            try {
+                await handle.sync();
+            } finally {
+                await handle.close();
+            }
+        } catch (error) {
+            throw windowsBackupFailure(operation, 'file-flush', error as WindowsProcessError);
+        }
+        return;
+    }
+    await verifyWindowsBackupAcl(operation, directory, directory, true, identity);
+    if (filePath) {
+        await verifyWindowsBackupAcl(operation, filePath, directory, false, identity);
+    }
 }
 
 export interface AliasDeletionBackup {
@@ -596,49 +604,62 @@ export class Storage {
         let backupId = timestamp;
         let fileName = `alias-deletion-${backupId}.json`;
         let filePath = join(directory, fileName);
-        const tempPath = join(directory, `.alias-deletion-${randomUUID()}.tmp`);
+        const tempPath = isWindows ? undefined : join(directory, `.alias-deletion-${randomUUID()}.tmp`);
         let finalCreated = false;
         try {
-            const handle = await open(tempPath, 'wx', 0o600);
-            try {
-                await handle.writeFile(contents, 'utf8');
-                await handle.sync();
-            } finally {
-                await handle.close();
-            }
-            if (!isWindows) {
-                await chmod(tempPath, 0o600);
-            }
-            for (let suffix = 0; ; suffix++) {
-                backupId = suffix ? `${timestamp}-${suffix}` : timestamp;
-                fileName = `alias-deletion-${backupId}.json`;
-                filePath = join(directory, fileName);
-                try {
-                    if (isWindows) {
-                        await runWindowsBackupOperation('rename', directory, tempPath, filePath);
-                    } else {
-                        await link(tempPath, filePath);
+            if (isWindows) {
+                for (let suffix = 0; ; suffix++) {
+                    backupId = suffix ? `${timestamp}-${suffix}` : timestamp;
+                    fileName = `alias-deletion-${backupId}.json`;
+                    filePath = join(directory, fileName);
+                    // O_EXCL prevents collisions from replacing backups; Windows maps O_SYNC to write-through I/O.
+                    let handle: Awaited<ReturnType<typeof open>>;
+                    try {
+                        handle = await open(
+                            filePath,
+                            fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_SYNC,
+                            0o600,
+                        );
+                    } catch (error) {
+                        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+                            continue;
+                        }
+                        throw error;
                     }
                     finalCreated = true;
-                    break;
-                } catch (error) {
-                    if (
-                        isWindows
-                            ? await lstat(filePath).then(
-                                  () => true,
-                                  () => false,
-                              )
-                            : (error as NodeJS.ErrnoException).code === 'EEXIST'
-                    ) {
-                        continue;
+                    try {
+                        await handle.writeFile(contents, 'utf8');
+                        await handle.sync();
+                    } finally {
+                        await handle.close();
                     }
-                    throw error;
+                    await runWindowsBackupOperation('publish', directory, filePath);
+                    break;
                 }
-            }
-            if (isWindows) {
-                await runWindowsBackupOperation('verify', directory, undefined, filePath);
             } else {
-                await rm(tempPath);
+                const handle = await open(tempPath!, 'wx', 0o600);
+                try {
+                    await handle.writeFile(contents, 'utf8');
+                    await handle.sync();
+                } finally {
+                    await handle.close();
+                }
+                await chmod(tempPath!, 0o600);
+                for (let suffix = 0; ; suffix++) {
+                    backupId = suffix ? `${timestamp}-${suffix}` : timestamp;
+                    fileName = `alias-deletion-${backupId}.json`;
+                    filePath = join(directory, fileName);
+                    try {
+                        await link(tempPath!, filePath);
+                        finalCreated = true;
+                        break;
+                    } catch (error) {
+                        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+                            throw error;
+                        }
+                    }
+                }
+                await rm(tempPath!);
                 const directoryHandle = await open(directory, 'r');
                 try {
                     await directoryHandle.sync();
@@ -665,7 +686,9 @@ export class Storage {
             }
             return { backupId, fileName, byteLength };
         } catch (error) {
-            await rm(tempPath, { force: true }).catch(() => undefined);
+            if (tempPath) {
+                await rm(tempPath, { force: true }).catch(() => undefined);
+            }
             if (finalCreated) {
                 await rm(filePath, { force: true }).catch(() => undefined);
             }
@@ -691,7 +714,7 @@ export class Storage {
             throw new Error('Alias backup is unavailable or not private');
         }
         if (isWindows) {
-            await runWindowsBackupOperation('verify', backupDirectory, undefined, filePath);
+            await runWindowsBackupOperation('verify', backupDirectory, filePath);
         }
         const contents = await readFile(filePath, 'utf8');
         if (Buffer.byteLength(contents) !== info.size) {

@@ -276,7 +276,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Select instances and JavaScript folders or scripts excluded from reference issue scans. Other checks are unaffected.',
         excludeInstance: 'Exclude instance',
         excludeBranch: 'Exclude branch',
-        excludeScript: 'Exclude folder or script',
         saveScanSettings: 'Save settings',
         scanSettingsSaved: 'Settings saved',
         scanSettingsError: 'Could not load or save settings.',
@@ -408,9 +407,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: 'The alias or report changed. Refresh the finding and try again.',
         aliasObjectFailure: 'Could not delete the alias object. It may have changed; refresh the finding and retry.',
         aliasBatchTitle: 'Review alias deletion',
-        aliasBatchIntro:
-            'Only current, active alias findings that can also be deleted from their detail dialog can be selected. Each alias is rechecked before deletion.',
-        aliasBatchSelectVisible: 'Select shown eligible aliases',
         aliasBatchSelectOne: 'Select alias',
         aliasBatchSelectHint:
             'Use the checkboxes beside eligible alias findings to select their Alias objects for deletion review.',
@@ -589,7 +585,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Instanzen und JavaScript-Ordner oder Skripte vom Scan auf Referenzprobleme ausschließen. Andere Prüfungen bleiben unverändert.',
         excludeInstance: 'Instanz ausschließen',
         excludeBranch: 'Zweig ausschließen',
-        excludeScript: 'Ordner oder Skript ausschließen',
         saveScanSettings: 'Einstellungen speichern',
         scanSettingsSaved: 'Einstellungen gespeichert',
         scanSettingsError: 'Einstellungen konnten nicht geladen oder gespeichert werden.',
@@ -726,9 +721,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectFailure:
             'Das Alias-Objekt konnte nicht gelöscht werden. Es wurde möglicherweise geändert; aktualisiere den Befund und versuche es erneut.',
         aliasBatchTitle: 'Alias-Löschung prüfen',
-        aliasBatchIntro:
-            'Ausgewählt werden nur aktuelle, aktive Alias-Befunde, die auch im Detaildialog einzeln gelöscht werden können. Jedes Alias wird vor dem Löschen erneut geprüft.',
-        aliasBatchSelectVisible: 'Angezeigte geeignete Aliase auswählen',
         aliasBatchSelectOne: 'Alias auswählen',
         aliasBatchSelectHint:
             'Verwenden Sie die Kontrollkästchen neben geeigneten Alias-Befunden, um die zugehörigen Alias-Objekte zur Löschprüfung auszuwählen.',
@@ -917,7 +909,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Исключите экземпляры и папки или скрипты JavaScript из поиска проблем. Другие проверки не изменятся.',
         excludeInstance: 'Исключить экземпляр',
         excludeBranch: 'Исключить ветвь',
-        excludeScript: 'Исключить папку или скрипт',
         saveScanSettings: 'Сохранить настройки',
         scanSettingsSaved: 'Настройки сохранены',
         scanSettingsError: 'Не удалось загрузить или сохранить настройки.',
@@ -1052,9 +1043,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectFailure:
             'Не удалось удалить объект псевдонима. Возможно, он изменился. Обновите результат и повторите попытку.',
         aliasBatchTitle: 'Проверка удаления псевдонимов',
-        aliasBatchIntro:
-            'Можно выбрать только актуальные активные результаты для псевдонимов, которые также можно удалить из окна подробностей. Перед удалением каждый псевдоним проверяется повторно.',
-        aliasBatchSelectVisible: 'Выбрать показанные подходящие алиасы',
         aliasBatchSelectOne: 'Выбрать алиас',
         aliasBatchSelectHint:
             'Используйте флажки рядом с подходящими результатами по псевдонимам, чтобы выбрать соответствующие объекты Alias для проверки перед удалением.',
@@ -1236,7 +1224,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Exclua instâncias e pastas ou scripts JavaScript da análise de problemas. Outras verificações não são afetadas.',
         excludeInstance: 'Excluir instância',
         excludeBranch: 'Excluir ramo',
-        excludeScript: 'Excluir pasta ou script',
         saveScanSettings: 'Salvar configurações',
         scanSettingsSaved: 'Configurações salvas',
         scanSettingsError: 'Não foi possível carregar ou salvar as configurações.',
@@ -1372,9 +1359,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectFailure:
             'Não foi possível eliminar o objeto de alias. Pode ter sido alterado; atualize o resultado e tente novamente.',
         aliasBatchTitle: 'Rever eliminação de aliases',
-        aliasBatchIntro:
-            'Só podem ser selecionados resultados atuais e ativos de aliases que também possam ser eliminados individualmente nos detalhes. Cada alias será verificado novamente antes da eliminação.',
-        aliasBatchSelectVisible: 'Selecionar aliases elegíveis exibidos',
         aliasBatchSelectOne: 'Selecionar alias',
         aliasBatchSelectHint:
             'Use as caixas ao lado dos resultados elegíveis de aliases para selecionar os objetos Alias correspondentes para revisão da exclusão.',
@@ -1562,7 +1546,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Sluit instanties en JavaScript-mappen of scripts uit van de probleemanalyse. Andere controles blijven ongewijzigd.',
         excludeInstance: 'Instantie uitsluiten',
         excludeBranch: 'Tak uitsluiten',
-        excludeScript: 'Map of script uitsluiten',
         saveScanSettings: 'Instellingen opslaan',
         scanSettingsSaved: 'Instellingen opgeslagen',
         scanSettingsError: 'Instellingen konden niet worden geladen of opgeslagen.',
@@ -1700,9 +1683,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectFailure:
             'Het aliasobject kan niet worden verwijderd. Het is mogelijk gewijzigd; vernieuw de bevinding en probeer het opnieuw.',
         aliasBatchTitle: 'Verwijdering van aliassen controleren',
-        aliasBatchIntro:
-            'Alleen actuele, actieve aliasbevindingen die ook afzonderlijk in de detailweergave kunnen worden verwijderd, kunnen worden geselecteerd. Elke alias wordt voor verwijdering opnieuw gecontroleerd.',
-        aliasBatchSelectVisible: 'Getoonde geschikte aliassen selecteren',
         aliasBatchSelectOne: 'Alias selecteren',
         aliasBatchSelectHint:
             'Gebruik de selectievakjes naast geschikte aliasbevindingen om de bijbehorende Alias-objecten te selecteren voor verwijderingscontrole.',
@@ -1888,7 +1868,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Exclure des instances et des dossiers ou scripts JavaScript du scan des problèmes. Les autres contrôles ne sont pas modifiés.',
         excludeInstance: 'Exclure l’instance',
         excludeBranch: 'Exclure la branche',
-        excludeScript: 'Exclure le dossier ou script',
         saveScanSettings: 'Enregistrer',
         scanSettingsSaved: 'Paramètres enregistrés',
         scanSettingsError: 'Impossible de charger ou enregistrer les paramètres.',
@@ -2026,9 +2005,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectFailure:
             'Impossible de supprimer l’objet alias. Il a peut-être changé ; actualisez le constat et réessayez.',
         aliasBatchTitle: 'Vérifier la suppression des alias',
-        aliasBatchIntro:
-            'Seuls les constats d’alias actuels et actifs pouvant aussi être supprimés individuellement dans leurs détails peuvent être sélectionnés. Chaque alias est vérifié à nouveau avant sa suppression.',
-        aliasBatchSelectVisible: 'Sélectionner les alias admissibles affichés',
         aliasBatchSelectOne: 'Sélectionner l’alias',
         aliasBatchSelectHint:
             'Utilisez les cases à côté des constats d’alias admissibles pour sélectionner les objets Alias correspondants à examiner avant suppression.',
@@ -2214,7 +2190,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Escludi istanze e cartelle o script JavaScript dalla ricerca dei problemi. Gli altri controlli non cambiano.',
         excludeInstance: 'Escludi istanza',
         excludeBranch: 'Escludi ramo',
-        excludeScript: 'Escludi cartella o script',
         saveScanSettings: 'Salva impostazioni',
         scanSettingsSaved: 'Impostazioni salvate',
         scanSettingsError: 'Impossibile caricare o salvare le impostazioni.',
@@ -2349,9 +2324,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectFailure:
             'Impossibile eliminare l’oggetto alias. Potrebbe essere cambiato; aggiorna il rilievo e riprova.',
         aliasBatchTitle: 'Verifica eliminazione alias',
-        aliasBatchIntro:
-            'Si possono selezionare solo risultati attuali e attivi degli alias che possono essere eliminati anche individualmente nei dettagli. Ogni alias viene verificato di nuovo prima dell’eliminazione.',
-        aliasBatchSelectVisible: 'Seleziona gli alias idonei mostrati',
         aliasBatchSelectOne: 'Seleziona alias',
         aliasBatchSelectHint:
             'Usa le caselle accanto ai risultati idonei degli alias per selezionare i relativi oggetti Alias da esaminare prima dell’eliminazione.',
@@ -2537,7 +2509,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Excluya instancias y carpetas o scripts JavaScript del análisis de problemas. Las demás comprobaciones no cambian.',
         excludeInstance: 'Excluir instancia',
         excludeBranch: 'Excluir rama',
-        excludeScript: 'Excluir carpeta o script',
         saveScanSettings: 'Guardar ajustes',
         scanSettingsSaved: 'Ajustes guardados',
         scanSettingsError: 'No se pudieron cargar o guardar los ajustes.',
@@ -2675,9 +2646,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectFailure:
             'No se pudo eliminar el objeto de alias. Puede haber cambiado; actualiza el hallazgo e inténtalo de nuevo.',
         aliasBatchTitle: 'Revisar eliminación de alias',
-        aliasBatchIntro:
-            'Solo se pueden seleccionar hallazgos actuales y activos de alias que también puedan eliminarse individualmente desde sus detalles. Cada alias se vuelve a comprobar antes de eliminarlo.',
-        aliasBatchSelectVisible: 'Seleccionar alias elegibles mostrados',
         aliasBatchSelectOne: 'Seleccionar alias',
         aliasBatchSelectHint:
             'Use las casillas junto a los hallazgos elegibles de alias para seleccionar los objetos Alias correspondientes y revisarlos antes de eliminarlos.',
@@ -2866,7 +2834,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Wyklucz instancje oraz foldery lub skrypty JavaScript ze skanowania problemów. Pozostałe kontrole pozostają bez zmian.',
         excludeInstance: 'Wyklucz instancję',
         excludeBranch: 'Wyklucz gałąź',
-        excludeScript: 'Wyklucz folder lub skrypt',
         saveScanSettings: 'Zapisz ustawienia',
         scanSettingsSaved: 'Ustawienia zapisano',
         scanSettingsError: 'Nie można wczytać lub zapisać ustawień.',
@@ -3000,9 +2967,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: 'Alias lub raport uległ zmianie. Odśwież wynik i spróbuj ponownie.',
         aliasObjectFailure: 'Nie udało się usunąć obiektu aliasu. Mógł ulec zmianie; odśwież wynik i spróbuj ponownie.',
         aliasBatchTitle: 'Sprawdź usuwanie aliasów',
-        aliasBatchIntro:
-            'Można wybrać tylko aktualne, aktywne wyniki aliasów, które można również usunąć indywidualnie w szczegółach. Każdy alias zostanie ponownie sprawdzony przed usunięciem.',
-        aliasBatchSelectVisible: 'Wybierz wyświetlane kwalifikujące się aliasy',
         aliasBatchSelectOne: 'Wybierz alias',
         aliasBatchSelectHint:
             'Użyj pól wyboru obok kwalifikujących się wyników aliasów, aby wybrać odpowiadające im obiekty Alias do przeglądu przed usunięciem.',
@@ -3185,7 +3149,6 @@ const TEXT: Record<string, Record<string, string>> = {
             'Виключіть екземпляри та папки або скрипти JavaScript з пошуку проблем. Інші перевірки не зміняться.',
         excludeInstance: 'Виключити екземпляр',
         excludeBranch: 'Виключити гілку',
-        excludeScript: 'Виключити папку або скрипт',
         saveScanSettings: 'Зберегти налаштування',
         scanSettingsSaved: 'Налаштування збережено',
         scanSettingsError: 'Не вдалося завантажити або зберегти налаштування.',
@@ -3318,9 +3281,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectFailure:
             'Не вдалося видалити об’єкт псевдоніма. Можливо, він змінився; оновіть результат і спробуйте ще раз.',
         aliasBatchTitle: 'Перевірити видалення псевдонімів',
-        aliasBatchIntro:
-            'Можна вибрати лише актуальні активні результати псевдонімів, які також можна видалити окремо в деталях. Перед видаленням кожен псевдонім буде перевірено повторно.',
-        aliasBatchSelectVisible: 'Вибрати показані придатні аліаси',
         aliasBatchSelectOne: 'Вибрати аліас',
         aliasBatchSelectHint:
             'Використовуйте прапорці поруч із відповідними результатами псевдонімів, щоб вибрати відповідні об’єкти Alias для перевірки перед видаленням.',
@@ -3501,7 +3461,6 @@ const TEXT: Record<string, Record<string, string>> = {
         scanSettingsHelp: '从引用问题扫描中排除实例及 JavaScript 文件夹或脚本。其他检查不受影响。',
         excludeInstance: '排除实例',
         excludeBranch: '排除分支',
-        excludeScript: '排除文件夹或脚本',
         saveScanSettings: '保存设置',
         scanSettingsSaved: '设置已保存',
         scanSettingsError: '无法加载或保存设置。',
@@ -3631,8 +3590,6 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectStale: '别名或报告已更改。请刷新此问题并重试。',
         aliasObjectFailure: '无法删除别名对象。它可能已更改；请刷新此问题并重试。',
         aliasBatchTitle: '审核别名删除',
-        aliasBatchIntro: '只能选择当前、活动且可在详情中单独删除的别名问题。删除前会重新检查每个别名。',
-        aliasBatchSelectVisible: '选择当前显示的合格别名',
         aliasBatchSelectOne: '选择别名',
         aliasBatchSelectHint: '使用符合条件的别名问题旁的复选框，选择对应的 Alias 对象以供删除前审核。',
         aliasBatchSelectAll: '选择筛选中最多 25 个符合条件的别名',
@@ -3804,6 +3761,7 @@ function languageKey(language: string): ioBroker.Languages {
 let lang = languageKey(navigator.language || 'en');
 let instances: Instance[] = [];
 let selected = '';
+let selectionRevision = 0;
 let previewAliasPreparation: AliasDeletionBatchPreparation | undefined;
 let connection: AdminConnection | undefined;
 let currentStatus: Status = { running: false };
@@ -4027,6 +3985,47 @@ const previewFixtures: { status: Status; findings: Finding[] } = {
     ],
 };
 const t = (key: string): string => TEXT[lang][key] || TEXT.en[key] || key;
+const SELECTED_INSTANCE_STORAGE_KEY = 'refcheck.selectedInstance';
+function readStoredInstance(): string {
+    try {
+        return localStorage.getItem(SELECTED_INSTANCE_STORAGE_KEY) ?? '';
+    } catch {
+        return '';
+    }
+}
+function storeSelectedInstance(instance: string): void {
+    try {
+        localStorage.setItem(SELECTED_INSTANCE_STORAGE_KEY, instance);
+    } catch {
+        // Admin may run in a context where browser storage is unavailable.
+    }
+}
+function instanceId(instance: Instance): string {
+    return instance._id.replace(/^system\.adapter\./u, '');
+}
+function renderInstanceSelector(): string {
+    if (!instances.length) {
+        return '';
+    }
+    const options = instances
+        .map(instance => {
+            const id = instanceId(instance);
+            const name = instance.common?.title || instance.common?.name;
+            const label = name && name !== id ? `${name} (${id})` : id;
+            return `<option value="${esc(id)}" ${selected === id ? 'selected' : ''}>${esc(label)}</option>`;
+        })
+        .join('');
+    const disabled =
+        aliasDeletionBusy ||
+        aliasDeletionPreparing ||
+        aliasObjectStatus === 'aliasObjectRemoving' ||
+        aliasRepairStatus === 'aliasRepairSaving' ||
+        enumMemberStatus === 'enumMemberRemoving';
+    return `<label class="top-actions instance-picker"><span>${esc(t('instance'))}</span><select class="control" id="instanceSelect" aria-label="${esc(t('instance'))}" ${disabled ? 'disabled' : ''}>${options}</select></label>`;
+}
+function isSelectionChanged(error: unknown): boolean {
+    return error instanceof Error && error.message === 'selection-changed';
+}
 function esc(value: unknown): string {
     return (typeof value === 'string' || typeof value === 'number' ? String(value) : '').replace(
         /[&<>"']/g,
@@ -4225,18 +4224,30 @@ function where(f: Finding): string {
             .join(' · ') || f.sourceId
     );
 }
-async function send<T>(action: string, args: Record<string, unknown> = {}, target = selected): Promise<T> {
+async function send<T>(
+    action: string,
+    args: Record<string, unknown> = {},
+    target = selected,
+    allowSelectionChange = false,
+): Promise<T> {
     if (preview) {
         return previewSend<T>(action, args);
     }
     if (!connection || !target) {
         throw new Error('offline');
     }
+    const revision = selectionRevision;
     let result: Envelope<T>;
     try {
         result = await connection.sendTo<Envelope<T>>(target, 'refcheck', { version: 1, action, ...args });
     } catch (error) {
+        if (!allowSelectionChange && revision !== selectionRevision) {
+            throw new Error('selection-changed');
+        }
         throw new Error(isPermissionError(error) ? 'forbidden' : 'offline');
+    }
+    if (!allowSelectionChange && revision !== selectionRevision) {
+        throw new Error('selection-changed');
     }
     if (!result || typeof result !== 'object' || !('ok' in result)) {
         throw new Error('offline');
@@ -5255,7 +5266,7 @@ function render(): void {
         : '';
     const noticeText = enumMemberNotice || aliasRepairNotice || aliasObjectNotice;
     const notice = noticeText ? `<div class="alert" role="status">${esc(noticeText)}</div>` : '';
-    app.innerHTML = `<header class="topbar"><img class="brand-icon" src="${preview ? '../admin/icon.png' : 'icon.png'}" alt=""><div class="brand"><h1>${esc(t('title'))}</h1><p>${esc(t('subtitle'))}</p></div><div class="top-status">${renderIntegrationSummary(r)}</div></header>
+    app.innerHTML = `<header class="topbar"><img class="brand-icon" src="${preview ? '../admin/icon.png' : 'icon.png'}" alt=""><div class="brand"><h1>${esc(t('title'))}</h1><p>${esc(t('subtitle'))}</p></div>${renderInstanceSelector()}<div class="top-status">${renderIntegrationSummary(r)}</div></header>
  ${err}${notice}<nav class="nav" aria-label="${esc(t('title'))}">${[
      ['findings', 'referenceIssuesTab'],
      ['targetUsage', 'targetUsage'],
@@ -5881,6 +5892,10 @@ function updateScopeControls(instance?: string): void {
     });
 }
 function bind(): void {
+    const instanceSelect = app.querySelector<HTMLSelectElement>('#instanceSelect');
+    if (instanceSelect) {
+        instanceSelect.addEventListener('change', () => selectInstance(instanceSelect.value));
+    }
     app.querySelectorAll<HTMLButtonElement>('[data-scope-branch]').forEach(button => {
         button.addEventListener('click', () => {
             if (!scanSettings || !button.dataset.instance) {
@@ -6410,61 +6425,29 @@ function isCurrentAliasObjectFinding(finding: Finding, instance: string, reportI
 async function removeAliasObjectWithConfirmation(finding: Finding): Promise<void> {
     const reportId = currentStatus.report?.id;
     const instance = selected;
-    const aliasId = aliasDeletionId(finding);
-    if (!reportId || !aliasId || currentStatus.running) {
+    if (
+        !reportId ||
+        !aliasDeletionId(finding) ||
+        !aliasBatchDeletable(finding) ||
+        currentStatus.running ||
+        !isCurrentAliasObjectFinding(finding, instance, reportId)
+    ) {
         aliasObjectStatus = 'aliasObjectStale';
         render();
         return;
     }
-    const confirmation = `${t('confirmRemoveAliasObject')}\n\n${aliasId}\n${finding.targetId || t('unknown')}`;
-    if (!window.confirm(confirmation)) {
-        return;
-    }
-    if (!isCurrentAliasObjectFinding(finding, instance, reportId)) {
-        aliasObjectStatus = 'aliasObjectStale';
-        render();
-        return;
-    }
-    aliasObjectStatus = 'aliasObjectRemoving';
-    render();
-    try {
-        await send('removeAlias', { key: finding.key, reportId });
-        if (!isCurrentAliasObjectFinding(finding, instance, reportId)) {
-            return;
-        }
-        aliasObjectNotice = t('aliasObjectSuccess');
-        aliasObjectStatus = '';
-        modalFinding = undefined;
-        sourceLineRevision++;
-        sourceLineLoadingKey = '';
-        sourceLineResult = undefined;
-        copyStatus = '';
-        render();
-        modalOpener?.focus();
-        modalOpener = null;
-        await refresh();
-    } catch (error) {
-        if (!isCurrentAliasObjectFinding(finding, instance, reportId)) {
-            return;
-        }
-        const message = error instanceof Error ? error.message : '';
-        aliasObjectStatus =
-            message.includes('changed') || message.includes('report')
-                ? 'aliasObjectStale'
-                : message === 'forbidden'
-                  ? 'aliasObjectForbidden'
-                  : message === 'offline'
-                    ? 'aliasObjectOffline'
-                    : 'aliasObjectFailure';
-        render();
-        app.querySelector<HTMLButtonElement>('#removeAliasObject')?.focus();
-    } finally {
-        if (aliasObjectStatus === 'aliasObjectRemoving') {
-            aliasObjectStatus = '';
-            render();
-            app.querySelector<HTMLButtonElement>('#removeAliasObject')?.focus();
-        }
-    }
+    clearAliasDeletionSelection();
+    aliasDeletionSelection.add(finding.key);
+    aliasDeletionSelectionReportId = reportId;
+    aliasDeletionSelectionNotice = '';
+    aliasObjectStatus = '';
+    aliasObjectNotice = '';
+    modalFinding = undefined;
+    sourceLineRevision++;
+    sourceLineLoadingKey = '';
+    sourceLineResult = undefined;
+    copyStatus = '';
+    await prepareAliasDeletionBatch();
 }
 async function openAliasPicker(finding: Finding): Promise<void> {
     const reportId = currentStatus.report?.id;
@@ -6709,15 +6692,24 @@ async function prepareAliasDeletionBatch(): Promise<void> {
     aliasDeletionError = '';
     render();
     try {
-        const preparation = await send<AliasDeletionBatchPreparation>('prepareAliasDeletion', { reportId, keys });
+        const preparation = await send<AliasDeletionBatchPreparation>(
+            'prepareAliasDeletion',
+            { reportId, keys },
+            instance,
+            true,
+        );
         if (!validAliasDeletionPreparation(preparation, reportId, keys)) {
             if (typeof preparation?.preparationId === 'string') {
-                await send('cancelAliasDeletion', { preparationId: preparation.preparationId }).catch(() => undefined);
+                await send('cancelAliasDeletion', { preparationId: preparation.preparationId }, instance, true).catch(
+                    () => undefined,
+                );
             }
             throw new Error('Invalid preparation response');
         }
         if (!isCurrent()) {
-            await send('cancelAliasDeletion', { preparationId: preparation.preparationId }).catch(() => undefined);
+            await send('cancelAliasDeletion', { preparationId: preparation.preparationId }, instance, true).catch(
+                () => undefined,
+            );
             return;
         }
         aliasDeletionDialog = { phase: 'confirm', preparation };
@@ -6775,6 +6767,9 @@ async function confirmAliasDeletionBatch(): Promise<void> {
         render();
         await refresh();
     } catch (error) {
+        if (instance !== selected || isSelectionChanged(error)) {
+            return;
+        }
         const message = error instanceof Error ? error.message : '';
         aliasDeletionSelectionNotice =
             message === 'forbidden'
@@ -6787,7 +6782,9 @@ async function confirmAliasDeletionBatch(): Promise<void> {
         render();
     } finally {
         aliasDeletionBusy = false;
-        render();
+        if (instance === selected) {
+            render();
+        }
     }
 }
 async function downloadAliasDeletionBackup(): Promise<void> {
@@ -6795,6 +6792,7 @@ async function downloadAliasDeletionBackup(): Promise<void> {
     if (!preparation || !preparation.backup.ready) {
         return;
     }
+    const instance = selected;
     aliasDeletionBusy = true;
     aliasDeletionError = '';
     render();
@@ -6802,6 +6800,9 @@ async function downloadAliasDeletionBackup(): Promise<void> {
         const backup = await send<{ fileName: string; contents: string }>('downloadAliasDeletionBackup', {
             backupId: preparation.backup.backupId,
         });
+        if (instance !== selected || aliasDeletionDialog?.preparation.preparationId !== preparation.preparationId) {
+            return;
+        }
         if (
             !/^alias-deletion-(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-[1-9]\d*)?)\.json$/u.test(
                 backup.fileName,
@@ -6816,6 +6817,9 @@ async function downloadAliasDeletionBackup(): Promise<void> {
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
+        if (instance !== selected || isSelectionChanged(error)) {
+            return;
+        }
         const message = error instanceof Error ? error.message : '';
         aliasDeletionError =
             message === 'forbidden'
@@ -6825,7 +6829,9 @@ async function downloadAliasDeletionBackup(): Promise<void> {
                   : t('aliasBatchError');
     } finally {
         aliasDeletionBusy = false;
-        render();
+        if (instance === selected) {
+            render();
+        }
     }
 }
 async function closeAliasDeletionBatch(): Promise<void> {
@@ -6836,7 +6842,12 @@ async function closeAliasDeletionBatch(): Promise<void> {
     render();
     app.querySelector<HTMLButtonElement>('[data-action="prepareAliasDeletion"]')?.focus();
     if (dialog?.phase === 'confirm') {
-        await send('cancelAliasDeletion', { preparationId: dialog.preparation.preparationId }).catch(() => undefined);
+        await send(
+            'cancelAliasDeletion',
+            { preparationId: dialog.preparation.preparationId },
+            dialog.preparation.instanceId,
+            true,
+        ).catch(() => undefined);
     }
 }
 async function saveScanSettings(): Promise<void> {
@@ -6873,6 +6884,56 @@ async function saveScanSettings(): Promise<void> {
         scanSettingsSaving = false;
         markIdle();
         render();
+    }
+}
+async function checkTargetUsage(): Promise<void> {
+    const instance = selected;
+    const query = targetUsageQuery;
+    const status = targetUsageStatus;
+    const revision = ++targetUsageRevision;
+    if (targetUsagePageTimer !== undefined) {
+        clearTimeout(targetUsagePageTimer);
+        targetUsagePageTimer = undefined;
+    }
+    targetUsageLoading = true;
+    targetUsageError = '';
+    targetUsageReport = undefined;
+    targetUsagePage = 0;
+    render();
+    try {
+        const result = await send<TargetUsageReport>('targetUsage', {
+            offset: 0,
+            limit: TARGET_USAGE_PAGE_SIZE,
+            query,
+            status,
+            lineLabel: t('sourceLineNumber'),
+        });
+        if (revision !== targetUsageRevision || instance !== selected) {
+            return;
+        }
+        targetUsageReport = result;
+        if (query !== targetUsageQuery || status !== targetUsageStatus) {
+            targetUsageReport = { ...result, offset: 0, matchedTotal: 0, items: [] };
+            await loadTargetUsagePage(0);
+        }
+    } catch (error) {
+        if (revision !== targetUsageRevision || instance !== selected) {
+            return;
+        }
+        const message = error instanceof Error ? error.message : '';
+        targetUsageError =
+            message === 'scan-running' || message === 'usage-running'
+                ? t('targetUsageScanRunning')
+                : message === 'forbidden'
+                  ? t('acl')
+                  : message === 'offline'
+                    ? t('offline')
+                    : t('targetUsageFailure');
+    } finally {
+        if (revision === targetUsageRevision && instance === selected) {
+            targetUsageLoading = false;
+            render();
+        }
     }
 }
 async function action(name: string, el: HTMLElement, event: MouseEvent): Promise<void> {
@@ -7130,54 +7191,7 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         return;
     }
     if (name === 'targetUsage') {
-        const instance = selected;
-        const query = targetUsageQuery;
-        const status = targetUsageStatus;
-        const revision = ++targetUsageRevision;
-        if (targetUsagePageTimer !== undefined) {
-            clearTimeout(targetUsagePageTimer);
-            targetUsagePageTimer = undefined;
-        }
-        targetUsageLoading = true;
-        targetUsageError = '';
-        targetUsageReport = undefined;
-        targetUsagePage = 0;
-        render();
-        try {
-            const result = await send<TargetUsageReport>('targetUsage', {
-                offset: 0,
-                limit: TARGET_USAGE_PAGE_SIZE,
-                query,
-                status,
-                lineLabel: t('sourceLineNumber'),
-            });
-            if (revision !== targetUsageRevision || instance !== selected) {
-                return;
-            }
-            targetUsageReport = result;
-            if (query !== targetUsageQuery || status !== targetUsageStatus) {
-                targetUsageReport = { ...result, offset: 0, matchedTotal: 0, items: [] };
-                await loadTargetUsagePage(0);
-            }
-        } catch (error) {
-            if (revision !== targetUsageRevision || instance !== selected) {
-                return;
-            }
-            const message = error instanceof Error ? error.message : '';
-            targetUsageError =
-                message === 'scan-running' || message === 'usage-running'
-                    ? t('targetUsageScanRunning')
-                    : message === 'forbidden'
-                      ? t('acl')
-                      : message === 'offline'
-                        ? t('offline')
-                        : t('targetUsageFailure');
-        } finally {
-            if (revision === targetUsageRevision && instance === selected) {
-                targetUsageLoading = false;
-                render();
-            }
-        }
+        await checkTargetUsage();
         return;
     }
     if (name === 'toggleOutcomeFilter') {
@@ -7658,6 +7672,110 @@ async function exportReport(): Promise<void> {
     }
     render();
 }
+async function reloadSelectedInstanceView(): Promise<void> {
+    const revision = selectionRevision;
+    await refresh();
+    if (revision !== selectionRevision || !selected) {
+        return;
+    }
+    if (activeView === 'history') {
+        await loadHistory();
+    } else if (activeView === 'scanSettings') {
+        await loadScanSettings();
+    } else if (activeView === 'targetUsage') {
+        await checkTargetUsage();
+    } else if (activeView === 'referenceSearch' && referenceTargetQuery.trim()) {
+        await loadReferenceSearch();
+    }
+}
+function selectInstance(instance: string): void {
+    if (!instances.some(candidate => instanceId(candidate) === instance) || selected === instance) {
+        return;
+    }
+    const previous = selected;
+    const pendingPreparation = aliasDeletionDialog?.phase === 'confirm' ? aliasDeletionDialog.preparation : undefined;
+    if (pendingPreparation && previous) {
+        void send('cancelAliasDeletion', { preparationId: pendingPreparation.preparationId }, previous, true).catch(
+            () => undefined,
+        );
+    }
+    selected = instance;
+    storeSelectedInstance(instance);
+    selectionRevision++;
+    statusRevision++;
+    findingsRevision++;
+    findingsRequest = undefined;
+    findingsResetPending = false;
+    findingsAutoLoadBlocked = false;
+    items = [];
+    total = 0;
+    offset = 0;
+    currentStatus = { running: false };
+    errorMessage = '';
+    scanSettings = undefined;
+    scanSettingsMessage = '';
+    clearTimeout(searchTimer);
+    if (statusTimer !== undefined) {
+        clearTimeout(statusTimer);
+        statusTimer = undefined;
+    }
+    targetUsageRevision++;
+    if (targetUsagePageTimer !== undefined) {
+        clearTimeout(targetUsagePageTimer);
+        targetUsagePageTimer = undefined;
+    }
+    targetUsageReport = undefined;
+    targetUsageLoading = false;
+    targetUsageError = '';
+    targetUsagePage = 0;
+    targetUsageDetailRevision++;
+    targetUsageDetailTarget = '';
+    targetUsageDetailResponse = undefined;
+    targetUsageDetailLoading = false;
+    targetUsageDetailError = '';
+    targetUsageDetailOpener = null;
+    referenceSearchRevision++;
+    referenceSuggestionRevision++;
+    clearTimeout(referenceSuggestionTimer);
+    clearTimeout(referenceResultTimer);
+    referenceSuggestions = undefined;
+    referenceSearchResult = undefined;
+    referenceSearchLoading = false;
+    referenceSearchError = '';
+    referencePickerError = '';
+    referenceSelectedNode = '';
+    referenceSelectedHit = '';
+    referenceBackStack.length = 0;
+    referenceForwardStack.length = 0;
+    referenceNodePositions.clear();
+    historyRows = [];
+    historyComparison = undefined;
+    historyCompareLoading = false;
+    historyCompareError = '';
+    historyCompareFrom = '';
+    historyCompareTo = '';
+    modalFinding = undefined;
+    sourceLineRevision++;
+    sourceLineLoadingKey = '';
+    sourceLineResult = undefined;
+    copyStatus = '';
+    aliasRepairStatus = '';
+    aliasRepairNotice = '';
+    enumMemberStatus = '';
+    enumMemberNotice = '';
+    aliasObjectStatus = '';
+    aliasObjectNotice = '';
+    clearAliasDeletionSelection();
+    aliasDeletionDialog = undefined;
+    aliasDeletionBusy = false;
+    aliasDeletionPreparing = false;
+    aliasDeletionError = '';
+    aliasDeletionRiskAcknowledged = false;
+    vis2EditorError = false;
+    auraFrontendError = false;
+    render();
+    void reloadSelectedInstanceView();
+}
 async function discoverInstances(): Promise<void> {
     if (preview) {
         instances = [
@@ -7684,11 +7802,16 @@ async function discoverInstances(): Promise<void> {
                 timer = window.setTimeout(() => reject(new Error('offline')), 8000);
             }),
         ]);
-        instances = await connection.getAdapterInstances('refcheck', true);
-        const ids = instances.map(i => i._id.replace('system.adapter.', ''));
+        instances = (await connection.getAdapterInstances('refcheck', true)).filter(
+            instance => instance.common?.enabled !== false,
+        );
+        const ids = instances.map(instanceId);
+        const stored = readStoredInstance();
         if (!ids.includes(selected)) {
-            const instance = instances.find(i => i.common?.enabled !== false) ?? instances[0];
-            selected = instance?._id.replace('system.adapter.', '') ?? '';
+            selected = ids.includes(stored) ? stored : (ids[0] ?? '');
+        }
+        if (selected) {
+            storeSelectedInstance(selected);
         }
         errorMessage = selected ? '' : t('offline');
     } catch (error) {

@@ -9,7 +9,6 @@ import { javascriptSource } from '../src/sources/javascript';
 import { scenesSource } from '../src/sources/scenes';
 import { scan } from '../src/scan';
 import { platformContext } from '../src/scan-context';
-import { deleteAliasObjectSafely } from '../src/alias-deletion';
 import { EnumMemberChangedError, removeEnumMemberSafely } from '../src/enum-members';
 import { counts, RequestError, ScanService } from '../src/service';
 import { Storage, type HistoryItem, type Snapshot } from '../src/storage';
@@ -227,58 +226,6 @@ function enumMemberFixture(
     };
 }
 
-function aliasDeletionFixture(
-    directory: string,
-    options: { targetId?: string } = {},
-): {
-    service: ScanService;
-    aliasId: string;
-    readAlias: () => ioBroker.Object | null;
-    deletionCount: () => number;
-} {
-    const aliasId = 'alias.0.Test_unconfigured';
-    let aliasObject = {
-        _id: aliasId,
-        type: 'state',
-        common: {
-            name: options.targetId ? 'Broken alias' : 'Unconfigured alias',
-            ...(options.targetId ? { alias: { id: options.targetId } } : {}),
-        },
-        native: { keep: true },
-    } as unknown as ioBroker.Object | null;
-    let deletions = 0;
-    const scanContext = (signal: AbortSignal): ScanContext => ({
-        ...context(signal),
-        async objects(type, prefix) {
-            return type === 'state' && prefix === 'alias.0.' && aliasObject ? [aliasObject] : [];
-        },
-        async object(id) {
-            return id === aliasId ? aliasObject : null;
-        },
-    });
-    const service = new ScanService(
-        new Storage(directory),
-        [aliasSource],
-        scanContext,
-        async () => undefined,
-        undefined,
-        undefined,
-        async ({ aliasId: requestedAliasId, direction, expectedTargetId }) =>
-            deleteAliasObjectSafely(
-                requestedAliasId,
-                direction,
-                expectedTargetId,
-                async id => (id === aliasId ? aliasObject : null),
-                async id => {
-                    assert.equal(id, aliasId);
-                    aliasObject = null;
-                    deletions++;
-                },
-            ),
-    );
-    return { service, aliasId, readAlias: () => aliasObject, deletionCount: () => deletions };
-}
-
 type BatchAliasInput = {
     aliasId: string;
     targetId: string;
@@ -307,6 +254,7 @@ function batchAliasDeletionFixture(
             common: {
                 name: input.aliasId,
                 enabled: input.enabled ?? true,
+                custom: { 'refcheck.0': { enabled: true, note: 'preserve custom metadata' } },
                 ...(input.unconfigured ? {} : { alias: { id: input.aliasIdValue ?? input.targetId } }),
             },
             native: { retained: true },
@@ -429,6 +377,9 @@ void test('deletes selected simple missing aliases only after a private Admin-im
     const imported = JSON.parse(backup.contents) as Record<string, ioBroker.Object>;
     assert.deepEqual(Object.keys(imported), ['alias.0.room.lamp']);
     assert.equal(imported['alias.0.room.lamp'].common.name, 'alias.0.room.lamp');
+    assert.deepEqual(imported['alias.0.room.lamp'].common.custom, {
+        'refcheck.0': { enabled: true, note: 'preserve custom metadata' },
+    });
     assert.equal(imported['alias.0.room.lamp'].native?.retained, true);
 
     const result = (await fixture.service.request(
@@ -984,101 +935,27 @@ void test('expires preparations, rejects instance or user mismatches, and fails 
     await fixture.service.stop();
 });
 
-void test('deletes only the current unconfigured alias object and rescans', async t => {
-    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-delete-'));
+void test('fails closed when an authorized client uses the legacy individual alias deletion action', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-delete-legacy-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
-    const fixture = aliasDeletionFixture(directory);
-    const initial = fixture.service.start();
-    await complete(fixture.service);
-    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
-    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string; targetId: string }[] })
-        .items[0];
-    assert.ok(finding);
-    assert.equal(finding.targetId, '');
-
-    const result = (await request(fixture.service, 'removeAlias', { key: finding.key, reportId })) as {
-        aliasId: string;
-        direction: string;
-        scanId: string;
-    };
-    assert.equal(result.aliasId, fixture.aliasId);
-    assert.equal(result.direction, 'id');
-    assert.ok(result.scanId);
-    await complete(fixture.service);
-    assert.equal(fixture.readAlias(), null);
-    assert.equal(fixture.deletionCount(), 1);
-    assert.notEqual((fixture.service.status() as { report: { id: string } }).report.id, initial.scanId);
-    assert.equal(((await request(fixture.service, 'findings')) as { total: number }).total, 0);
-    await assert.rejects(request(fixture.service, 'removeAlias', { key: finding.key, reportId }), RequestError);
-    await fixture.service.stop();
-});
-
-void test('deletes a broken configured alias after validating its current target', async t => {
-    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-delete-configured-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const fixture = aliasDeletionFixture(directory, { targetId: 'device.0.missing' });
-    fixture.service.start();
-    await complete(fixture.service);
-    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
-    const finding = (
-        (await request(fixture.service, 'findings')) as {
-            items: { key: string; kind: string; targetId: string }[];
-        }
-    ).items[0];
-    assert.ok(finding);
-    assert.equal(finding.kind, 'alias-target');
-    assert.equal(finding.targetId, 'device.0.missing');
-
-    await request(fixture.service, 'removeAlias', { key: finding.key, reportId });
-    await complete(fixture.service);
-    assert.equal(fixture.readAlias(), null);
-    assert.equal(fixture.deletionCount(), 1);
-    assert.equal(((await request(fixture.service, 'findings')) as { total: number }).total, 0);
-    await fixture.service.stop();
-});
-
-void test('rejects alias deletion when the alias target changed after the report', async t => {
-    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-delete-stale-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const fixture = aliasDeletionFixture(directory);
+    const fixture = batchAliasDeletionFixture(directory);
     fixture.service.start();
     await complete(fixture.service);
     const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
     const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
     assert.ok(finding);
-    const alias = fixture.readAlias();
-    assert.ok(alias);
-    (alias.common as Record<string, unknown>).alias = { id: 'device.0.changed' };
 
-    await assert.rejects(request(fixture.service, 'removeAlias', { key: finding.key, reportId }), RequestError);
-    assert.equal(fixture.deletionCount(), 0);
-    assert.ok(fixture.readAlias());
+    await assert.rejects(
+        fixture.service.request({ version: 1, action: 'removeAlias', key: finding.key, reportId }, batchAuthorization),
+        (error: Error) => {
+            assert.ok(error instanceof RequestError);
+            assert.match(error.message, /verified preparation and confirmation/u);
+            return true;
+        },
+    );
+    assert.equal(fixture.deleteAttempts, 0);
+    assert.notEqual(fixture.aliases.get('alias.0.room.lamp'), null);
     await fixture.service.stop();
-});
-
-void test('rejects individual alias deletion when it became disabled or deleted after the scan', async t => {
-    for (const marker of ['disabled', 'deleted'] as const) {
-        const directory = await mkdtemp(join(testTempRoot, `refcheck-alias-delete-${marker}-`));
-        t.after(() => rm(directory, { recursive: true, force: true }));
-        const fixture = aliasDeletionFixture(directory);
-        fixture.service.start();
-        await complete(fixture.service);
-        const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
-        const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
-        assert.ok(finding);
-        const alias = fixture.readAlias();
-        assert.ok(alias);
-        if (marker === 'disabled') {
-            (alias.common as Record<string, unknown>).enabled = false;
-        } else {
-            (alias.native as Record<string, unknown>).deleted = true;
-        }
-
-        await assert.rejects(request(fixture.service, 'removeAlias', { key: finding.key, reportId }), RequestError);
-        assert.equal(fixture.deletionCount(), 0);
-        assert.ok(fixture.readAlias());
-        await fixture.service.stop();
-    }
 });
 
 void test('removes only the exact missing IoT enum member and starts a fresh scan', async t => {

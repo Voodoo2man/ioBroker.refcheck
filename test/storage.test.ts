@@ -6,9 +6,32 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { Finding, Report } from '../src/model';
 import { scriptExcluded, validScanScope } from '../src/scan-scope';
-import { Storage, type Snapshot } from '../src/storage';
+import { privateWindowsBackupAcl, Storage, windowsBackupIdentity, type Snapshot } from '../src/storage';
 
 const testTempRoot = join(process.cwd(), '.test-build');
+
+void test('Windows ACL verification accepts localized local administrator SDDL without admitting other trustees', () => {
+    const sid = 'S-1-5-21-1234-5678-9012-500';
+    const local = windowsBackupIdentity(sid, 'RUNNER\\runneradmin', 'runner');
+    const domain = windowsBackupIdentity(sid, 'DOMAIN\\administrator', 'runner');
+    const ordinary = windowsBackupIdentity('S-1-5-21-1234-5678-9012-1001', 'RUNNER\\runner', 'runner');
+    assert.equal(local.sddlAlias, 'LA');
+    assert.equal(domain.sddlAlias, undefined);
+    assert.equal(ordinary.sddlAlias, undefined);
+
+    const encoded = (sddl: string): Buffer => Buffer.from(`\uFEFFalias-deletion-backups\r\n${sddl}\r\n`, 'utf16le');
+    assert.equal(privateWindowsBackupAcl(encoded('D:PAI(A;OICI;FA;;;LA)'), true, local), 'valid');
+    assert.equal(privateWindowsBackupAcl(encoded('D:PAI(A;OICI;FA;;;LA)'), true, domain), 'identity');
+    assert.equal(privateWindowsBackupAcl(encoded('D:PAI(A;OICI;FA;;;LA)'), true, ordinary), 'identity');
+    assert.equal(privateWindowsBackupAcl(encoded(`D:PARAI(A;CIOI;0x1f01ff;;;${sid})`), true, local), 'valid');
+    assert.equal(privateWindowsBackupAcl(encoded('D:P(A;;FA;;;LA)'), false, local), 'valid');
+    assert.equal(privateWindowsBackupAcl(encoded('D:AI(A;OICI;FA;;;LA)'), true, local), 'protection');
+    assert.equal(privateWindowsBackupAcl(encoded('D:P(A;OICIID;FA;;;LA)'), true, local), 'syntax');
+    assert.equal(privateWindowsBackupAcl(encoded('D:P(A;OICI;FR;;;LA)'), true, local), 'syntax');
+    assert.equal(privateWindowsBackupAcl(encoded('D:P(A;OICI;0x1f01fe;;;LA)'), true, local), 'rights');
+    assert.equal(privateWindowsBackupAcl(encoded('D:P(A;OICI;FA;;;BA)'), true, local), 'identity');
+    assert.equal(privateWindowsBackupAcl(encoded('D:P(A;OICI;FA;;;LA)(A;OICI;FA;;;WD)'), true, local), 'syntax');
+});
 
 function legacyAuraFinding(usage: 'read' | 'write', overrides: Partial<Omit<Finding, 'key' | 'usage'>> = {}): Finding {
     const fields = {
@@ -280,7 +303,11 @@ void test('creates and verifies alias deletion backups with platform-supported p
     const alias = {
         _id: 'alias.0.room.lamp',
         type: 'state',
-        common: { name: 'Lamp', alias: { id: 'device.0.lamp' } },
+        common: {
+            name: 'Lamp',
+            alias: { id: 'device.0.lamp' },
+            custom: { 'refcheck.0': { enabled: true, option: 'keep' } },
+        },
         native: { retained: true },
     } as unknown as ioBroker.Object;
     const storage = new Storage(directory);
@@ -317,7 +344,7 @@ void test('creates and verifies alias deletion backups with platform-supported p
         await assert.rejects(storage.readAliasDeletionBackup(backup.backupId), (error: Error) => {
             assert.match(
                 error.message,
-                /^Windows alias backup security or durability operation failed: operation=verify, exit=1, signal=none, timeout=false, step=directory-acl-verify, win32=-1$/u,
+                /^Windows alias backup security or durability operation failed: operation=verify, exit=1, signal=none, timeout=unknown, step=directory-acl-verify, win32=-1$/u,
             );
             assert.equal(error.cause, undefined);
             return true;

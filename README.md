@@ -16,7 +16,7 @@ Refcheck finds references to missing, incompatible, or uncertain objects in save
 
 ## Using Refcheck
 
-Open **References** in the Admin navigation and start a scan from **Reference issues**. Refcheck selects an available instance automatically. Set **Scan interval (minutes)** to a positive number for periodic scans; `0` disables the schedule.
+Open **Refcheck – References** in the Admin navigation (localized UI text may vary) and start a scan from **Reference issues**. Refcheck initially selects an available instance; use the instance selector to switch between enabled Refcheck instances. Set **Scan interval (minutes)** to a positive number for periodic scans; `0` disables the schedule.
 
 The dashboard also provides **Custom data points**, **Reference search**, and **History**:
 
@@ -71,7 +71,7 @@ Requests written to `refcheck.<n>.scan` are also controlled by that state's ioBr
 Scanning and object lookup stay inside ioBroker. Refcheck does not transmit configuration data externally and does not store raw configuration dumps or script bodies in reports. Finding IDs and locations may reveal details about your installation; share JSON exports only with intended recipients.
 
 <a href="https://www.paypal.com/donate/?hosted_button_id=3RJQGSJNRSHUJ">
-  <img src=".github/Donate_eng.png" alt="Mit PayPal spenden" width="220">
+  <img src=".github/Donate_eng.png" alt="Donate with PayPal" width="220">
 </a>
 
 ## Changelog
@@ -84,6 +84,7 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 - (Voodoo2man) Simplified alias selection and deletion review, and made backup feedback and UTC filenames clearer.
 - (Voodoo2man) Improved finding details with scene paths, clearer Text2Command rule and global locations, and context-specific actions. Fixed links to Text2Command, vis-2, and Aura.
 - (Voodoo2man) Improved startup and Windows backup diagnostics and localized the Admin tab name.
+- (Voodoo2man) Preserved verified backups during alias deletion, clarified the Admin tab for multiple instances, and completed translations for all public states.
 
 ### 0.0.2 (2026-12-05)
 

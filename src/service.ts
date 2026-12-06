@@ -4,8 +4,6 @@ import {
     aliasDeletionEvidence,
     aliasDeletionObjectMatches,
     aliasObjectFingerprint,
-    AliasObjectChangedError,
-    isDeletableAliasId,
     type AliasDeletionEvidence,
     type AliasTargetDirection,
 } from './alias-deletion';
@@ -1422,7 +1420,10 @@ export class ScanService {
             case 'setAliasTarget':
                 return this.setAliasTarget(data);
             case 'removeAlias':
-                return this.removeAliasFinding(data);
+                if (!this.removeAliasObject && !this.aliasDeletionAccess) {
+                    return badRequest('Alias deletion is unavailable');
+                }
+                return badRequest('Alias deletion requires verified preparation and confirmation');
             case 'aliasDeletionCandidates':
                 return this.aliasDeletionCandidates(data);
             case 'prepareAliasDeletion':
@@ -2168,81 +2169,6 @@ export class ScanService {
         } catch {
             badRequest('Alias deletion backup is unavailable or invalid');
         }
-    }
-
-    private async removeAliasFinding(data: Record<string, unknown>): Promise<object> {
-        const key = actionId(data.key);
-        const reportId = actionId(data.reportId);
-        if (this.job) {
-            badRequest('A scan is running');
-        }
-        if (!this.removeAliasObject) {
-            badRequest('Alias deletion is unavailable');
-        }
-        if (
-            this.aliasObjectRemovalInProgress ||
-            this.aliasTargetUpdateInProgress ||
-            this.enumMemberRemovalInProgress ||
-            this.aliasDeletionPreparationInProgress ||
-            this.aliasDeletionInProgress
-        ) {
-            badRequest('An object change is already in progress');
-        }
-        const report = this.storage.current.report;
-        if (!report || report.id !== reportId) {
-            badRequest('The report has changed');
-        }
-        const finding = report.findings.find(item => item.key === key);
-        const aliasId = finding?.location.objectId;
-        const path = finding?.location.path;
-        const direction: AliasTargetDirection | undefined =
-            path?.length === 3 && path[0] === 'common' && path[1] === 'alias' && path[2] === 'id'
-                ? 'id'
-                : path?.length === 4 && path[0] === 'common' && path[1] === 'alias' && path[2] === 'id'
-                  ? path[3] === 'read' || path[3] === 'write'
-                      ? path[3]
-                      : undefined
-                  : undefined;
-        if (
-            !finding ||
-            finding.sourceId !== 'alias' ||
-            finding.instanceId !== 'alias.0' ||
-            (finding.kind !== 'alias-target' && finding.kind !== 'alias-target-unconfigured') ||
-            (finding.outcome !== 'missing' && finding.outcome !== 'type-conflict' && finding.outcome !== 'invalid') ||
-            finding.stale ||
-            finding.inactive ||
-            !isDeletableAliasId(aliasId) ||
-            !direction ||
-            (finding.kind === 'alias-target-unconfigured' ? finding.targetId !== '' : finding.targetId === '')
-        ) {
-            badRequest('This finding cannot delete its alias object');
-        }
-
-        this.aliasObjectRemovalInProgress = true;
-        try {
-            const aliasObject = await this.context(this.lifecycle.signal).object(aliasId);
-            const allowUnconfiguredDirectTarget =
-                direction === 'id' && finding.kind === 'alias-target-unconfigured' && finding.targetId === '';
-            if (
-                !aliasObject ||
-                aliasObject._id !== aliasId ||
-                aliasObject.type !== 'state' ||
-                !aliasTargetShapeMatches(aliasObject, direction, allowUnconfiguredDirectTarget) ||
-                normalizedAliasTarget(aliasTargetValue(aliasObject, direction)) !== finding.targetId
-            ) {
-                badRequest('Alias changed since this scan');
-            }
-            await this.removeAliasObject({ aliasId, direction, expectedTargetId: finding.targetId });
-        } catch (error) {
-            if (error instanceof AliasObjectChangedError) {
-                badRequest('Alias changed since this scan');
-            }
-            throw error;
-        } finally {
-            this.aliasObjectRemovalInProgress = false;
-        }
-        const scan = this.start();
-        return { aliasId, direction, scanId: scan.scanId };
     }
 
     private async removeEnumMemberFinding(data: Record<string, unknown>): Promise<object> {
