@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { constants as fsConstants, renameSync } from 'node:fs';
 import { chmod, link, lstat, mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { aliasObjectFingerprint, isDeletableAliasId } from './alias-deletion';
 import type { Finding, FindingKind, Report, SourceReport } from './model';
@@ -31,7 +32,12 @@ const isWindows = process.platform === 'win32';
 const windowsSidPattern = /\bS-\d-\d+(?:-\d+){1,14}\b/gu;
 
 // Keep the successful identity lookup for this process; Windows process tokens do not change.
-let windowsUserSid: string | undefined;
+interface WindowsBackupIdentity {
+    sid: string;
+    sddlAlias?: string;
+}
+
+let windowsUser: WindowsBackupIdentity | undefined;
 
 type WindowsBackupOperation = 'prepare' | 'publish' | 'verify';
 type WindowsBackupStep =
@@ -85,9 +91,27 @@ function runWindowsTool(
     });
 }
 
-async function currentWindowsUserSid(operation: WindowsBackupOperation): Promise<string> {
-    if (windowsUserSid) {
-        return windowsUserSid;
+// SDDL can abbreviate the built-in local Administrator even when its account was renamed.
+export function windowsBackupIdentity(sid: string, account: string, computer: string): WindowsBackupIdentity {
+    const localAdministrator =
+        /^S-1-5-21-\d+-\d+-\d+-500$/u.test(sid) &&
+        account.split('\\')[0]?.toLowerCase() === computer.toLowerCase() &&
+        account.includes('\\');
+    const sddlAlias = localAdministrator
+        ? 'LA'
+        : (
+              {
+                  'S-1-5-18': 'SY',
+                  'S-1-5-19': 'LS',
+                  'S-1-5-20': 'NS',
+              } as Record<string, string>
+          )[sid];
+    return { sid, sddlAlias };
+}
+
+async function currentWindowsUser(operation: WindowsBackupOperation): Promise<WindowsBackupIdentity> {
+    if (windowsUser) {
+        return windowsUser;
     }
     const output = await runWindowsTool(operation, 'initialization', windowsToolPath('whoami.exe', operation), [
         '/user',
@@ -99,8 +123,9 @@ async function currentWindowsUserSid(operation: WindowsBackupOperation): Promise
     if (matches.length !== 1) {
         throw windowsBackupFailure(operation, 'initialization', undefined, 1, '-1');
     }
-    windowsUserSid = matches[0];
-    return windowsUserSid;
+    const account = /^\s*"([^"\r\n]+)"\s*,/u.exec(output)?.[1] ?? '';
+    windowsUser = windowsBackupIdentity(matches[0], account, hostname());
+    return windowsUser;
 }
 
 function decodeWindowsAclFile(contents: Buffer): string {
@@ -131,32 +156,54 @@ async function setWindowsBackupAcl(
     await runWindowsTool(operation, step, executable, [path, '/grant:r', permission]);
 }
 
+// Accept equivalent SDDL spellings, not broader permissions or an inherited ACE.
+export function privateWindowsBackupAcl(
+    contents: Buffer,
+    isDirectory: boolean,
+    identity: WindowsBackupIdentity,
+): 'valid' | 'syntax' | 'protection' | 'inheritance' | 'rights' | 'identity' {
+    const dacl = decodeWindowsAclFile(contents)
+        .split(/\r\n|[\r\n]/u)
+        .map(line => {
+            const trimmed = line.trim();
+            const aclOffset = trimmed.lastIndexOf(' D:');
+            return aclOffset >= 0 ? trimmed.slice(aclOffset + 1) : trimmed;
+        })
+        .filter(line => line.startsWith('D:'));
+    const rule =
+        dacl.length === 1 && /^D:((?:AI|AR|P)*)\(A;((?:OI|CI)*);(FA|0x[0-9a-f]{1,8});;;([A-Z0-9-]+)\)$/iu.exec(dacl[0]);
+    if (!rule) {
+        return 'syntax';
+    }
+    const protection: string[] = rule[1].match(/AI|AR|P/giu) ?? [];
+    if (!protection.includes('P') || new Set(protection).size !== protection.length) {
+        return 'protection';
+    }
+    if (isDirectory ? rule[2] !== 'OICI' && rule[2] !== 'CIOI' : rule[2] !== '') {
+        return 'inheritance';
+    }
+    if (rule[3] !== 'FA' && Number(rule[3]) !== 0x1f01ff) {
+        return 'rights';
+    }
+    return rule[4] === identity.sid || rule[4] === identity.sddlAlias ? 'valid' : 'identity';
+}
+
 // icacls /save exposes the DACL only; ownership is set when each backup path is created.
 async function verifyWindowsBackupAcl(
     operation: WindowsBackupOperation,
     path: string,
     directory: string,
     isDirectory: boolean,
-    sid: string,
+    identity: WindowsBackupIdentity,
 ): Promise<void> {
     const step = isDirectory ? 'directory-acl-verify' : 'file-acl-verify';
     const executable = windowsToolPath('icacls.exe', operation);
     const aclPath = join(directory, `.alias-deletion-acl-${randomUUID()}.tmp`);
     try {
         await runWindowsTool(operation, step, executable, [path, '/save', aclPath, '/q']);
-        const saved = decodeWindowsAclFile(await readFile(aclPath));
-        const dacl = saved
-            .split(/\r?\n/u)
-            .map(line => {
-                const trimmed = line.trim();
-                const aclOffset = trimmed.lastIndexOf(' D:');
-                return (aclOffset >= 0 ? trimmed.slice(aclOffset + 1) : trimmed).trim();
-            })
-            .filter(line => line.startsWith('D:'));
-        const inheritance = isDirectory ? 'OICI' : '';
-        const expected = new RegExp(`^D:P(?:AI)?\\(A;${inheritance};FA;;;${sid}\\)$`, 'u');
-        if (dacl.length !== 1 || !expected.test(dacl[0])) {
-            throw windowsBackupFailure(operation, step, undefined, 1, '-1');
+        const result = privateWindowsBackupAcl(await readFile(aclPath), isDirectory, identity);
+        if (result !== 'valid') {
+            throw Object.assign(windowsBackupFailure(operation, step, undefined, 1, '-1'), { aclCheck: result });
         }
     } catch (error) {
         if (error instanceof Error && error.name === 'WindowsBackupOperationError') {
@@ -176,18 +223,18 @@ async function runWindowsBackupOperation(
     if (!isWindows) {
         return;
     }
-    const sid = await currentWindowsUserSid(operation);
+    const identity = await currentWindowsUser(operation);
     if (operation === 'prepare') {
-        await setWindowsBackupAcl(operation, directory, true, sid);
-        await verifyWindowsBackupAcl(operation, directory, directory, true, sid);
+        await setWindowsBackupAcl(operation, directory, true, identity.sid);
+        await verifyWindowsBackupAcl(operation, directory, directory, true, identity);
         return;
     }
     if (operation === 'publish') {
         if (!filePath) {
             throw windowsBackupFailure(operation, 'initialization', undefined, 1, '-1');
         }
-        await setWindowsBackupAcl(operation, filePath, false, sid);
-        await verifyWindowsBackupAcl(operation, filePath, directory, false, sid);
+        await setWindowsBackupAcl(operation, filePath, false, identity.sid);
+        await verifyWindowsBackupAcl(operation, filePath, directory, false, identity);
         try {
             const handle = await open(filePath, fsConstants.O_RDWR | fsConstants.O_SYNC);
             try {
@@ -200,9 +247,9 @@ async function runWindowsBackupOperation(
         }
         return;
     }
-    await verifyWindowsBackupAcl(operation, directory, directory, true, sid);
+    await verifyWindowsBackupAcl(operation, directory, directory, true, identity);
     if (filePath) {
-        await verifyWindowsBackupAcl(operation, filePath, directory, false, sid);
+        await verifyWindowsBackupAcl(operation, filePath, directory, false, identity);
     }
 }
 
