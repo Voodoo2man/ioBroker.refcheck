@@ -3,15 +3,16 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import type { Candidate, ScanContext, Source } from '../src/model';
+import type { Candidate, Finding, ScanContext, Source } from '../src/model';
 import { aliasSource } from '../src/sources/alias';
 import { javascriptSource } from '../src/sources/javascript';
 import { scenesSource } from '../src/sources/scenes';
 import { scan } from '../src/scan';
+import { platformContext } from '../src/scan-context';
 import { deleteAliasObjectSafely } from '../src/alias-deletion';
 import { EnumMemberChangedError, removeEnumMemberSafely } from '../src/enum-members';
-import { RequestError, ScanService } from '../src/service';
-import { Storage, type HistoryItem } from '../src/storage';
+import { counts, RequestError, ScanService } from '../src/service';
+import { Storage, type HistoryItem, type Snapshot } from '../src/storage';
 
 const context = (signal: AbortSignal): ScanContext => ({
     signal,
@@ -60,6 +61,58 @@ const context = (signal: AbortSignal): ScanContext => ({
 const testTempRoot = join(process.cwd(), '.test-build');
 const request = (service: ScanService, action: string, data: object = {}): Promise<unknown> =>
     service.request({ version: 1, action, ...data });
+
+void test('setScanScope persists excluded instances and JavaScript branch rules', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-scan-scope-service-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const storage = new Storage(directory);
+    const service = new ScanService(storage, [], context, async () => undefined);
+    const scope = {
+        excludedInstances: ['javascript.0'],
+        excludedScripts: { 'javascript.0': ['script.js.global'] },
+        includedScripts: {
+            'javascript.0': ['script.js.global.shared'],
+            'alias.0': [],
+            'alexa2.0': [],
+        },
+    };
+
+    assert.deepEqual(await request(service, 'setScanScope', { scope }), scope);
+    const loaded = (await request(service, 'scanScope')) as { scope: unknown };
+    assert.deepEqual(loaded.scope, scope);
+    await service.stop();
+});
+
+void test('ignored findings do not contribute to active issue or hint totals', () => {
+    const finding = (key: string, outcome: Finding['outcome']): Finding => ({
+        sourceId: 'fixture',
+        instanceId: 'fixture.0',
+        targetId: outcome === 'dynamic' ? '' : 'state.0.missing',
+        expected: ['state'],
+        usage: 'read',
+        kind: outcome,
+        location: {},
+        key,
+        outcome,
+    });
+    const report = {
+        id: 'report',
+        startedAt: 1,
+        finishedAt: 2,
+        coverage: 'complete',
+        sources: [],
+        findings: [
+            finding('ignored-issue', 'missing'),
+            finding('ignored-hint', 'dynamic'),
+            finding('active-issue', 'missing'),
+        ],
+    } satisfies NonNullable<Snapshot['report']>;
+
+    assert.deepEqual(counts({ version: 1, report, history: [], ignored: ['ignored-issue', 'ignored-hint'] }), {
+        findings: 1,
+        hints: 0,
+    });
+});
 
 async function complete(service: ScanService): Promise<void> {
     for (let attempts = 0; attempts < 200 && service.state === 'running'; attempts++) {
@@ -623,7 +676,7 @@ void test('deduplicates duplicate findings for one alias and rejects conflicting
 void test('select-all candidate lookup covers filtered findings beyond the current findings page and enforces the batch bound', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-pages-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
-    const aliases = Array.from({ length: 3 }, (_, index) => ({
+    const aliases = Array.from({ length: 26 }, (_, index) => ({
         aliasId: `alias.0.room.lamp${index}`,
         targetId: `device.0.missing${index}`,
     }));
@@ -639,9 +692,20 @@ void test('select-all candidate lookup covers filtered findings beyond the curre
         status: 'active',
         outcomes: ['missing'],
     })) as { eligibleCount: number; eligibleKeys: string[]; selectAllAcrossFilter: boolean };
-    assert.equal(candidates.eligibleCount, 3);
-    assert.equal(candidates.eligibleKeys.length, 3);
-    assert.equal(candidates.selectAllAcrossFilter, true);
+    assert.equal(candidates.eligibleCount, 26);
+    assert.equal(candidates.eligibleKeys.length, 25);
+    assert.equal(candidates.selectAllAcrossFilter, false);
+    const findings = (await request(fixture.service, 'findings', {
+        reportId,
+        sourceId: 'alias',
+        status: 'active',
+        outcomes: ['missing'],
+        limit: 100,
+    })) as { items: { key: string }[] };
+    assert.deepEqual(
+        candidates.eligibleKeys,
+        findings.items.slice(0, 25).map(finding => finding.key),
+    );
     await fixture.service.stop();
 });
 
@@ -1351,18 +1415,21 @@ void test('serves every exact target reference in bounded pages and preserves re
     const targetId = 'alias.0.selected';
     const unusedId = '0_userdata.0.unused';
     const targets = [targetId, unusedId].map(id => ({ _id: id, type: 'state' }) as unknown as ioBroker.Object);
+    let collectionCount = 0;
+    let sourceCandidates = [
+        usageCandidate(targetId, 10),
+        usageCandidate(targetId, 11),
+        usageCandidate(targetId, 12),
+        usageCandidate('alias.0.selected.child', 13),
+    ];
     const source: Source = {
         id: 'fixture',
         async *collect() {
+            collectionCount++;
             yield {
                 instanceId: 'fixture.0',
                 coverage: 'complete',
-                candidates: [
-                    usageCandidate(targetId, 10),
-                    usageCandidate(targetId, 11),
-                    usageCandidate(targetId, 12),
-                    usageCandidate('alias.0.selected.child', 13),
-                ],
+                candidates: sourceCandidates,
                 diagnostics: [],
             };
         },
@@ -1383,17 +1450,27 @@ void test('serves every exact target reference in bounded pages and preserves re
     );
 
     const summary = (await request(service, 'targetUsage')) as {
+        reportId: string;
         items: { targetId: string; referenceCount: number; references: unknown[] }[];
     };
     const selected = summary.items.find(item => item.targetId === targetId)!;
     assert.equal(selected.referenceCount, 3);
     assert.equal(selected.references.length, 2);
 
-    const firstPage = (await request(service, 'targetUsageReferences', { targetId, offset: 0, limit: 2 })) as {
+    const firstPage = (await request(service, 'targetUsageReferences', {
+        reportId: summary.reportId,
+        targetId,
+        offset: 0,
+        limit: 2,
+    })) as {
+        reportId: string;
+        maxOffset: number;
         coverage: string;
         referenceCount: number;
         references: { sourceId: string; instanceId: string; location: { line?: number } }[];
     };
+    assert.equal(firstPage.reportId, summary.reportId);
+    assert.equal(firstPage.maxOffset, 200_000);
     assert.equal(firstPage.coverage, 'complete');
     assert.equal(firstPage.referenceCount, 3);
     assert.deepEqual(
@@ -1404,7 +1481,13 @@ void test('serves every exact target reference in bounded pages and preserves re
         ],
     );
 
-    const lastPage = (await request(service, 'targetUsageReferences', { targetId, offset: 2, limit: 2 })) as {
+    sourceCandidates = [usageCandidate(targetId, 99)];
+    const lastPage = (await request(service, 'targetUsageReferences', {
+        reportId: summary.reportId,
+        targetId,
+        offset: 2,
+        limit: 2,
+    })) as {
         referenceCount: number;
         references: { location: { line?: number } }[];
     };
@@ -1413,8 +1496,12 @@ void test('serves every exact target reference in bounded pages and preserves re
         lastPage.references.map(reference => reference.location.line),
         [12],
     );
+    assert.equal(collectionCount, 2, 'later pages reuse the page-zero snapshot');
 
-    const noReferences = (await request(service, 'targetUsageReferences', { targetId: unusedId })) as {
+    const noReferences = (await request(service, 'targetUsageReferences', {
+        reportId: summary.reportId,
+        targetId: unusedId,
+    })) as {
         coverage: string;
         referenceCount: number;
         references: unknown[];
@@ -1422,7 +1509,135 @@ void test('serves every exact target reference in bounded pages and preserves re
     assert.equal(noReferences.coverage, 'complete');
     assert.equal(noReferences.referenceCount, 0);
     assert.deepEqual(noReferences.references, []);
+    assert.equal(collectionCount, 3);
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: 'stale-report', targetId }),
+        RequestError,
+    );
+    const refreshedSummary = (await request(service, 'targetUsage')) as { reportId: string };
+    assert.notEqual(refreshedSummary.reportId, summary.reportId);
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId }),
+        RequestError,
+    );
     await service.stop();
+});
+
+void test('expires cached target reference snapshots and requires a fresh first page', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-reference-expiry-'));
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const targetId = 'alias.0.target';
+    const target = { _id: targetId, type: 'state' } as unknown as ioBroker.Object;
+    let collectionCount = 0;
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            collectionCount++;
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'complete',
+                candidates: [usageCandidate(targetId, collectionCount)],
+                diagnostics: [],
+            };
+        },
+    };
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        signal => ({
+            ...context(signal),
+            async objects(type, prefix) {
+                return type === 'state' && targetId.startsWith(prefix) ? [target] : [];
+            },
+            async object(id) {
+                return id === targetId ? target : null;
+            },
+        }),
+        async () => undefined,
+    );
+    t.after(async () => {
+        await service.stop();
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    const summary = (await request(service, 'targetUsage')) as { reportId: string };
+    const firstPage = (await request(service, 'targetUsageReferences', {
+        reportId: summary.reportId,
+        targetId,
+    })) as { referenceCount: number };
+    assert.equal(firstPage.referenceCount, 1);
+    assert.equal(collectionCount, 2);
+    now += 120_001;
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId, offset: 1 }),
+        RequestError,
+    );
+    const freshPage = (await request(service, 'targetUsageReferences', {
+        reportId: summary.reportId,
+        targetId,
+    })) as { references: { location: { line?: number } }[] };
+    assert.equal(collectionCount, 3);
+    assert.equal(freshPage.references[0]?.location.line, 3);
+});
+
+void test('bounds target reference snapshots across targets in one report', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-reference-cache-bound-'));
+    const targetIds = Array.from({ length: 5 }, (_, index) => `alias.0.target${index}`);
+    const targets = targetIds.map(id => ({ _id: id, type: 'state' }) as unknown as ioBroker.Object);
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'complete',
+                candidates: targetIds.flatMap((id, index) => [
+                    usageCandidate(id, index * 2 + 1),
+                    usageCandidate(id, index * 2 + 2),
+                ]),
+                diagnostics: [],
+            };
+        },
+    };
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        signal => ({
+            ...context(signal),
+            async objects(type, prefix) {
+                return type === 'state' ? targets.filter(target => target._id.startsWith(prefix)) : [];
+            },
+            async object(id) {
+                return targets.find(target => target._id === id) ?? null;
+            },
+        }),
+        async () => undefined,
+    );
+    t.after(async () => {
+        await service.stop();
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    const summary = (await request(service, 'targetUsage')) as { reportId: string };
+    for (const targetId of targetIds) {
+        await request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId, limit: 1 });
+    }
+    await assert.rejects(
+        request(service, 'targetUsageReferences', {
+            reportId: summary.reportId,
+            targetId: targetIds[0],
+            offset: 1,
+            limit: 1,
+        }),
+        RequestError,
+    );
+    const retainedPage = (await request(service, 'targetUsageReferences', {
+        reportId: summary.reportId,
+        targetId: targetIds.at(-1),
+        offset: 1,
+        limit: 1,
+    })) as { references: { location: { line?: number } }[] };
+    assert.equal(retainedPage.references[0]?.location.line, 10);
 });
 
 void test('target reference details validate IDs and pagination and expose partial coverage', async t => {
@@ -1453,15 +1668,34 @@ void test('target reference details validate IDs and pagination and expose parti
         }),
         async () => undefined,
     );
+    const summary = (await request(service, 'targetUsage')) as { reportId: string };
 
-    await assert.rejects(request(service, 'targetUsageReferences', { targetId: 'alias.1.target' }), RequestError);
-    await assert.rejects(request(service, 'targetUsageReferences', { targetId: 'alias.0.pattern*' }), RequestError);
-    await assert.rejects(request(service, 'targetUsageReferences', { targetId, offset: -1 }), RequestError);
-    await assert.rejects(request(service, 'targetUsageReferences', { targetId, offset: 200_001 }), RequestError);
-    await assert.rejects(request(service, 'targetUsageReferences', { targetId, limit: 101 }), RequestError);
-    await assert.rejects(request(service, 'targetUsageReferences', { targetId: 'alias.0.missing' }), RequestError);
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId: 'alias.1.target' }),
+        RequestError,
+    );
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId: 'alias.0.pattern*' }),
+        RequestError,
+    );
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId, offset: -1 }),
+        RequestError,
+    );
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId, offset: 200_001 }),
+        RequestError,
+    );
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId, limit: 101 }),
+        RequestError,
+    );
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId: 'alias.0.missing' }),
+        RequestError,
+    );
 
-    const result = (await request(service, 'targetUsageReferences', { targetId })) as {
+    const result = (await request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId })) as {
         coverage: string;
         referenceCount: number;
         references: unknown[];
@@ -1495,7 +1729,7 @@ void test('does not overlap a detailed reference scan with another details reque
         id: 'fixture',
         async *collect() {
             collectionCount++;
-            if (collectionCount === 1) {
+            if (collectionCount === 2) {
                 beginCollection();
                 await collectionGate;
             }
@@ -1513,15 +1747,19 @@ void test('does not overlap a detailed reference scan with another details reque
         }),
         async () => undefined,
     );
-    const details = request(service, 'targetUsageReferences', { targetId });
+    const summary = (await request(service, 'targetUsage')) as { reportId: string };
+    const details = request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId });
     await collectionStarted;
-    await assert.rejects(request(service, 'targetUsageReferences', { targetId }), RequestError);
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: summary.reportId, targetId }),
+        RequestError,
+    );
     const queued = service.start();
     assert.equal(queued.alreadyRunning, false);
     finishCollection();
     await details;
     await complete(service);
-    assert.equal(collectionCount, 2);
+    assert.equal(collectionCount, 3);
     await service.stop();
 });
 
@@ -1567,7 +1805,7 @@ void test('queues a saved scan until the target-usage check completes', async t 
     await service.stop();
 });
 
-void test('targetless dynamic candidates make coverage incomplete without hiding unmatched IDs', async t => {
+void test('targetless dynamic candidates mark unmatched IDs unknown when coverage is incomplete', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-empty-dynamic-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const source: Source = {
@@ -1606,6 +1844,7 @@ void test('targetless dynamic candidates make coverage incomplete without hiding
     );
 
     const result = (await request(service, 'targetUsage')) as {
+        reportId: string;
         coverage: string;
         sources: { sourceId: string; coverage: string }[];
         items: { targetId: string; status: string }[];
@@ -1614,7 +1853,7 @@ void test('targetless dynamic candidates make coverage incomplete without hiding
     assert.equal(result.sources.find(entry => entry.sourceId === 'vis-2')?.coverage, 'partial');
     assert.deepEqual(
         result.items.map(item => [item.targetId, item.status]),
-        [['0_userdata.0.target', 'not-referenced']],
+        [['0_userdata.0.target', 'unknown']],
     );
     await service.stop();
 });
@@ -1660,6 +1899,7 @@ void test('target usage reports exact object configuration and enum references i
     const service = new ScanService(new Storage(directory), [source], scanContext, async () => undefined);
 
     const result = (await request(service, 'targetUsage')) as {
+        reportId: string;
         coverage: string;
         items: { targetId: string; status: string; references: { sourceId: string }[] }[];
     };
@@ -1671,7 +1911,10 @@ void test('target usage reports exact object configuration and enum references i
     assert.equal(items.get('alias.0.room')?.references[0]?.sourceId, 'enum-reference');
     assert.equal(items.get('0_userdata.0.unused')?.status, 'not-referenced');
 
-    const detail = (await request(service, 'targetUsageReferences', { targetId: 'alias.0.room' })) as {
+    const detail = (await request(service, 'targetUsageReferences', {
+        reportId: result.reportId,
+        targetId: 'alias.0.room',
+    })) as {
         coverage: string;
         references: { sourceId: string; location: { objectId?: string; path?: (string | number)[] } }[];
     };
@@ -1726,6 +1969,7 @@ void test('includes manually created States across namespaces and validates cust
     const service = new ScanService(new Storage(directory), [scenesSource], scanContext, async () => undefined);
 
     const result = (await request(service, 'targetUsage')) as {
+        reportId: string;
         coverage: string;
         families: { 'custom-data': { coverage: string } };
         items: {
@@ -1744,8 +1988,14 @@ void test('includes manually created States across namespaces and validates cust
     assert.equal(result.items[0].references[0].sourceId, 'object-configuration');
     assert.equal(result.items[0].references[0].location.objectId, scene._id);
 
-    await assert.rejects(request(service, 'targetUsageReferences', { targetId: ordinaryState._id }), RequestError);
-    const detail = (await request(service, 'targetUsageReferences', { targetId: target._id })) as {
+    await assert.rejects(
+        request(service, 'targetUsageReferences', { reportId: result.reportId, targetId: ordinaryState._id }),
+        RequestError,
+    );
+    const detail = (await request(service, 'targetUsageReferences', {
+        reportId: result.reportId,
+        targetId: target._id,
+    })) as {
         references: { sourceId: string }[];
     };
     assert.equal(detail.references[0].sourceId, 'object-configuration');
@@ -1842,15 +2092,19 @@ void test('incomplete object configuration scans report no found reference witho
     const service = new ScanService(new Storage(directory), [source], scanContext, async () => undefined);
 
     const result = (await request(service, 'targetUsage')) as {
+        reportId: string;
         items: { targetId: string; status: string }[];
         sources: { sourceId: string; coverage: string }[];
         diagnostics: string[];
     };
-    assert.equal(result.items[0]?.status, 'not-referenced');
+    assert.equal(result.items[0]?.status, 'unknown');
     assert.equal(result.sources.find(entry => entry.sourceId === 'object-configuration')?.coverage, 'partial');
     assert.ok(result.diagnostics.includes('object-scan-incomplete'));
 
-    const detail = (await request(service, 'targetUsageReferences', { targetId: target._id })) as {
+    const detail = (await request(service, 'targetUsageReferences', {
+        reportId: result.reportId,
+        targetId: target._id,
+    })) as {
         coverage: string;
         diagnostics: string[];
     };
@@ -2002,7 +2256,7 @@ void test('JavaScript foreign state usage reports no exact match alongside dynam
         result.items.map(item => [item.targetId, item.status]),
         [
             ['alias.0.live', 'used'],
-            ['alias.0.target', 'not-referenced'],
+            ['alias.0.target', 'unknown'],
         ],
     );
     assert.deepEqual(
@@ -2012,7 +2266,7 @@ void test('JavaScript foreign state usage reports no exact match alongside dynam
     await service.stop();
 });
 
-void test('target usage reports no found reference for unmatched objects when source coverage is partial', async t => {
+void test('target usage marks unmatched objects unknown when source coverage is partial', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-partial-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const partialSource: Source = {
@@ -2058,7 +2312,7 @@ void test('target usage reports no found reference for unmatched objects when so
             ],
             referenceCount: 1,
         },
-        { targetId: 'alias.0.target', family: 'alias', status: 'not-referenced', references: [], referenceCount: 0 },
+        { targetId: 'alias.0.target', family: 'alias', status: 'unknown', references: [], referenceCount: 0 },
     ]);
     await service.stop();
 });
@@ -2073,7 +2327,7 @@ void test('target usage includes more than the former per-family state limit', a
         },
     };
     const targets = Array.from(
-        { length: 695 },
+        { length: 2001 },
         (_, index) => ({ _id: `alias.0.target${index}`, type: 'state' }) as unknown as ioBroker.Object,
     );
     const service = new ScanService(
@@ -2088,35 +2342,51 @@ void test('target usage includes more than the former per-family state limit', a
         async () => undefined,
     );
 
-    const result = (await request(service, 'targetUsage')) as {
+    const result = (await request(service, 'targetUsage', { limit: 50 })) as {
+        reportId: string;
         coverage: string;
+        total: number;
+        matchedTotal: number;
+        counts: { used: number; notReferenced: number; unknown: number };
         families: { alias: { coverage: string; diagnostics: string[] } };
         items: { status: string }[];
     };
     assert.equal(result.coverage, 'complete');
     assert.equal(result.families.alias.coverage, 'complete');
     assert.deepEqual(result.families.alias.diagnostics, []);
-    assert.equal(result.items.length, 695);
-    assert.ok(result.items.every(item => item.status === 'not-referenced'));
+    assert.equal(result.total, 2001);
+    assert.equal(result.matchedTotal, 2001);
+    assert.equal(result.items.length, 50);
+    assert.deepEqual(result.counts, { used: 0, notReferenced: 2001, unknown: 0 });
+    const lastPage = (await request(service, 'targetUsagePage', {
+        reportId: result.reportId,
+        offset: 2000,
+        limit: 50,
+    })) as { items: { status: string }[] };
+    assert.equal(lastPage.items.length, 1);
+    assert.ok(lastPage.items.every(item => item.status === 'not-referenced'));
     await service.stop();
 });
 
-void test('target usage keeps returned states checkable and isolates per-family list limits', async t => {
-    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-limit-'));
+void test('target usage pages filter the cached report without rescanning and expire after a new scan', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-pages-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
+    let collectCalls = 0;
     const source: Source = {
         id: 'fixture',
         async *collect() {
-            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+            collectCalls++;
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'complete',
+                candidates: [usageCandidate('alias.0.target-1', 5)],
+                diagnostics: [],
+            };
         },
     };
-    const targets = [
-        ...Array.from(
-            { length: 2001 },
-            (_, index) => ({ _id: `alias.0.target${index}`, type: 'state' }) as unknown as ioBroker.Object,
-        ),
-        { _id: '0_userdata.0.independent', type: 'state' } as unknown as ioBroker.Object,
-    ];
+    const targets = ['alias.0.target-1', 'alias.0.target-2', 'alias.0.target-3'].map(
+        id => ({ _id: id, type: 'state' }) as unknown as ioBroker.Object,
+    );
     const service = new ScanService(
         new Storage(directory),
         [source],
@@ -2129,17 +2399,126 @@ void test('target usage keeps returned states checkable and isolates per-family 
         async () => undefined,
     );
 
+    const first = (await request(service, 'targetUsage', {
+        query: 'line 5',
+        status: 'used',
+        lineLabel: 'Line',
+        limit: 1,
+    })) as {
+        reportId: string;
+        total: number;
+        matchedTotal: number;
+        counts: { used: number; notReferenced: number; unknown: number };
+        items: { targetId: string }[];
+    };
+    assert.equal(first.total, 3);
+    assert.equal(first.matchedTotal, 1);
+    assert.deepEqual(first.counts, { used: 1, notReferenced: 2, unknown: 0 });
+    assert.deepEqual(
+        first.items.map(item => item.targetId),
+        ['alias.0.target-1'],
+    );
+    assert.equal(collectCalls, 1);
+
+    const filteredPage = (await request(service, 'targetUsagePage', {
+        reportId: first.reportId,
+        query: 'target',
+        status: 'review',
+        offset: 1,
+        limit: 1,
+    })) as { reportId: string; matchedTotal: number; counts: { used: number }; items: { targetId: string }[] };
+    assert.equal(filteredPage.reportId, first.reportId);
+    assert.equal(filteredPage.matchedTotal, 2);
+    assert.equal(filteredPage.counts.used, 1);
+    assert.deepEqual(
+        filteredPage.items.map(item => item.targetId),
+        ['alias.0.target-3'],
+    );
+    assert.equal(collectCalls, 1);
+
+    const refreshed = (await request(service, 'targetUsage', { limit: 1 })) as { reportId: string };
+    assert.notEqual(refreshed.reportId, first.reportId);
+    assert.equal(collectCalls, 2);
+    await assert.rejects(
+        request(service, 'targetUsagePage', { reportId: first.reportId }),
+        error => error instanceof RequestError && /Target usage report expired/u.test(error.message),
+    );
+    service.start();
+    await complete(service);
+    await assert.rejects(
+        request(service, 'targetUsagePage', { reportId: refreshed.reportId }),
+        error => error instanceof RequestError && /Target usage report expired/u.test(error.message),
+    );
+    await service.stop();
+});
+
+void test('target usage keeps returned states checkable and isolates per-family list limits', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-target-usage-limit-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const aliasRows = Array.from({ length: 100_001 }, (_, index) => {
+        const id = `alias.0.target${String(index).padStart(6, '0')}`;
+        return { id, value: { _id: id, type: 'state' } };
+    });
+    const userData = {
+        id: '0_userdata.0.independent',
+        value: { _id: '0_userdata.0.independent', type: 'state' },
+    };
+    const adapter = {
+        setTimeout,
+        clearTimeout,
+        async getObjectViewAsync(_design: string, _type: string, params: ioBroker.GetObjectListParams) {
+            return {
+                rows:
+                    params.startkey === 'alias.0.' ? aliasRows : params.startkey === '0_userdata.0.' ? [userData] : [],
+            };
+        },
+        async getObjectListAsync() {
+            return { rows: [] };
+        },
+    } as unknown as ioBroker.Adapter;
+    const service = new ScanService(
+        new Storage(directory),
+        [source],
+        signal => platformContext(adapter, signal),
+        async () => undefined,
+    );
+
     const result = (await request(service, 'targetUsage')) as {
+        reportId: string;
         coverage: string;
+        total: number;
+        matchedTotal: number;
+        counts: { used: number; notReferenced: number; unknown: number };
         families: { alias: { coverage: string }; 'user-data': { coverage: string } };
         items: { targetId: string; status: string }[];
     };
     assert.equal(result.coverage, 'partial');
     assert.equal(result.families.alias.coverage, 'partial');
     assert.equal(result.families['user-data'].coverage, 'complete');
-    assert.equal(result.items.length, 2001);
-    assert.ok(result.items.every(item => item.status === 'not-referenced'));
-    assert.ok(result.items.some(item => item.targetId === '0_userdata.0.independent'));
+    assert.equal(result.total, 100_001);
+    assert.equal(result.matchedTotal, 100_001);
+    assert.equal(result.items.length, 50);
+    assert.deepEqual(result.counts, { used: 0, notReferenced: 100_001, unknown: 0 });
+    const lastPage = (await request(service, 'targetUsagePage', {
+        reportId: result.reportId,
+        offset: 100_000,
+        limit: 50,
+    })) as { items: { targetId: string; status: string }[] };
+    assert.deepEqual(lastPage.items, [
+        {
+            targetId: 'alias.0.target099999',
+            family: 'alias',
+            status: 'not-referenced',
+            references: [],
+            referenceCount: 0,
+        },
+    ]);
     await service.stop();
 });
 

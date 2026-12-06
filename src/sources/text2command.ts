@@ -53,6 +53,7 @@ export const text2commandSource = source(
                 );
                 continue;
             }
+            const ruleName = asString(rule.name)?.trim().slice(0, 200).trimEnd() || undefined;
             if (!templates[template].length) {
                 continue;
             }
@@ -87,7 +88,7 @@ export const text2commandSource = source(
                     makeCandidate('text2command', instanceId, id, ['state'], slot.usage, 'command-argument', {
                         objectId: obj?._id,
                         path: ['native', 'rules', ri, 'args', slot.index],
-                        label: template,
+                        label: ruleName,
                     }),
                 );
             }

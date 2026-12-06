@@ -56,6 +56,55 @@ export const eventlistSource: Source = {
                 diagnostics.push(diagnostic('object-list-incomplete'));
             }
 
+            const historyId = `${instanceId}.eventListRaw`;
+            try {
+                const historyState = await ctx.state(historyId);
+                let events: unknown = historyState?.val;
+                if (events === undefined || events === null || events === '') {
+                    events = [];
+                } else if (typeof events === 'string') {
+                    try {
+                        events = JSON.parse(events) as unknown;
+                    } catch {
+                        events = undefined;
+                    }
+                }
+                if (events === null) {
+                    events = [];
+                }
+                if (!Array.isArray(events)) {
+                    coverage = 'partial';
+                    diagnostics.push(diagnostic('unrecognized-eventlist-history', { objectId: historyId }));
+                } else {
+                    const seenHistoryIds = new Set<string>();
+                    for (const [index, event] of events.entries()) {
+                        if (
+                            !isRecord(event) ||
+                            typeof event.id !== 'string' ||
+                            event.id.length === 0 ||
+                            seenHistoryIds.has(event.id)
+                        ) {
+                            continue;
+                        }
+                        seenHistoryIds.add(event.id);
+                        candidates.push(
+                            makeCandidate(
+                                'eventlist',
+                                instanceId,
+                                event.id,
+                                ['state'],
+                                'read',
+                                'eventlist-history-state',
+                                { objectId: historyId, path: ['val', index, 'id'] },
+                            ),
+                        );
+                    }
+                }
+            } catch {
+                coverage = 'partial';
+                diagnostics.push(diagnostic('eventlist-history-read-failed', { objectId: historyId }));
+            }
+
             for (const object of stateObjects) {
                 const custom = object.common?.custom;
                 if (!isRecord(custom) || !(customKey in custom)) {

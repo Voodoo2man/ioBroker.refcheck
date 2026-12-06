@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { renameSync } from 'node:fs';
-import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { aliasObjectFingerprint, isDeletableAliasId } from './alias-deletion';
-import type { FindingKind, Report, SourceReport } from './model';
+import type { Finding, FindingKind, Report, SourceReport } from './model';
+import { scanScopeValidationError, validScanScope, type ScanScope } from './scan-scope';
 const maxBytes = 48 * 1024 * 1024;
 export const ignoreLimit = 2000;
 export const historyLimit = 20;
@@ -19,7 +20,10 @@ export interface HistoryFinding {
 
 export const historyFindingLimit = 1000;
 const aliasDeletionBackupDirectory = 'alias-deletion-backups';
-const aliasDeletionBackupPattern = /^alias-deletion-([a-f0-9-]{36})\.json$/u;
+const aliasDeletionBackupIdPattern =
+    /^(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-[1-9]\d*)?)$/u;
+const aliasDeletionBackupPattern =
+    /^alias-deletion-(?:[a-f0-9-]{36}|\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-[1-9]\d*)?)\.json$/u;
 const aliasDeletionBackupObjectLimit = 25;
 const aliasDeletionBackupFileLimit = 32;
 const aliasDeletionBackupByteLimit = 1024 * 1024;
@@ -257,6 +261,7 @@ export interface Snapshot {
     report?: Report;
     history: HistoryItem[];
     ignored: string[];
+    scanScope?: ScanScope;
 }
 
 function empty(): Snapshot {
@@ -286,40 +291,130 @@ function isReportHeader(value: unknown): value is Record<string, unknown> {
     );
 }
 
+function isHistoryItem(item: unknown): boolean {
+    return (
+        isReportHeader(item) &&
+        Number.isFinite(item.count) &&
+        (item.findingSummaries === undefined ||
+            (Array.isArray(item.findingSummaries) &&
+                item.findingSummaries.length <= historyFindingLimit &&
+                item.findingSummaries.every(
+                    summary =>
+                        record(summary) &&
+                        typeof summary.key === 'string' &&
+                        /^[a-f0-9]{64}$/u.test(summary.key) &&
+                        typeof summary.sourceId === 'string' &&
+                        summary.sourceId.length <= 128 &&
+                        typeof summary.instanceId === 'string' &&
+                        summary.instanceId.length <= 160 &&
+                        (summary.targetId === undefined ||
+                            (typeof summary.targetId === 'string' && summary.targetId.length <= 256)) &&
+                        ['missing', 'type-conflict', 'invalid'].includes(String(summary.outcome)),
+                ))) &&
+        (item.findingSummariesTruncated === undefined || typeof item.findingSummariesTruncated === 'boolean')
+    );
+}
+
+function decodePersistedScanScope(value: unknown): ScanScope {
+    const candidate = record(value) && value.excludedScripts === undefined ? { ...value, excludedScripts: {} } : value;
+    if (validScanScope(candidate)) {
+        return candidate;
+    }
+    throw new Error(`Unsupported instance data: ${scanScopeValidationError(candidate) ?? 'scanScope'}`);
+}
+
+function normalizeLegacyAuraFindings(snapshot: Snapshot): Snapshot {
+    const { report } = snapshot;
+    if (!report) {
+        return snapshot;
+    }
+
+    const pairs = new Map<string, { read?: Finding; write?: Finding }>();
+    for (const finding of report.findings) {
+        const { usage, location } = finding;
+        if (
+            finding.sourceId !== 'aura' ||
+            finding.kind !== 'aura-widget-datapoint' ||
+            (usage !== 'read' && usage !== 'write') ||
+            typeof location.objectId !== 'string' ||
+            !Array.isArray(location.path)
+        ) {
+            continue;
+        }
+        const identity = JSON.stringify([
+            finding.instanceId,
+            finding.targetId,
+            finding.expected,
+            location.objectId,
+            location.path,
+            finding.outcome,
+            finding.actualType,
+            finding.stale,
+            finding.inactive,
+            finding.uncertain,
+            finding.alternativeIds,
+            finding.invalid,
+        ]);
+        const pair = pairs.get(identity) ?? {};
+        pair[usage] = finding;
+        pairs.set(identity, pair);
+    }
+
+    const replacements = new Map<Finding, Finding | null>();
+    const ignored = new Set(snapshot.ignored);
+    const removedIgnores = new Set<string>();
+    for (const { read, write } of pairs.values()) {
+        if (!read || !write) {
+            continue;
+        }
+        replacements.set(read, { ...read, usage: 'read/write' });
+        replacements.set(write, null);
+        // The surviving read key stays ignored only if neither finding was visible.
+        if (!ignored.has(write.key)) {
+            removedIgnores.add(read.key);
+        }
+        if (write.key !== read.key) {
+            removedIgnores.add(write.key);
+        }
+    }
+    if (!replacements.size) {
+        return snapshot;
+    }
+    const findings = report.findings.flatMap(finding => {
+        const replacement = replacements.get(finding);
+        return replacement === null ? [] : [replacement ?? finding];
+    });
+    return {
+        ...snapshot,
+        report: { ...report, findings },
+        ignored: snapshot.ignored.filter(key => !removedIgnores.has(key)),
+    };
+}
+
 function decode(text: string): Snapshot {
     const value: unknown = JSON.parse(text);
-    if (
-        !record(value) ||
-        value.version !== 1 ||
-        !Array.isArray(value.history) ||
-        value.history.length > historyLimit ||
-        !value.history.every(
-            item =>
-                isReportHeader(item) &&
-                Number.isFinite(item.count) &&
-                (item.findingSummaries === undefined ||
-                    (Array.isArray(item.findingSummaries) &&
-                        item.findingSummaries.length <= historyFindingLimit &&
-                        item.findingSummaries.every(
-                            summary =>
-                                record(summary) &&
-                                typeof summary.key === 'string' &&
-                                /^[a-f0-9]{64}$/u.test(summary.key) &&
-                                typeof summary.sourceId === 'string' &&
-                                summary.sourceId.length <= 128 &&
-                                typeof summary.instanceId === 'string' &&
-                                summary.instanceId.length <= 160 &&
-                                (summary.targetId === undefined ||
-                                    (typeof summary.targetId === 'string' && summary.targetId.length <= 256)) &&
-                                ['missing', 'type-conflict', 'invalid'].includes(String(summary.outcome)),
-                        ))) &&
-                (item.findingSummariesTruncated === undefined || typeof item.findingSummariesTruncated === 'boolean'),
-        ) ||
-        !Array.isArray(value.ignored) ||
-        value.ignored.length > ignoreLimit ||
-        !value.ignored.every(key => typeof key === 'string' && key.length <= 128)
-    ) {
-        throw new Error('Unsupported instance data');
+    if (!record(value)) {
+        throw new Error('Unsupported instance data: root');
+    }
+    if (value.version !== 1) {
+        throw new Error('Unsupported instance data: version');
+    }
+    const history = value.history;
+    if (!Array.isArray(history) || history.length > historyLimit) {
+        throw new Error('Unsupported instance data: history');
+    }
+    const invalidHistoryIndex = history.findIndex(item => !isHistoryItem(item));
+    if (invalidHistoryIndex !== -1) {
+        throw new Error(`Unsupported instance data: history[${invalidHistoryIndex}]`);
+    }
+    const scanScope = value.scanScope === undefined ? undefined : decodePersistedScanScope(value.scanScope);
+    const ignored = value.ignored;
+    if (!Array.isArray(ignored) || ignored.length > ignoreLimit) {
+        throw new Error('Unsupported instance data: ignored');
+    }
+    const invalidIgnoredIndex = ignored.findIndex(key => typeof key !== 'string' || key.length > 128);
+    if (invalidIgnoredIndex !== -1) {
+        throw new Error(`Unsupported instance data: ignored[${invalidIgnoredIndex}]`);
     }
     if (
         value.report !== undefined &&
@@ -342,8 +437,9 @@ function decode(text: string): Snapshot {
     return {
         version: 1,
         ...(value.report === undefined ? {} : { report: value.report as unknown as Report }),
-        history: value.history as HistoryItem[],
-        ignored: value.ignored as string[],
+        history: history as HistoryItem[],
+        ignored: ignored as string[],
+        ...(scanScope === undefined ? {} : { scanScope }),
     };
 }
 
@@ -372,7 +468,7 @@ export class Storage {
         if (!info.isFile() || info.size > maxBytes) {
             throw new Error('Invalid instance data size');
         }
-        this.state = decode(await readFile(this.path, 'utf8'));
+        this.state = normalizeLegacyAuraFindings(decode(await readFile(this.path, 'utf8')));
     }
 
     update(fn: (current: Readonly<Snapshot>) => Snapshot, signal?: AbortSignal): Promise<void> {
@@ -459,10 +555,11 @@ export class Storage {
             throw new Error('Alias backup retention limit reached');
         }
 
-        const backupId = randomUUID();
-        const fileName = `alias-deletion-${backupId}.json`;
-        const filePath = join(directory, fileName);
-        const tempPath = join(directory, `.${fileName}.tmp`);
+        const timestamp = new Date().toISOString().slice(0, 19).replace('T', '_').replaceAll(':', '-');
+        let backupId = timestamp;
+        let fileName = `alias-deletion-${backupId}.json`;
+        let filePath = join(directory, fileName);
+        const tempPath = join(directory, `.alias-deletion-${randomUUID()}.tmp`);
         let finalCreated = false;
         try {
             const handle = await open(tempPath, 'wx', 0o600);
@@ -475,13 +572,36 @@ export class Storage {
             if (!isWindows) {
                 await chmod(tempPath, 0o600);
             }
+            for (let suffix = 0; ; suffix++) {
+                backupId = suffix ? `${timestamp}-${suffix}` : timestamp;
+                fileName = `alias-deletion-${backupId}.json`;
+                filePath = join(directory, fileName);
+                try {
+                    if (isWindows) {
+                        await runWindowsBackupOperation('rename', directory, tempPath, filePath);
+                    } else {
+                        await link(tempPath, filePath);
+                    }
+                    finalCreated = true;
+                    break;
+                } catch (error) {
+                    if (
+                        isWindows
+                            ? await lstat(filePath).then(
+                                  () => true,
+                                  () => false,
+                              )
+                            : (error as NodeJS.ErrnoException).code === 'EEXIST'
+                    ) {
+                        continue;
+                    }
+                    throw error;
+                }
+            }
             if (isWindows) {
-                await runWindowsBackupOperation('rename', directory, tempPath, filePath);
-                finalCreated = true;
                 await runWindowsBackupOperation('verify', directory, undefined, filePath);
             } else {
-                await rename(tempPath, filePath);
-                finalCreated = true;
+                await rm(tempPath);
                 const directoryHandle = await open(directory, 'r');
                 try {
                     await directoryHandle.sync();
@@ -517,7 +637,7 @@ export class Storage {
     }
 
     async readAliasDeletionBackup(backupId: string): Promise<AliasDeletionBackupDownload> {
-        if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(backupId)) {
+        if (!aliasDeletionBackupIdPattern.test(backupId)) {
             throw new Error('Invalid alias backup identifier');
         }
         const fileName = `alias-deletion-${backupId}.json`;

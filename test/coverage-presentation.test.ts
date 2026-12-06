@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     formatCoverageDiagnostic,
+    integrationStatus,
     integrationStatusCounts,
     integrationStatusPillCounts,
 } from '../src-admin/coverage-presentation';
@@ -19,6 +20,32 @@ void test('integration counts exclude uninstalled sources and classify other inc
 
     assert.deepEqual(integrationStatusCounts(sources), { succeeded: 2, failed: 3 });
     assert.deepEqual(integrationStatusCounts([{ coverage: 'not-installed' }]), { succeeded: 0, failed: 0 });
+});
+
+void test('intentional scan-scope exclusions are not reported as failed sources', () => {
+    const sources = [
+        { coverage: 'complete' as const },
+        { coverage: 'partial' as const, diagnostics: [{ code: 'scripts-excluded' }] },
+        { coverage: 'skipped' as const, diagnostics: [{ code: 'instance-excluded' }] },
+        {
+            coverage: 'partial' as const,
+            diagnostics: [{ code: 'scripts-excluded' }, { code: 'script-parse-error' }],
+        },
+        { coverage: 'partial' as const, diagnostics: [{ code: 'script-parse-error' }] },
+        { coverage: 'skipped' as const, diagnostics: [{ code: 'scan-aborted' }] },
+        { coverage: 'not-installed' as const },
+    ];
+
+    assert.deepEqual(sources.map(integrationStatus), [
+        'succeeded',
+        'skipped',
+        'skipped',
+        'failed',
+        'failed',
+        'failed',
+        'failed',
+    ]);
+    assert.deepEqual(integrationStatusCounts(sources), { succeeded: 1, failed: 3 });
 });
 
 void test('integration status pill only shows failed counts when there are failures', () => {

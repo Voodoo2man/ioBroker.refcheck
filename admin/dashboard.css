@@ -91,6 +91,7 @@ button {
 .brand-icon {
     width: 48px;
     height: 48px;
+    object-fit: contain;
 }
 .brand h1 {
     margin: 0;
@@ -470,17 +471,192 @@ button {
     gap: 8px;
     margin: 14px 0;
 }
-.alias-batch-toolbar .alias-batch-selection-action {
+.scope-list {
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+.scope-row {
+    display: grid;
+    grid-template-columns: auto 1em 26px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 8px;
+    padding: 6px 10px;
+}
+.scope-row:not(.scope-instance) {
+    grid-template-columns: 1em 1px 1em 26px minmax(0, 1fr);
+}
+.scope-row:not(.scope-instance).scope-script-leaf {
+    grid-template-columns: 1em 1px 1em minmax(0, 1fr);
+}
+.scope-row:not(.scope-instance)::before {
+    content: '';
+    grid-column: 2;
+    grid-row: 1;
+    align-self: stretch;
+    background: var(--line);
+}
+.scope-row:not(.scope-instance) > input {
+    grid-column: 3;
+    grid-row: 1;
+    z-index: 1;
+}
+.scope-row:not(.scope-instance) > .scope-actions {
+    grid-column: 4;
+}
+.scope-row:not(.scope-instance) > details {
+    grid-column: 1 / 6;
+    grid-template-columns: minmax(0, 1fr);
+}
+.scope-row:not(.scope-instance) summary {
+    grid-column: 1 / -1;
+    grid-template-columns: 1em 1px 1em 26px minmax(0, 1fr);
+}
+.scope-row:not(.scope-instance) .scope-children {
+    grid-column: 1 / -1;
+}
+.scope-row:not(.scope-instance) summary > span,
+.scope-row:not(.scope-instance) > .scope-leaf {
+    grid-column: 5;
+}
+.scope-row:not(.scope-instance).scope-script-leaf > .scope-leaf {
+    grid-column: 4;
+}
+.scope-row > details {
+    display: grid;
+    grid-column: 2 / 5;
+    grid-row: 1 / span 2;
+    grid-template-rows: subgrid;
+    align-self: stretch;
+}
+.scope-instance > details > summary,
+.scope-instance > details > .scope-children {
+    grid-column: 1 / -1;
+}
+.scope-actions {
+    display: inline-flex;
+    grid-column: 3;
+    grid-row: 1;
+    z-index: 1;
+    gap: 2px;
+}
+.scope-action {
+    cursor: pointer;
+    border: 1px solid transparent;
+    border-radius: 50%;
     background: transparent;
-    border-color: transparent;
+    color: inherit;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    font-size: 19px;
+    font-weight: 700;
+    line-height: 1;
+}
+.scope-action:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+}
+.scope-action:focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: 2px;
+}
+.scope-instance + .scope-instance {
+    border-top: 1px solid var(--line);
+}
+.scope-row > input {
+    margin: 0;
+}
+.scope-row summary {
+    display: grid;
+    grid-template-columns: 1em 26px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 8px;
+    min-height: 26px;
+    cursor: pointer;
+    list-style: none;
+    overflow-wrap: anywhere;
+}
+.scope-row summary::-webkit-details-marker {
+    display: none;
+}
+.scope-row summary::before {
+    content: '▸';
+    font-size: 1.8em;
+    line-height: 1;
+    justify-self: center;
+}
+.scope-row details[open] > summary::before {
+    content: '▾';
+}
+.scope-row summary > span {
+    grid-column: 3;
+}
+.scope-row summary:focus-visible,
+.scope-row input:focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: 2px;
+}
+.scope-leaf {
+    grid-column: 4;
+    overflow-wrap: anywhere;
+}
+.scope-children {
+    margin-left: clamp(0px, 2vw, 12px);
+}
+.alias-batch-selection {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+}
+.alias-batch-selection > .muted {
+    margin-right: 4px;
+}
+.alias-wait-dialog {
+    width: min(440px, 100%);
+}
+.alias-wait-dialog progress {
+    width: 100%;
+}
+.alias-batch-review {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    height: 32px;
+    padding: 0 16px;
+}
+.alias-batch-toolbar .alias-batch-selection-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 32px;
+    gap: 4px;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+.alias-batch-selection-action svg {
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
 }
 .alias-batch-toolbar .alias-batch-selection-action:hover {
     filter: none;
     transform: none;
 }
 .alias-batch-toolbar .alias-batch-selection-action:not(:disabled):hover {
-    text-decoration: underline;
-    text-underline-offset: 0.15em;
+    background: var(--line);
 }
 .alias-batch-instruction {
     flex: 1 1 100%;
@@ -736,6 +912,35 @@ button {
     color: var(--amber);
     border: 1px solid color-mix(in srgb, #e59b18 24%, var(--line));
 }
+.alert-disclosure details > summary {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+    font-weight: 700;
+    list-style: none;
+}
+.alert-disclosure details > summary::-webkit-details-marker {
+    display: none;
+}
+.alert-disclosure details > summary::before {
+    content: '';
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    transform: rotate(-45deg);
+}
+.alert-disclosure details[open] > summary::before {
+    transform: rotate(45deg);
+}
+.alert-disclosure details[open] > summary {
+    margin-bottom: 9px;
+}
+.alert-disclosure p {
+    margin: 0;
+}
 .alert.error {
     color: var(--red);
     background: color-mix(in srgb, var(--red) 8%, var(--surface));
@@ -877,10 +1082,19 @@ button {
     text-decoration: underline;
 }
 .target-usage-reference-search {
-    justify-self: start;
     max-width: 100%;
     white-space: normal;
     text-align: left;
+}
+.target-usage-reference-pagination {
+    flex-wrap: wrap;
+}
+.target-usage-reference-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
 }
 .target-usage-dialog-header > .close {
     flex: 0 0 auto;
@@ -1521,3 +1735,10 @@ button {
 
 .alias-batch-items { max-height: 28vh; overflow-y: auto; }
 .alias-batch-item p, .alias-batch-backup p { margin: 4px 0; }
+
+.alias-batch-dialog details summary { cursor: pointer; }
+.alias-batch-dialog code { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+    .alias-batch-dialog { padding: 14px; }
+    .alias-batch-actions .button { flex: 1 1 100%; }
+}

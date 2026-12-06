@@ -121,6 +121,19 @@ void test('reports incomplete results when traversal bounds omit data', () => {
     assert.equal(candidateLimited.complete, false);
 });
 
+void test('collects more than 5,000 matching references within the default candidate budget', () => {
+    const targetId = 'javascript.0.custom-target';
+    const objects = Array.from({ length: 5_001 }, (_, index) => ({
+        _id: `adapter.0.config-${index}`,
+        common: { target: targetId },
+    }));
+
+    const result = findObjectReferences(objects, [targetId]);
+
+    assert.equal(result.candidates.length, 5_001);
+    assert.equal(result.complete, true);
+});
+
 void test('does not inspect script source text as generic object configuration', () => {
     const result = findObjectReferences(
         [

@@ -1,7 +1,9 @@
 import { AdminConnection, isPermissionError } from '@iobroker/socket-client';
+import { branchExcluded, hasMixedBranchState, setBranchExcluded, setBranchState } from './scan-scope-selection';
 import { closeObjectPicker, isObjectPickerOpen, openAdminObjectPicker, openAliasTargetPicker } from './alias-picker';
 import {
     formatCoverageDiagnostic,
+    integrationStatus,
     integrationStatusCounts,
     integrationStatusPillCounts,
 } from './coverage-presentation';
@@ -12,7 +14,10 @@ import {
     enumMemberDetails,
     enumMemberRemovable,
     findingAdminDestination,
+    findingDetailAdminDestination,
     findingId,
+    resolveAuraFrontendUrl,
+    resolveVis2EditorUrl,
     findingSecondaryField,
     opensAdminDestinationInNewTab,
     renderPreservingPageScroll,
@@ -26,19 +31,15 @@ import {
 } from './finding-presentation';
 import {
     targetUsageFamilyDiagnostic,
-    targetUsageFilterMatches,
     targetUsageSourceDiagnostic,
     type TargetUsageFilter,
 } from './target-usage-presentation';
 import {
-    adjustReferenceGraphZoom,
     clampReferenceNodeX,
     formatReferenceGraphSummary,
     REFERENCE_GRAPH_NODE_HEIGHT,
     REFERENCE_GRAPH_NODE_WIDTH,
     REFERENCE_GRAPH_WIDTH,
-    REFERENCE_GRAPH_ZOOM_MAX,
-    REFERENCE_GRAPH_ZOOM_MIN,
     referenceEdgeRoute,
 } from './reference-graph-layout';
 type Coverage = 'complete' | 'partial' | 'not-installed' | 'skipped' | 'error';
@@ -150,6 +151,12 @@ type TargetUsageItem = {
     referenceCount: number;
 };
 type TargetUsageReport = {
+    reportId: string;
+    offset: number;
+    limit: number;
+    total: number;
+    matchedTotal: number;
+    counts: { used: number; notReferenced: number; unknown: number };
     coverage: 'complete' | 'partial';
     sources: { sourceId: string; instanceId: string; coverage: Coverage; diagnostics: string[] }[];
     families: Record<
@@ -160,9 +167,11 @@ type TargetUsageReport = {
     diagnostics: string[];
 };
 type TargetUsageReferencePage = {
+    reportId: string;
     targetId: string;
     offset: number;
     limit: number;
+    maxOffset: number;
     referenceCount: number;
     coverage: 'complete' | 'partial';
     sources: TargetUsageReport['sources'];
@@ -262,6 +271,16 @@ declare global {
 }
 const TEXT: Record<string, Record<string, string>> = {
     en: {
+        scanSettings: 'Scan settings',
+        scanSettingsHelp:
+            'Select instances and JavaScript folders or scripts excluded from reference issue scans. Other checks are unaffected.',
+        excludeInstance: 'Exclude instance',
+        excludeBranch: 'Exclude branch',
+        excludeScript: 'Exclude folder or script',
+        saveScanSettings: 'Save settings',
+        scanSettingsSaved: 'Settings saved',
+        scanSettingsError: 'Could not load or save settings.',
+
         title: 'Reference check',
         subtitle: 'Find and follow broken references across your ioBroker setup.',
         targetUsage: 'Custom data points',
@@ -294,11 +313,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageLoading: 'Checking configuration…',
         targetUsageAwaiting:
             'Run a check to see current objects and the configuration locations where their IDs are found.',
+        targetUsageIncompleteSummary: 'Partial coverage notice',
         targetUsageIncomplete:
-            'Overall coverage is partial. An item without an exact match is shown as “No reference found,” not as confirmed unused. “Unknown” marks a possible reference associated with that specific data point but not resolved. Partial coverage is shown separately, and listed matches may also be incomplete.',
+            'Overall coverage is partial. “Unknown” marks an item that may have an unconfirmed reference. Other items without an exact match show “No reference found”; this does not prove they are unused. Partial coverage is shown separately, and listed matches may also be incomplete.',
         targetUsageUnsupportedTarget: 'Some target IDs cannot be searched in script text.',
         targetUsageDynamicTargetUsage:
-            'Some JavaScript/Blockly IDs are built at runtime (for example, getState(prefix + name)). A targetless dynamic candidate stays unknown because it may point to an ID that cannot be determined; other items without an exact match show “No reference found”.',
+            'Some JavaScript/Blockly IDs are built at runtime (for example, getState(prefix + name)). A targetless dynamic candidate stays unknown because it may point to an ID that cannot be determined.',
         targetUsageSources: 'Source coverage',
         targetUsageStates: 'Review items',
         targetUsageNotReferenced: 'No reference found',
@@ -320,13 +340,11 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'more matches',
         targetUsageReferenceDetails: 'Configuration matches for data point',
         targetUsageReferenceSearch: 'Show in reference search',
-        targetUsageGraphShow: 'Show dependency graph',
-        targetUsageGraphHide: 'Hide dependency graph',
         targetUsageReferenceCount: 'Known configuration matches',
         targetUsageObjectConfiguration: 'Object configuration',
         targetUsageObjectScanIncomplete: 'Object configuration scan is incomplete; some matches may be missing.',
         targetUsageNoReferences: 'No matching IDs were found in the inspected configuration.',
-        targetUsageStateListLimit: 'The state list was limited to 2,000 items; counts include only returned items.',
+        targetUsageStateListLimit: 'The state list was limited to 100,000 items; counts include only returned items.',
         targetUsageManualObjects: 'Manually created custom data points',
         referenceIssuesTab: 'Reference issues',
         findings: 'Findings',
@@ -392,14 +410,18 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Review alias deletion',
         aliasBatchIntro:
             'Only current, active alias findings that can also be deleted from their detail dialog can be selected. Each alias is rechecked before deletion.',
-        aliasBatchSelectVisible: 'Select eligible shown',
+        aliasBatchSelectVisible: 'Select shown eligible aliases',
+        aliasBatchSelectOne: 'Select alias',
         aliasBatchSelectHint:
             'Use the checkboxes beside eligible alias findings to select their Alias objects for deletion review.',
-        aliasBatchSelectAll: 'Select all eligible in filter (all pages)',
+        aliasBatchSelectAll: 'Select up to 25 eligible aliases in the filter',
+        aliasBatchFirst25Selected: 'More than 25 eligible aliases match. The first 25 were selected.',
         aliasBatchClear: 'Clear selection',
         aliasBatchSelected: 'Selected aliases',
         aliasBatchPrepare: 'Review deletion',
+        aliasBatchPreparing: 'Preparing alias deletion…',
         aliasBatchBackupReady: 'Verified private backup is ready',
+        aliasBatchBackupPreview: 'Preview: simulated backup',
         aliasBatchBackupDownload: 'Download backup copy',
         aliasBatchBackupFormat: 'Admin Object Browser JSON import map with complete object definitions.',
         aliasBatchBackupRetention:
@@ -538,12 +560,18 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'If this characteristic should use an ioBroker state, configure its state ID in Yahka. Otherwise, adjust or disable the characteristic instead of entering a placeholder ID.',
         location: 'Location',
+        text2commandGlobalSetting: 'Global setting',
         aliasTarget: 'Alias target',
         openScriptObject: 'Open script object in Admin',
         openScriptsTab: 'Open JavaScript Scripts tab',
         openYahkaSettings: 'Open Yahka settings in Admin',
         openSourceSettings: 'Open source settings in Admin',
         openFindingObject: 'Open finding object in Admin',
+        openVis2Editor: 'Open vis-2 editor',
+        openAuraFrontend: 'Open Aura frontend',
+        auraFrontendUnavailable: 'Could not safely resolve the Aura frontend link from the selected instance.',
+        vis2EditorUnavailable:
+            'Could not resolve a unique web instance for the vis-2 editor. Check the web adapter and host configuration.',
         close: 'Close',
         openFinding: 'Open details',
         loadingMore: 'Loading more…',
@@ -556,6 +584,16 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Unknown',
     },
     de: {
+        scanSettings: 'Scan-Einstellungen',
+        scanSettingsHelp:
+            'Instanzen und JavaScript-Ordner oder Skripte vom Scan auf Referenzprobleme ausschließen. Andere Prüfungen bleiben unverändert.',
+        excludeInstance: 'Instanz ausschließen',
+        excludeBranch: 'Zweig ausschließen',
+        excludeScript: 'Ordner oder Skript ausschließen',
+        saveScanSettings: 'Einstellungen speichern',
+        scanSettingsSaved: 'Einstellungen gespeichert',
+        scanSettingsError: 'Einstellungen konnten nicht geladen oder gespeichert werden.',
+
         title: 'Referenzprüfung',
         subtitle: 'Finde und verfolge fehlerhafte Referenzen in deinem ioBroker-System.',
         targetUsage: 'Custom Datenpunkte',
@@ -588,11 +626,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageCheck: 'Referenzen prüfen',
         targetUsageLoading: 'Referenzen werden geprüft…',
         targetUsageAwaiting: 'Starte eine Prüfung, um aktuelle Objekte und Fundorte der Referenzen anzuzeigen.',
+        targetUsageIncompleteSummary: 'Hinweis zur Teilabdeckung',
         targetUsageIncomplete:
-            'Die Gesamtabdeckung ist teilweise. Ohne exakten Treffer wird „Keine Referenz/Verbindung gefunden“ angezeigt, nicht „bestätigt unbenutzt“. „Unbekannt“ kennzeichnet eine diesem Datenpunkt zugeordnete, aber nicht verifizierte mögliche Referenz. Die Teilabdeckung wird separat angezeigt; auch angezeigte Treffer können unvollständig sein.',
+            'Die Gesamtabdeckung ist teilweise. „Unbekannt“ kennzeichnet einen möglichen, nicht bestätigten Treffer. Andere Einträge ohne exakten Treffer werden als „Keine Referenz/Verbindung gefunden“ angezeigt; das bestätigt keine Nichtnutzung. Die Teilabdeckung wird separat angezeigt; auch angezeigte Treffer können unvollständig sein.',
         targetUsageUnsupportedTarget: 'Einige Ziel-IDs können im Skripttext nicht gesucht werden.',
         targetUsageDynamicTargetUsage:
-            'Einige JavaScript-/Blockly-Ziel-IDs werden zur Laufzeit zusammengesetzt (z. B. getState(prefix + name)). Eine dynamische Referenz ohne konkretes Ziel bleibt unbekannt, weil die tatsächliche ID nicht ermittelt werden kann; bei anderen Datenpunkten ohne exakten Treffer wird „Keine Referenz/Verbindung gefunden“ angezeigt.',
+            'Einige JavaScript-/Blockly-Ziel-IDs werden zur Laufzeit zusammengesetzt (z. B. getState(prefix + name)). Eine dynamische Referenz ohne konkretes Ziel bleibt unbekannt, weil die tatsächliche ID nicht ermittelt werden kann.',
         targetUsageSources: 'Quellenabdeckung',
         targetUsageStates: 'Prüffälle',
         targetUsageNotReferenced: 'Keine Referenz/Verbindung gefunden',
@@ -614,15 +653,13 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'weitere Referenzen',
         targetUsageReferenceDetails: 'Referenzen für Datenpunkt',
         targetUsageReferenceSearch: 'In Referenzsuche anzeigen',
-        targetUsageGraphShow: 'Abhängigkeitsdiagramm anzeigen',
-        targetUsageGraphHide: 'Abhängigkeitsdiagramm ausblenden',
         targetUsageReferenceCount: 'Bekannte Anzahl der Referenzen',
         targetUsageObjectConfiguration: 'Objektkonfiguration',
         targetUsageObjectScanIncomplete:
             'Die Prüfung der Objektkonfiguration ist unvollständig; einige Treffer können fehlen.',
         targetUsageNoReferences: 'In den geprüften Quellen wurden keine Referenzen gefunden.',
         targetUsageStateListLimit:
-            'Die Objektliste wurde auf 2.000 Einträge begrenzt; die Zählung umfasst nur zurückgegebene Einträge.',
+            'Die Objektliste wurde auf 100.000 Einträge begrenzt; die Zählung umfasst nur zurückgegebene Einträge.',
         targetUsageManualObjects: 'Manuell erzeugte Custom-Datenpunkte',
         referenceIssuesTab: 'Referenzprobleme',
         findings: 'Befunde',
@@ -691,14 +728,19 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Alias-Löschung prüfen',
         aliasBatchIntro:
             'Ausgewählt werden nur aktuelle, aktive Alias-Befunde, die auch im Detaildialog einzeln gelöscht werden können. Jedes Alias wird vor dem Löschen erneut geprüft.',
-        aliasBatchSelectVisible: 'Angezeigte geeignete auswählen',
+        aliasBatchSelectVisible: 'Angezeigte geeignete Aliase auswählen',
+        aliasBatchSelectOne: 'Alias auswählen',
         aliasBatchSelectHint:
             'Verwenden Sie die Kontrollkästchen neben geeigneten Alias-Befunden, um die zugehörigen Alias-Objekte zur Löschprüfung auszuwählen.',
-        aliasBatchSelectAll: 'Alle geeigneten im Filter auswählen (alle Seiten)',
+        aliasBatchSelectAll: 'Bis zu 25 geeignete Aliase im Filter auswählen',
+        aliasBatchFirst25Selected:
+            'Mehr als 25 geeignete Aliase entsprechen dem Filter. Die ersten 25 wurden ausgewählt.',
         aliasBatchClear: 'Auswahl aufheben',
         aliasBatchSelected: 'Ausgewählte Aliase',
-        aliasBatchPrepare: 'Löschung prüfen',
+        aliasBatchPrepare: 'Objekt/e löschen',
+        aliasBatchPreparing: 'Alias-Löschung wird vorbereitet…',
         aliasBatchBackupReady: 'Verifiziertes privates Backup ist bereit',
+        aliasBatchBackupPreview: 'Vorschau: simuliertes Backup',
         aliasBatchBackupDownload: 'Backup-Kopie herunterladen',
         aliasBatchBackupFormat: 'JSON-Importformat des Admin-Objektbrowsers mit vollständigen Objektdefinitionen.',
         aliasBatchBackupRetention:
@@ -846,12 +888,18 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Soll dieses Merkmal einen ioBroker-Datenpunkt verwenden, konfiguriere dessen ID in Yahka. Andernfalls passe das Merkmal an oder deaktiviere es, statt eine Platzhalter-ID einzutragen.',
         location: 'Fundort',
+        text2commandGlobalSetting: 'Globale Einstellung',
         aliasTarget: 'Alias-Ziel',
         openScriptObject: 'Skriptobjekt in Admin öffnen',
         openScriptsTab: 'JavaScript-Skripte in Admin öffnen',
         openYahkaSettings: 'Yahka-Einstellungen in Admin öffnen',
         openSourceSettings: 'Quelleneinstellungen in Admin öffnen',
         openFindingObject: 'Objekte in Admin öffnen',
+        openVis2Editor: 'vis-2-Editor öffnen',
+        openAuraFrontend: 'Aura-Frontend öffnen',
+        auraFrontendUnavailable: 'Der Aura-Frontend-Link der ausgewählten Instanz ließ sich nicht sicher auflösen.',
+        vis2EditorUnavailable:
+            'Der Editor-Link ließ sich nicht eindeutig auflösen. Prüfe die Web- und Host-Konfiguration.',
         close: 'Schließen',
         openFinding: 'Details öffnen',
         loadingMore: 'Weitere werden geladen…',
@@ -864,6 +912,16 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Unbekannt',
     },
     ru: {
+        scanSettings: 'Настройки сканирования',
+        scanSettingsHelp:
+            'Исключите экземпляры и папки или скрипты JavaScript из поиска проблем. Другие проверки не изменятся.',
+        excludeInstance: 'Исключить экземпляр',
+        excludeBranch: 'Исключить ветвь',
+        excludeScript: 'Исключить папку или скрипт',
+        saveScanSettings: 'Сохранить настройки',
+        scanSettingsSaved: 'Настройки сохранены',
+        scanSettingsError: 'Не удалось загрузить или сохранить настройки.',
+
         title: 'Проверка ссылок',
         subtitle: 'Найдите и отслеживайте повреждённые ссылки в вашей системе ioBroker.',
         targetUsage: 'Пользовательские точки данных',
@@ -896,11 +954,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageCheck: 'Проверить ссылки',
         targetUsageLoading: 'Проверка ссылок…',
         targetUsageAwaiting: 'Запустите проверку, чтобы увидеть текущие объекты и места ссылок.',
+        targetUsageIncompleteSummary: 'Уведомление о частичном покрытии',
         targetUsageIncomplete:
-            'Общее покрытие частичное. Для элемента без точного совпадения отображается «Ссылка не найдена», а не подтверждённое отсутствие использования. Статус «Неизвестно» обозначает возможную ссылку, относящуюся к этому объекту, которую не удалось проверить. Частичное покрытие показано отдельно; список найденных ссылок тоже может быть неполным.',
+            'Общее покрытие частичное. Статус «Неизвестно» означает возможную неподтверждённую ссылку. Для других элементов без точного совпадения отображается «Ссылка не найдена»; это не доказывает, что они не используются. Частичное покрытие показано отдельно; список найденных ссылок тоже может быть неполным.',
         targetUsageUnsupportedTarget: 'Некоторые ID нельзя найти в тексте скрипта.',
         targetUsageDynamicTargetUsage:
-            'Некоторые ID JavaScript/Blockly формируются во время выполнения (например, getState(prefix + name)). Динамический кандидат без конкретной цели остаётся неизвестным, поскольку фактический ID определить нельзя; для остальных элементов без точного совпадения отображается «Ссылка не найдена».',
+            'Некоторые ID JavaScript/Blockly формируются во время выполнения (например, getState(prefix + name)). Динамический кандидат без конкретной цели остаётся неизвестным, поскольку фактический ID определить нельзя.',
         targetUsageSources: 'Покрытие источников',
         targetUsageStates: 'Объекты состояний',
         targetUsageNotReferenced: 'Ссылка не найдена',
@@ -922,15 +981,13 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'других ссылок',
         targetUsageReferenceDetails: 'Ссылки на точку данных',
         targetUsageReferenceSearch: 'Показать в поиске ссылок',
-        targetUsageGraphShow: 'Показать граф зависимостей',
-        targetUsageGraphHide: 'Скрыть граф зависимостей',
         targetUsageReferenceCount: 'Количество найденных ссылок',
         targetUsageObjectConfiguration: 'Конфигурация объектов',
         targetUsageObjectScanIncomplete:
             'Проверка конфигурации объектов не завершена; некоторые совпадения могут отсутствовать.',
         targetUsageNoReferences: 'В проверенных источниках ссылки не найдены.',
         targetUsageStateListLimit:
-            'Список состояний ограничен 2 000 элементами; подсчёты включают только возвращённые элементы.',
+            'Список состояний ограничен 100 000 элементами; подсчёты включают только возвращённые элементы.',
         targetUsageManualObjects: 'Вручную созданные пользовательские точки данных',
         referenceIssuesTab: 'Проблемы со ссылками',
         findings: 'Результаты',
@@ -997,14 +1054,18 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Проверка удаления псевдонимов',
         aliasBatchIntro:
             'Можно выбрать только актуальные активные результаты для псевдонимов, которые также можно удалить из окна подробностей. Перед удалением каждый псевдоним проверяется повторно.',
-        aliasBatchSelectVisible: 'Выбрать подходящие видимые',
+        aliasBatchSelectVisible: 'Выбрать показанные подходящие алиасы',
+        aliasBatchSelectOne: 'Выбрать алиас',
         aliasBatchSelectHint:
             'Используйте флажки рядом с подходящими результатами по псевдонимам, чтобы выбрать соответствующие объекты Alias для проверки перед удалением.',
-        aliasBatchSelectAll: 'Выбрать все подходящие в фильтре (все страницы)',
+        aliasBatchSelectAll: 'Выбрать до 25 подходящих алиасов по фильтру',
+        aliasBatchFirst25Selected: 'Найдено более 25 подходящих алиасов. Выбраны первые 25.',
         aliasBatchClear: 'Сбросить выбор',
         aliasBatchSelected: 'Выбрано псевдонимов',
         aliasBatchPrepare: 'Проверить удаление',
+        aliasBatchPreparing: 'Подготовка удаления алиасов…',
         aliasBatchBackupReady: 'Проверенная приватная резервная копия готова',
+        aliasBatchBackupPreview: 'Предпросмотр: имитация резервной копии',
         aliasBatchBackupDownload: 'Скачать копию резервной копии',
         aliasBatchBackupFormat: 'Формат импорта JSON из браузера объектов Admin с полными определениями объектов.',
         aliasBatchBackupRetention:
@@ -1146,12 +1207,18 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Если для этой характеристики нужно состояние ioBroker, настройте его ID в Yahka. Иначе измените или отключите характеристику, а не задавайте фиктивный ID.',
         location: 'Расположение',
+        text2commandGlobalSetting: 'Глобальная настройка',
         aliasTarget: 'Цель псевдонима',
         openScriptObject: 'Открыть объект скрипта в Admin',
         openScriptsTab: 'Открыть вкладку скриптов JavaScript в Admin',
         openYahkaSettings: 'Открыть настройки Yahka в Admin',
         openSourceSettings: 'Открыть настройки источника в Admin',
         openFindingObject: 'Открыть объект с проблемой в Admin',
+        openVis2Editor: 'Открыть редактор vis-2',
+        openAuraFrontend: 'Открыть фронтенд Aura',
+        auraFrontendUnavailable: 'Не удалось безопасно определить ссылку на фронтенд Aura выбранного экземпляра.',
+        vis2EditorUnavailable:
+            'Не удалось однозначно определить веб-экземпляр для редактора vis-2. Проверьте конфигурацию веб-адаптера и хоста.',
         close: 'Закрыть',
         openFinding: 'Открыть подробности',
         loadingMore: 'Загрузка…',
@@ -1164,6 +1231,16 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Неизвестно',
     },
     pt: {
+        scanSettings: 'Configurações de análise',
+        scanSettingsHelp:
+            'Exclua instâncias e pastas ou scripts JavaScript da análise de problemas. Outras verificações não são afetadas.',
+        excludeInstance: 'Excluir instância',
+        excludeBranch: 'Excluir ramo',
+        excludeScript: 'Excluir pasta ou script',
+        saveScanSettings: 'Salvar configurações',
+        scanSettingsSaved: 'Configurações salvas',
+        scanSettingsError: 'Não foi possível carregar ou salvar as configurações.',
+
         title: 'Verificação de referências',
         subtitle: 'Encontre e acompanhe referências quebradas em todo o seu sistema ioBroker.',
         targetUsage: 'Pontos de dados personalizados',
@@ -1196,11 +1273,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageCheck: 'Verificar referências',
         targetUsageLoading: 'A verificar referências…',
         targetUsageAwaiting: 'Execute uma verificação para ver os objetos atuais e a localização das referências.',
+        targetUsageIncompleteSummary: 'Aviso de cobertura parcial',
         targetUsageIncomplete:
-            'A cobertura geral é parcial. Sem correspondência exata, o item é mostrado como “Nenhuma referência encontrada”, não como confirmado sem uso. “Desconhecido” indica uma possível referência associada a este ponto de dados, mas não verificada. A cobertura parcial é mostrada separadamente; as referências listadas também podem estar incompletas.',
+            'A cobertura geral é parcial. “Desconhecido” indica uma possível referência não confirmada. Os demais itens sem correspondência exata são mostrados como “Nenhuma referência encontrada”; isso não prova que estejam sem uso. A cobertura parcial é mostrada separadamente; as referências listadas também podem estar incompletas.',
         targetUsageUnsupportedTarget: 'Alguns IDs não podem ser pesquisados no texto do script.',
         targetUsageDynamicTargetUsage:
-            'Alguns IDs JavaScript/Blockly são construídos durante a execução (por exemplo, getState(prefix + name)). Um candidato dinâmico sem destino concreto permanece desconhecido, pois o ID real não pode ser determinado; para os outros itens sem correspondência exata, aparece “Nenhuma referência encontrada”.',
+            'Alguns IDs JavaScript/Blockly são construídos durante a execução (por exemplo, getState(prefix + name)). Um candidato dinâmico sem destino concreto permanece desconhecido, pois o ID real não pode ser determinado.',
         targetUsageSources: 'Cobertura das fontes',
         targetUsageStates: 'Estados',
         targetUsageNotReferenced: 'Nenhuma referência encontrada',
@@ -1222,15 +1300,13 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'mais referências',
         targetUsageReferenceDetails: 'Referências do ponto de dados',
         targetUsageReferenceSearch: 'Mostrar na pesquisa de referências',
-        targetUsageGraphShow: 'Mostrar gráfico de dependências',
-        targetUsageGraphHide: 'Ocultar gráfico de dependências',
         targetUsageReferenceCount: 'Número de referências encontradas',
         targetUsageObjectConfiguration: 'Configuração de objetos',
         targetUsageObjectScanIncomplete:
             'A verificação da configuração dos objetos está incompleta; podem faltar correspondências.',
         targetUsageNoReferences: 'Não foram encontradas referências nas fontes verificadas.',
         targetUsageStateListLimit:
-            'A lista de estados foi limitada a 2.000 itens; as contagens incluem apenas os itens devolvidos.',
+            'A lista de estados foi limitada a 100.000 itens; as contagens incluem apenas os itens devolvidos.',
         targetUsageManualObjects: 'Pontos de dados personalizados criados manualmente',
         referenceIssuesTab: 'Problemas de referência',
         findings: 'Resultados',
@@ -1298,14 +1374,19 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Rever eliminação de aliases',
         aliasBatchIntro:
             'Só podem ser selecionados resultados atuais e ativos de aliases que também possam ser eliminados individualmente nos detalhes. Cada alias será verificado novamente antes da eliminação.',
-        aliasBatchSelectVisible: 'Selecionar elegíveis visíveis',
+        aliasBatchSelectVisible: 'Selecionar aliases elegíveis exibidos',
+        aliasBatchSelectOne: 'Selecionar alias',
         aliasBatchSelectHint:
             'Use as caixas ao lado dos resultados elegíveis de aliases para selecionar os objetos Alias correspondentes para revisão da exclusão.',
-        aliasBatchSelectAll: 'Selecionar todos os elegíveis no filtro (todas as páginas)',
+        aliasBatchSelectAll: 'Selecionar até 25 aliases elegíveis no filtro',
+        aliasBatchFirst25Selected:
+            'Mais de 25 aliases elegíveis correspondem ao filtro. Os primeiros 25 foram selecionados.',
         aliasBatchClear: 'Limpar seleção',
         aliasBatchSelected: 'Aliases selecionados',
         aliasBatchPrepare: 'Rever eliminação',
+        aliasBatchPreparing: 'A preparar eliminação de aliases…',
         aliasBatchBackupReady: 'Cópia de segurança privada verificada pronta',
+        aliasBatchBackupPreview: 'Pré-visualização: cópia de segurança simulada',
         aliasBatchBackupDownload: 'Transferir cópia de segurança',
         aliasBatchBackupFormat:
             'Formato de importação JSON do navegador de objetos do Admin, com definições completas dos objetos.',
@@ -1450,12 +1531,19 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Se esta característica deve utilizar um estado ioBroker, configure o respetivo ID no Yahka. Caso contrário, ajuste ou desative a característica em vez de introduzir um ID fictício.',
         location: 'Localização',
+        text2commandGlobalSetting: 'Configuração global',
         aliasTarget: 'Destino do alias',
         openScriptObject: 'Abrir objeto do script no Admin',
         openScriptsTab: 'Abrir a aba de scripts JavaScript no Admin',
         openYahkaSettings: 'Abrir configurações do Yahka no Admin',
         openSourceSettings: 'Abrir configurações da origem no Admin',
         openFindingObject: 'Abrir o objeto do problema no Admin',
+        openVis2Editor: 'Abrir o editor vis-2',
+        openAuraFrontend: 'Abrir o frontend do Aura',
+        auraFrontendUnavailable:
+            'Não foi possível resolver com segurança o link do frontend da instância Aura selecionada.',
+        vis2EditorUnavailable:
+            'Não foi possível determinar uma instância web única para o editor vis-2. Verifique a configuração do adaptador web e do host.',
         close: 'Fechar',
         openFinding: 'Abrir detalhes',
         loadingMore: 'A carregar mais…',
@@ -1469,6 +1557,16 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Desconhecido',
     },
     nl: {
+        scanSettings: 'Scaninstellingen',
+        scanSettingsHelp:
+            'Sluit instanties en JavaScript-mappen of scripts uit van de probleemanalyse. Andere controles blijven ongewijzigd.',
+        excludeInstance: 'Instantie uitsluiten',
+        excludeBranch: 'Tak uitsluiten',
+        excludeScript: 'Map of script uitsluiten',
+        saveScanSettings: 'Instellingen opslaan',
+        scanSettingsSaved: 'Instellingen opgeslagen',
+        scanSettingsError: 'Instellingen konden niet worden geladen of opgeslagen.',
+
         title: 'Referentiecontrole',
         subtitle: 'Vind en volg defecte verwijzingen in uw ioBroker-systeem.',
         targetUsage: 'Aangepaste gegevenspunten',
@@ -1501,11 +1599,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageCheck: 'Referenties controleren',
         targetUsageLoading: 'Referenties controleren…',
         targetUsageAwaiting: 'Start een controle om de huidige objecten en locaties van verwijzingen te bekijken.',
+        targetUsageIncompleteSummary: 'Melding over gedeeltelijke dekking',
         targetUsageIncomplete:
-            'De totale dekking is gedeeltelijk. Zonder exacte overeenkomst wordt “Geen verwijzing gevonden” getoond, niet bevestigd ongebruikt. “Onbekend” duidt op een mogelijke verwijzing naar dit datapunt die niet kon worden bevestigd. Gedeeltelijke dekking wordt apart getoond; ook de getoonde verwijzingen kunnen onvolledig zijn.',
+            'De totale dekking is gedeeltelijk. “Onbekend” duidt op een mogelijke, niet bevestigde verwijzing. Andere items zonder exacte overeenkomst worden getoond als “Geen verwijzing gevonden”; dit bewijst niet dat ze ongebruikt zijn. Gedeeltelijke dekking wordt apart getoond; ook de getoonde verwijzingen kunnen onvolledig zijn.',
         targetUsageUnsupportedTarget: 'Sommige doel-ID’s kunnen niet in scripttekst worden gezocht.',
         targetUsageDynamicTargetUsage:
-            'Sommige JavaScript-/Blockly-ID’s worden tijdens runtime samengesteld (bijvoorbeeld getState(prefix + name)). Een dynamische kandidaat zonder concreet doel blijft onbekend omdat de werkelijke ID niet kan worden bepaald; bij andere items zonder exacte overeenkomst wordt “Geen verwijzing gevonden” getoond.',
+            'Sommige JavaScript-/Blockly-ID’s worden tijdens runtime samengesteld (bijvoorbeeld getState(prefix + name)). Een dynamische kandidaat zonder concreet doel blijft onbekend omdat de werkelijke ID niet kan worden bepaald.',
         targetUsageSources: 'Brondekking',
         targetUsageStates: 'Statusobjecten',
         targetUsageNotReferenced: 'Geen verwijzing gevonden',
@@ -1527,15 +1626,13 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'meer verwijzingen',
         targetUsageReferenceDetails: 'Verwijzingen naar gegevenspunt',
         targetUsageReferenceSearch: 'Tonen in referentiezoekopdracht',
-        targetUsageGraphShow: 'Afhankelijkheidsgrafiek tonen',
-        targetUsageGraphHide: 'Afhankelijkheidsgrafiek verbergen',
         targetUsageReferenceCount: 'Aantal gevonden verwijzingen',
         targetUsageObjectConfiguration: 'Objectconfiguratie',
         targetUsageObjectScanIncomplete:
             'De controle van objectconfiguratie is onvolledig; sommige treffers kunnen ontbreken.',
         targetUsageNoReferences: 'Er zijn geen verwijzingen gevonden in de gecontroleerde bronnen.',
         targetUsageStateListLimit:
-            'De lijst met statusobjecten is beperkt tot 2.000 items; de telling omvat alleen geretourneerde items.',
+            'De lijst met statusobjecten is beperkt tot 100.000 items; de telling omvat alleen geretourneerde items.',
         targetUsageManualObjects: 'Handmatig aangemaakte aangepaste gegevenspunten',
         referenceIssuesTab: 'Referentieproblemen',
         findings: 'Bevindingen',
@@ -1605,14 +1702,19 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Verwijdering van aliassen controleren',
         aliasBatchIntro:
             'Alleen actuele, actieve aliasbevindingen die ook afzonderlijk in de detailweergave kunnen worden verwijderd, kunnen worden geselecteerd. Elke alias wordt voor verwijdering opnieuw gecontroleerd.',
-        aliasBatchSelectVisible: 'Zichtbare geschikte selecteren',
+        aliasBatchSelectVisible: 'Getoonde geschikte aliassen selecteren',
+        aliasBatchSelectOne: 'Alias selecteren',
         aliasBatchSelectHint:
             'Gebruik de selectievakjes naast geschikte aliasbevindingen om de bijbehorende Alias-objecten te selecteren voor verwijderingscontrole.',
-        aliasBatchSelectAll: 'Alle geschikte in filter selecteren (alle pagina’s)',
+        aliasBatchSelectAll: 'Maximaal 25 geschikte aliassen in het filter selecteren',
+        aliasBatchFirst25Selected:
+            'Meer dan 25 geschikte aliassen voldoen aan het filter. De eerste 25 zijn geselecteerd.',
         aliasBatchClear: 'Selectie wissen',
         aliasBatchSelected: 'Geselecteerde aliassen',
         aliasBatchPrepare: 'Verwijdering controleren',
+        aliasBatchPreparing: 'Aliasverwijdering voorbereiden…',
         aliasBatchBackupReady: 'Geverifieerde privéback-up is gereed',
+        aliasBatchBackupPreview: 'Voorbeeld: gesimuleerde back-up',
         aliasBatchBackupDownload: 'Back-upkopie downloaden',
         aliasBatchBackupFormat: 'JSON-importformaat voor de Admin-objectbrowser met volledige objectdefinities.',
         aliasBatchBackupRetention:
@@ -1756,12 +1858,18 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Stel het toestand-ID in Yahka in als deze eigenschap een ioBroker-toestand moet gebruiken. Pas de eigenschap anders aan of schakel haar uit in plaats van een plaatsaanduiding in te voeren.',
         location: 'Locatie',
+        text2commandGlobalSetting: 'Algemene instelling',
         aliasTarget: 'Aliasdoel',
         openScriptObject: 'Scriptobject openen in Admin',
         openScriptsTab: 'JavaScript-scripttab openen in Admin',
         openYahkaSettings: 'Yahka-instellingen openen in Admin',
         openSourceSettings: 'Broninstellingen openen in Admin',
         openFindingObject: 'Object met probleem openen in Admin',
+        openVis2Editor: 'vis-2-editor openen',
+        openAuraFrontend: 'Aura-frontend openen',
+        auraFrontendUnavailable: 'De Aura-frontendlink van de geselecteerde instantie kon niet veilig worden opgelost.',
+        vis2EditorUnavailable:
+            'Er kon geen unieke webinstantie voor de vis-2-editor worden bepaald. Controleer de webadapter- en hostconfiguratie.',
         close: 'Sluiten',
         openFinding: 'Details openen',
         loadingMore: 'Meer laden…',
@@ -1775,6 +1883,16 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Onbekend',
     },
     fr: {
+        scanSettings: 'Paramètres du scan',
+        scanSettingsHelp:
+            'Exclure des instances et des dossiers ou scripts JavaScript du scan des problèmes. Les autres contrôles ne sont pas modifiés.',
+        excludeInstance: 'Exclure l’instance',
+        excludeBranch: 'Exclure la branche',
+        excludeScript: 'Exclure le dossier ou script',
+        saveScanSettings: 'Enregistrer',
+        scanSettingsSaved: 'Paramètres enregistrés',
+        scanSettingsError: 'Impossible de charger ou enregistrer les paramètres.',
+
         title: 'Vérification des références',
         subtitle: 'Repérez et suivez les références rompues dans votre installation ioBroker.',
         targetUsage: 'Points de données personnalisés',
@@ -1808,11 +1926,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageLoading: 'Vérification des références…',
         targetUsageAwaiting:
             'Lancez une vérification pour afficher les objets actuels et les emplacements des références.',
+        targetUsageIncompleteSummary: 'Avis de couverture partielle',
         targetUsageIncomplete:
-            'La couverture globale est partielle. Sans correspondance exacte, l’élément est affiché comme « Aucune référence trouvée », et non comme confirmé inutilisé. « Inconnu » indique une référence possible associée à ce point de données, mais non vérifiée. La couverture partielle est indiquée séparément ; les correspondances affichées peuvent aussi être incomplètes.',
+            'La couverture globale est partielle. « Inconnu » indique une référence possible mais non confirmée. Les autres éléments sans correspondance exacte affichent « Aucune référence trouvée » ; cela ne prouve pas qu’ils sont inutilisés. La couverture partielle est indiquée séparément ; les correspondances affichées peuvent aussi être incomplètes.',
         targetUsageUnsupportedTarget: 'Certains identifiants ne peuvent pas être recherchés dans le texte du script.',
         targetUsageDynamicTargetUsage:
-            'Certaines cibles JavaScript/Blockly sont construites à l’exécution (par exemple getState(prefix + name)). Un candidat dynamique sans cible concrète reste inconnu, car son ID réel ne peut pas être déterminé ; les autres éléments sans correspondance exacte affichent « Aucune référence trouvée ».',
+            'Certaines cibles JavaScript/Blockly sont construites à l’exécution (par exemple getState(prefix + name)). Un candidat dynamique sans cible concrète reste inconnu, car son ID réel ne peut pas être déterminé.',
         targetUsageSources: 'Couverture des sources',
         targetUsageStates: 'Objets d’état',
         targetUsageNotReferenced: 'Aucune référence trouvée',
@@ -1834,15 +1953,13 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'autres références',
         targetUsageReferenceDetails: 'Références du point de données',
         targetUsageReferenceSearch: 'Afficher dans la recherche de références',
-        targetUsageGraphShow: 'Afficher le graphe des dépendances',
-        targetUsageGraphHide: 'Masquer le graphe des dépendances',
         targetUsageReferenceCount: 'Nombre de références trouvées',
         targetUsageObjectConfiguration: 'Configuration d’objet',
         targetUsageObjectScanIncomplete:
             'La vérification de la configuration des objets est incomplète ; certaines correspondances peuvent manquer.',
         targetUsageNoReferences: 'Aucune référence n’a été trouvée dans les sources vérifiées.',
         targetUsageStateListLimit:
-            'La liste des états a été limitée à 2 000 éléments ; les décomptes ne portent que sur les éléments renvoyés.',
+            'La liste des états a été limitée à 100 000 éléments ; les décomptes ne portent que sur les éléments renvoyés.',
         targetUsageManualObjects: 'Points de données personnalisés créés manuellement',
         referenceIssuesTab: 'Problèmes de référence',
         findings: 'Résultats',
@@ -1911,14 +2028,19 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Vérifier la suppression des alias',
         aliasBatchIntro:
             'Seuls les constats d’alias actuels et actifs pouvant aussi être supprimés individuellement dans leurs détails peuvent être sélectionnés. Chaque alias est vérifié à nouveau avant sa suppression.',
-        aliasBatchSelectVisible: 'Sélectionner les éléments visibles admissibles',
+        aliasBatchSelectVisible: 'Sélectionner les alias admissibles affichés',
+        aliasBatchSelectOne: 'Sélectionner l’alias',
         aliasBatchSelectHint:
             'Utilisez les cases à côté des constats d’alias admissibles pour sélectionner les objets Alias correspondants à examiner avant suppression.',
-        aliasBatchSelectAll: 'Sélectionner tous les éléments admissibles du filtre (toutes les pages)',
+        aliasBatchSelectAll: 'Sélectionner jusqu’à 25 alias admissibles du filtre',
+        aliasBatchFirst25Selected:
+            'Plus de 25 alias admissibles correspondent au filtre. Les 25 premiers ont été sélectionnés.',
         aliasBatchClear: 'Effacer la sélection',
         aliasBatchSelected: 'Alias sélectionnés',
         aliasBatchPrepare: 'Vérifier la suppression',
+        aliasBatchPreparing: 'Préparation de la suppression des alias…',
         aliasBatchBackupReady: 'Sauvegarde privée vérifiée prête',
+        aliasBatchBackupPreview: 'Aperçu : sauvegarde simulée',
         aliasBatchBackupDownload: 'Télécharger une copie de sauvegarde',
         aliasBatchBackupFormat: 'Format JSON d’importation de l’explorateur d’objets Admin avec définitions complètes.',
         aliasBatchBackupRetention:
@@ -2061,12 +2183,19 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Si cette caractéristique doit utiliser un état ioBroker, configurez son ID dans Yahka. Sinon, ajustez ou désactivez la caractéristique au lieu de saisir un ID factice.',
         location: 'Emplacement',
+        text2commandGlobalSetting: 'Paramètre global',
         aliasTarget: 'Cible de l’alias',
         openScriptObject: 'Ouvrir l’objet script dans Admin',
         openScriptsTab: 'Ouvrir l’onglet des scripts JavaScript dans Admin',
         openYahkaSettings: 'Ouvrir les paramètres Yahka dans Admin',
         openSourceSettings: 'Ouvrir les paramètres de la source dans Admin',
         openFindingObject: 'Ouvrir l’objet concerné dans Admin',
+        openVis2Editor: 'Ouvrir l’éditeur vis-2',
+        openAuraFrontend: 'Ouvrir le frontend Aura',
+        auraFrontendUnavailable:
+            'Impossible de résoudre en toute sécurité le lien du frontend de l’instance Aura sélectionnée.',
+        vis2EditorUnavailable:
+            'Impossible de déterminer une instance web unique pour l’éditeur vis-2. Vérifiez la configuration de l’adaptateur web et de l’hôte.',
         close: 'Fermer',
         openFinding: 'Ouvrir les détails',
         loadingMore: 'Chargement…',
@@ -2080,6 +2209,16 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Inconnu',
     },
     it: {
+        scanSettings: 'Impostazioni scansione',
+        scanSettingsHelp:
+            'Escludi istanze e cartelle o script JavaScript dalla ricerca dei problemi. Gli altri controlli non cambiano.',
+        excludeInstance: 'Escludi istanza',
+        excludeBranch: 'Escludi ramo',
+        excludeScript: 'Escludi cartella o script',
+        saveScanSettings: 'Salva impostazioni',
+        scanSettingsSaved: 'Impostazioni salvate',
+        scanSettingsError: 'Impossibile caricare o salvare le impostazioni.',
+
         title: 'Controllo dei riferimenti',
         subtitle: 'Trova e segui i riferimenti interrotti nel tuo sistema ioBroker.',
         targetUsage: 'Punti dati personalizzati',
@@ -2111,11 +2250,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageCheck: 'Verifica i riferimenti',
         targetUsageLoading: 'Verifica dei riferimenti…',
         targetUsageAwaiting: 'Avvia una verifica per vedere gli oggetti correnti e le posizioni dei riferimenti.',
+        targetUsageIncompleteSummary: 'Avviso di copertura parziale',
         targetUsageIncomplete:
-            'La copertura complessiva è parziale. Senza una corrispondenza esatta, l’elemento è mostrato come “Nessun riferimento trovato”, non come confermato inutilizzato. “Sconosciuto” indica un possibile riferimento associato a questo punto dati, ma non verificato. La copertura parziale è mostrata separatamente; anche i riferimenti elencati potrebbero essere incompleti.',
+            'La copertura complessiva è parziale. “Sconosciuto” indica un possibile riferimento non verificato. Gli altri elementi senza corrispondenza esatta mostrano “Nessun riferimento trovato”; ciò non dimostra che siano inutilizzati. La copertura parziale è mostrata separatamente; anche i riferimenti elencati potrebbero essere incompleti.',
         targetUsageUnsupportedTarget: 'Alcuni ID non possono essere cercati nel testo dello script.',
         targetUsageDynamicTargetUsage:
-            'Alcuni ID JavaScript/Blockly sono composti durante l’esecuzione (ad esempio getState(prefix + name)). Un candidato dinamico senza destinazione concreta resta sconosciuto, perché non è possibile determinare l’ID effettivo; per gli altri elementi senza corrispondenza esatta viene mostrato “Nessun riferimento trovato”.',
+            'Alcuni ID JavaScript/Blockly sono composti durante l’esecuzione (ad esempio getState(prefix + name)). Un candidato dinamico senza destinazione concreta resta sconosciuto, perché non è possibile determinare l’ID effettivo.',
         targetUsageSources: 'Copertura delle fonti',
         targetUsageStates: 'Oggetti di stato',
         targetUsageNotReferenced: 'Nessun riferimento trovato',
@@ -2137,15 +2277,13 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'altri riferimenti',
         targetUsageReferenceDetails: 'Riferimenti al punto dati',
         targetUsageReferenceSearch: 'Mostra nella ricerca dei riferimenti',
-        targetUsageGraphShow: 'Mostra grafico delle dipendenze',
-        targetUsageGraphHide: 'Nascondi grafico delle dipendenze',
         targetUsageReferenceCount: 'Numero di riferimenti trovati',
         targetUsageObjectConfiguration: 'Configurazione oggetto',
         targetUsageObjectScanIncomplete:
             'La verifica della configurazione degli oggetti è incompleta; potrebbero mancare alcune corrispondenze.',
         targetUsageNoReferences: 'Nessun riferimento trovato nelle fonti controllate.',
         targetUsageStateListLimit:
-            'L’elenco degli stati è limitato a 2.000 elementi; i conteggi includono solo gli elementi restituiti.',
+            'L’elenco degli stati è limitato a 100.000 elementi; i conteggi includono solo gli elementi restituiti.',
         targetUsageManualObjects: 'Punti dati personalizzati creati manualmente',
         referenceIssuesTab: 'Problemi di riferimento',
         findings: 'Risultati',
@@ -2213,14 +2351,18 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Verifica eliminazione alias',
         aliasBatchIntro:
             'Si possono selezionare solo risultati attuali e attivi degli alias che possono essere eliminati anche individualmente nei dettagli. Ogni alias viene verificato di nuovo prima dell’eliminazione.',
-        aliasBatchSelectVisible: 'Seleziona gli idonei visibili',
+        aliasBatchSelectVisible: 'Seleziona gli alias idonei mostrati',
+        aliasBatchSelectOne: 'Seleziona alias',
         aliasBatchSelectHint:
             'Usa le caselle accanto ai risultati idonei degli alias per selezionare i relativi oggetti Alias da esaminare prima dell’eliminazione.',
-        aliasBatchSelectAll: 'Seleziona tutti gli idonei nel filtro (tutte le pagine)',
+        aliasBatchSelectAll: 'Seleziona fino a 25 alias idonei nel filtro',
+        aliasBatchFirst25Selected: 'Più di 25 alias idonei corrispondono al filtro. Sono stati selezionati i primi 25.',
         aliasBatchClear: 'Cancella selezione',
         aliasBatchSelected: 'Alias selezionati',
         aliasBatchPrepare: 'Verifica eliminazione',
+        aliasBatchPreparing: 'Preparazione eliminazione alias…',
         aliasBatchBackupReady: 'Backup privato verificato pronto',
+        aliasBatchBackupPreview: 'Anteprima: backup simulato',
         aliasBatchBackupDownload: 'Scarica copia del backup',
         aliasBatchBackupFormat: 'Formato JSON di importazione del browser oggetti Admin con definizioni complete.',
         aliasBatchBackupRetention:
@@ -2364,12 +2506,19 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Se questa caratteristica deve usare uno stato ioBroker, configura il relativo ID in Yahka. Altrimenti, modifica o disattiva la caratteristica invece di inserire un ID segnaposto.',
         location: 'Posizione',
+        text2commandGlobalSetting: 'Impostazione globale',
         aliasTarget: 'Destinazione alias',
         openScriptObject: 'Apri l’oggetto script in Admin',
         openScriptsTab: 'Apri la scheda degli script JavaScript in Admin',
         openYahkaSettings: 'Apri le impostazioni Yahka in Admin',
         openSourceSettings: 'Apri le impostazioni della sorgente in Admin',
         openFindingObject: 'Apri l’oggetto del riscontro in Admin',
+        openVis2Editor: 'Apri l’editor vis-2',
+        openAuraFrontend: 'Apri il frontend Aura',
+        auraFrontendUnavailable:
+            'Impossibile risolvere in modo sicuro il link del frontend dell’istanza Aura selezionata.',
+        vis2EditorUnavailable:
+            'Impossibile determinare un’istanza web univoca per l’editor vis-2. Controlla la configurazione dell’adattatore web e dell’host.',
         close: 'Chiudi',
         openFinding: 'Apri dettagli',
         loadingMore: 'Caricamento di altri risultati…',
@@ -2383,6 +2532,16 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Sconosciuto',
     },
     es: {
+        scanSettings: 'Ajustes de escaneo',
+        scanSettingsHelp:
+            'Excluya instancias y carpetas o scripts JavaScript del análisis de problemas. Las demás comprobaciones no cambian.',
+        excludeInstance: 'Excluir instancia',
+        excludeBranch: 'Excluir rama',
+        excludeScript: 'Excluir carpeta o script',
+        saveScanSettings: 'Guardar ajustes',
+        scanSettingsSaved: 'Ajustes guardados',
+        scanSettingsError: 'No se pudieron cargar o guardar los ajustes.',
+
         title: 'Comprobación de referencias',
         subtitle: 'Encuentra y sigue las referencias rotas en todo tu sistema ioBroker.',
         targetUsage: 'Puntos de datos personalizados',
@@ -2416,11 +2575,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageLoading: 'Comprobando referencias…',
         targetUsageAwaiting:
             'Ejecuta una comprobación para ver los objetos actuales y las ubicaciones de las referencias.',
+        targetUsageIncompleteSummary: 'Aviso de cobertura parcial',
         targetUsageIncomplete:
-            'La cobertura general es parcial. Si no hay una coincidencia exacta, se muestra «No se encontró ninguna referencia», no como confirmado sin uso. «Desconocido» indica una posible referencia asociada a este punto de datos, pero no verificada. La cobertura parcial se muestra por separado; las referencias mostradas también pueden estar incompletas.',
+            'La cobertura general es parcial. «Desconocido» indica una posible referencia no confirmada. Los demás elementos sin coincidencia exacta muestran «No se encontró ninguna referencia»; esto no demuestra que estén sin uso. La cobertura parcial se muestra por separado; las referencias mostradas también pueden estar incompletas.',
         targetUsageUnsupportedTarget: 'Algunos ID no se pueden buscar en el texto del script.',
         targetUsageDynamicTargetUsage:
-            'Algunos ID de JavaScript/Blockly se construyen durante la ejecución (por ejemplo, getState(prefix + name)). Un candidato dinámico sin destino concreto sigue siendo desconocido porque no se puede determinar el ID real; para los demás elementos sin coincidencia exacta se muestra «No se encontró ninguna referencia».',
+            'Algunos ID de JavaScript/Blockly se construyen durante la ejecución (por ejemplo, getState(prefix + name)). Un candidato dinámico sin destino concreto sigue siendo desconocido porque no se puede determinar el ID real.',
         targetUsageSources: 'Cobertura de fuentes',
         targetUsageStates: 'Objetos de estado',
         targetUsageNotReferenced: 'No se encontró ninguna referencia',
@@ -2442,15 +2602,13 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'más referencias',
         targetUsageReferenceDetails: 'Referencias del punto de datos',
         targetUsageReferenceSearch: 'Mostrar en la búsqueda de referencias',
-        targetUsageGraphShow: 'Mostrar gráfico de dependencias',
-        targetUsageGraphHide: 'Ocultar gráfico de dependencias',
         targetUsageReferenceCount: 'Número de referencias encontradas',
         targetUsageObjectConfiguration: 'Configuración de objeto',
         targetUsageObjectScanIncomplete:
             'La comprobación de la configuración de objetos está incompleta; podrían faltar coincidencias.',
         targetUsageNoReferences: 'No se encontraron referencias en las fuentes revisadas.',
         targetUsageStateListLimit:
-            'La lista de estados se limitó a 2.000 elementos; los recuentos incluyen solo los elementos devueltos.',
+            'La lista de estados se limitó a 100.000 elementos; los recuentos incluyen solo los elementos devueltos.',
         targetUsageManualObjects: 'Puntos de datos personalizados creados manualmente',
         referenceIssuesTab: 'Problemas de referencias',
         findings: 'Resultados',
@@ -2519,14 +2677,19 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Revisar eliminación de alias',
         aliasBatchIntro:
             'Solo se pueden seleccionar hallazgos actuales y activos de alias que también puedan eliminarse individualmente desde sus detalles. Cada alias se vuelve a comprobar antes de eliminarlo.',
-        aliasBatchSelectVisible: 'Seleccionar elegibles visibles',
+        aliasBatchSelectVisible: 'Seleccionar alias elegibles mostrados',
+        aliasBatchSelectOne: 'Seleccionar alias',
         aliasBatchSelectHint:
             'Use las casillas junto a los hallazgos elegibles de alias para seleccionar los objetos Alias correspondientes y revisarlos antes de eliminarlos.',
-        aliasBatchSelectAll: 'Seleccionar todos los elegibles del filtro (todas las páginas)',
+        aliasBatchSelectAll: 'Seleccionar hasta 25 alias elegibles del filtro',
+        aliasBatchFirst25Selected:
+            'Más de 25 alias elegibles coinciden con el filtro. Se seleccionaron los primeros 25.',
         aliasBatchClear: 'Borrar selección',
         aliasBatchSelected: 'Alias seleccionados',
         aliasBatchPrepare: 'Revisar eliminación',
+        aliasBatchPreparing: 'Preparando eliminación de alias…',
         aliasBatchBackupReady: 'Copia privada verificada lista',
+        aliasBatchBackupPreview: 'Vista previa: copia de seguridad simulada',
         aliasBatchBackupDownload: 'Descargar copia de seguridad',
         aliasBatchBackupFormat:
             'Formato JSON de importación del explorador de objetos Admin con definiciones completas.',
@@ -2672,12 +2835,19 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Si esta característica debe utilizar un estado ioBroker, configura su ID en Yahka. De lo contrario, ajusta o desactiva la característica en lugar de introducir un ID de marcador.',
         location: 'Ubicación',
+        text2commandGlobalSetting: 'Ajuste global',
         aliasTarget: 'Destino del alias',
         openScriptObject: 'Abrir el objeto del script en Admin',
         openScriptsTab: 'Abrir la pestaña de scripts JavaScript en Admin',
         openYahkaSettings: 'Abrir los ajustes de Yahka en Admin',
         openSourceSettings: 'Abrir los ajustes del origen en Admin',
         openFindingObject: 'Abrir el objeto del hallazgo en Admin',
+        openVis2Editor: 'Abrir el editor de vis-2',
+        openAuraFrontend: 'Abrir el frontend de Aura',
+        auraFrontendUnavailable:
+            'No se pudo resolver de forma segura el enlace del frontend de la instancia Aura seleccionada.',
+        vis2EditorUnavailable:
+            'No se pudo determinar una instancia web única para el editor de vis-2. Comprueba la configuración del adaptador web y del host.',
         close: 'Cerrar',
         openFinding: 'Abrir detalles',
         loadingMore: 'Cargando más…',
@@ -2691,6 +2861,16 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Desconocido',
     },
     pl: {
+        scanSettings: 'Ustawienia skanowania',
+        scanSettingsHelp:
+            'Wyklucz instancje oraz foldery lub skrypty JavaScript ze skanowania problemów. Pozostałe kontrole pozostają bez zmian.',
+        excludeInstance: 'Wyklucz instancję',
+        excludeBranch: 'Wyklucz gałąź',
+        excludeScript: 'Wyklucz folder lub skrypt',
+        saveScanSettings: 'Zapisz ustawienia',
+        scanSettingsSaved: 'Ustawienia zapisano',
+        scanSettingsError: 'Nie można wczytać lub zapisać ustawień.',
+
         title: 'Kontrola odwołań',
         subtitle: 'Znajdź i śledź błędne odwołania w całym systemie ioBroker.',
         targetUsage: 'Niestandardowe punkty danych',
@@ -2722,11 +2902,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageCheck: 'Sprawdź odwołania',
         targetUsageLoading: 'Sprawdzanie odwołań…',
         targetUsageAwaiting: 'Uruchom sprawdzanie, aby zobaczyć bieżące obiekty i lokalizacje odwołań.',
+        targetUsageIncompleteSummary: 'Informacja o częściowym pokryciu',
         targetUsageIncomplete:
-            'Ogólne pokrycie jest częściowe. Bez dokładnego dopasowania wyświetlany jest komunikat „Nie znaleziono odwołania”, a nie potwierdzenie braku użycia. Status „Nieznany” oznacza możliwe odwołanie powiązane z tym punktem danych, którego nie udało się potwierdzić. Częściowe pokrycie jest pokazywane osobno; lista znalezionych odwołań też może być niepełna.',
+            'Ogólne pokrycie jest częściowe. Status „Nieznany” oznacza możliwe, niepotwierdzone odwołanie. Pozostałe elementy bez dokładnego dopasowania są oznaczane jako „Nie znaleziono odwołania”; nie dowodzi to, że nie są używane. Częściowe pokrycie jest pokazywane osobno; lista znalezionych odwołań też może być niepełna.',
         targetUsageUnsupportedTarget: 'Niektórych identyfikatorów nie można wyszukać w tekście skryptu.',
         targetUsageDynamicTargetUsage:
-            'Niektóre identyfikatory JavaScript/Blockly są składane w czasie działania (np. getState(prefix + name)). Dynamiczny kandydat bez konkretnego celu pozostaje nieznany, ponieważ nie można ustalić rzeczywistego ID; dla pozostałych elementów bez dokładnego dopasowania wyświetlany jest komunikat „Nie znaleziono odwołania”.',
+            'Niektóre identyfikatory JavaScript/Blockly są składane w czasie działania (np. getState(prefix + name)). Dynamiczny kandydat bez konkretnego celu pozostaje nieznany, ponieważ nie można ustalić rzeczywistego ID.',
         targetUsageSources: 'Zakres źródeł',
         targetUsageStates: 'Obiekty stanów',
         targetUsageNotReferenced: 'Nie znaleziono odwołania',
@@ -2748,15 +2929,13 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'więcej odwołań',
         targetUsageReferenceDetails: 'Odwołania do punktu danych',
         targetUsageReferenceSearch: 'Pokaż w wyszukiwaniu odwołań',
-        targetUsageGraphShow: 'Pokaż wykres zależności',
-        targetUsageGraphHide: 'Ukryj wykres zależności',
         targetUsageReferenceCount: 'Liczba znalezionych odwołań',
         targetUsageObjectConfiguration: 'Konfiguracja obiektu',
         targetUsageObjectScanIncomplete:
             'Sprawdzanie konfiguracji obiektów jest niepełne; niektóre odwołania mogą brakować.',
         targetUsageNoReferences: 'Nie znaleziono odwołań w sprawdzonych źródłach.',
         targetUsageStateListLimit:
-            'Lista stanów została ograniczona do 2 000 pozycji; zliczenia obejmują tylko zwrócone pozycje.',
+            'Lista stanów została ograniczona do 100 000 pozycji; zliczenia obejmują tylko zwrócone pozycje.',
         targetUsageManualObjects: 'Ręcznie utworzone niestandardowe punkty danych',
         referenceIssuesTab: 'Problemy z referencjami',
         findings: 'Wyniki',
@@ -2823,14 +3002,18 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Sprawdź usuwanie aliasów',
         aliasBatchIntro:
             'Można wybrać tylko aktualne, aktywne wyniki aliasów, które można również usunąć indywidualnie w szczegółach. Każdy alias zostanie ponownie sprawdzony przed usunięciem.',
-        aliasBatchSelectVisible: 'Wybierz widoczne kwalifikujące się',
+        aliasBatchSelectVisible: 'Wybierz wyświetlane kwalifikujące się aliasy',
+        aliasBatchSelectOne: 'Wybierz alias',
         aliasBatchSelectHint:
             'Użyj pól wyboru obok kwalifikujących się wyników aliasów, aby wybrać odpowiadające im obiekty Alias do przeglądu przed usunięciem.',
-        aliasBatchSelectAll: 'Wybierz wszystkie kwalifikujące się w filtrze (wszystkie strony)',
+        aliasBatchSelectAll: 'Wybierz do 25 kwalifikujących się aliasów z filtra',
+        aliasBatchFirst25Selected: 'Ponad 25 kwalifikujących się aliasów pasuje do filtra. Wybrano pierwsze 25.',
         aliasBatchClear: 'Wyczyść wybór',
         aliasBatchSelected: 'Wybrane aliasy',
         aliasBatchPrepare: 'Sprawdź usuwanie',
+        aliasBatchPreparing: 'Przygotowywanie usunięcia aliasów…',
         aliasBatchBackupReady: 'Zweryfikowana prywatna kopia zapasowa jest gotowa',
+        aliasBatchBackupPreview: 'Podgląd: symulowana kopia zapasowa',
         aliasBatchBackupDownload: 'Pobierz kopię zapasową',
         aliasBatchBackupFormat: 'Format importu JSON przeglądarki obiektów Admin z pełnymi definicjami obiektów.',
         aliasBatchBackupRetention:
@@ -2972,12 +3155,18 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Jeśli ta właściwość ma używać stanu ioBroker, skonfiguruj jego ID w Yahka. W przeciwnym razie zmień lub wyłącz tę właściwość zamiast wpisywać zastępcze ID.',
         location: 'Lokalizacja',
+        text2commandGlobalSetting: 'Ustawienie globalne',
         aliasTarget: 'Cel aliasu',
         openScriptObject: 'Otwórz obiekt skryptu w Admin',
         openScriptsTab: 'Otwórz kartę skryptów JavaScript w Admin',
         openYahkaSettings: 'Otwórz ustawienia Yahka w Admin',
         openSourceSettings: 'Otwórz ustawienia źródła w Admin',
         openFindingObject: 'Otwórz obiekt problemu w Admin',
+        openVis2Editor: 'Otwórz edytor vis-2',
+        openAuraFrontend: 'Otwórz frontend Aura',
+        auraFrontendUnavailable: 'Nie można bezpiecznie rozwiązać linku do frontendu wybranej instancji Aura.',
+        vis2EditorUnavailable:
+            'Nie można jednoznacznie ustalić instancji web dla edytora vis-2. Sprawdź konfigurację adaptera web i hosta.',
         close: 'Zamknij',
         openFinding: 'Otwórz szczegóły',
         loadingMore: 'Ładowanie kolejnych…',
@@ -2991,6 +3180,16 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Nieznany',
     },
     uk: {
+        scanSettings: 'Налаштування сканування',
+        scanSettingsHelp:
+            'Виключіть екземпляри та папки або скрипти JavaScript з пошуку проблем. Інші перевірки не зміняться.',
+        excludeInstance: 'Виключити екземпляр',
+        excludeBranch: 'Виключити гілку',
+        excludeScript: 'Виключити папку або скрипт',
+        saveScanSettings: 'Зберегти налаштування',
+        scanSettingsSaved: 'Налаштування збережено',
+        scanSettingsError: 'Не вдалося завантажити або зберегти налаштування.',
+
         title: 'Перевірка посилань',
         subtitle: 'Знаходьте й відстежуйте пошкоджені посилання у вашій системі ioBroker.',
         targetUsage: 'Користувацькі точки даних',
@@ -3022,11 +3221,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageCheck: 'Перевірити посилання',
         targetUsageLoading: 'Перевірка посилань…',
         targetUsageAwaiting: 'Запустіть перевірку, щоб переглянути поточні об’єкти та розташування посилань.',
+        targetUsageIncompleteSummary: 'Повідомлення про часткове охоплення',
         targetUsageIncomplete:
-            'Загальне охоплення часткове. За відсутності точного збігу показується «Посилання не знайдено», а не підтвердження, що об’єкт не використовується. «Невідомо» позначає можливе посилання на цей об’єкт, яке не вдалося перевірити. Часткове охоплення показується окремо; список знайдених посилань також може бути неповним.',
+            'Загальне охоплення часткове. Статус «Невідомо» позначає можливе непідтверджене посилання. Для інших об’єктів без точного збігу показується «Посилання не знайдено»; це не доводить, що вони не використовуються. Часткове охоплення показується окремо; список знайдених посилань також може бути неповним.',
         targetUsageUnsupportedTarget: 'Деякі ідентифікатори неможливо знайти в тексті скрипта.',
         targetUsageDynamicTargetUsage:
-            'Деякі ID JavaScript/Blockly формуються під час виконання (наприклад, getState(prefix + name)). Динамічний кандидат без конкретної цілі залишається невідомим, оскільки фактичний ID визначити неможливо; для інших об’єктів без точного збігу показується «Посилання не знайдено».',
+            'Деякі ID JavaScript/Blockly формуються під час виконання (наприклад, getState(prefix + name)). Динамічний кандидат без конкретної цілі залишається невідомим, оскільки фактичний ID визначити неможливо.',
         targetUsageSources: 'Охоплення джерел',
         targetUsageStates: 'Об’єкти станів',
         targetUsageNotReferenced: 'Посилання не знайдено',
@@ -3048,14 +3248,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: 'інші посилання',
         targetUsageReferenceDetails: 'Посилання на точку даних',
         targetUsageReferenceSearch: 'Показати в пошуку посилань',
-        targetUsageGraphShow: 'Показати граф залежностей',
-        targetUsageGraphHide: 'Приховати граф залежностей',
         targetUsageReferenceCount: 'Кількість знайдених посилань',
         targetUsageObjectConfiguration: 'Конфігурація об’єкта',
         targetUsageObjectScanIncomplete: 'Перевірка конфігурації об’єктів неповна; деякі збіги можуть бути відсутні.',
         targetUsageNoReferences: 'У перевірених джерелах посилань не знайдено.',
         targetUsageStateListLimit:
-            'Список станів обмежено 2 000 елементами; підрахунки охоплюють лише повернуті елементи.',
+            'Список станів обмежено 100 000 елементами; підрахунки охоплюють лише повернуті елементи.',
         targetUsageManualObjects: 'Вручну створені користувацькі точки даних',
         referenceIssuesTab: 'Проблеми з посиланнями',
         findings: 'Результати',
@@ -3122,14 +3320,18 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchTitle: 'Перевірити видалення псевдонімів',
         aliasBatchIntro:
             'Можна вибрати лише актуальні активні результати псевдонімів, які також можна видалити окремо в деталях. Перед видаленням кожен псевдонім буде перевірено повторно.',
-        aliasBatchSelectVisible: 'Вибрати придатні видимі',
+        aliasBatchSelectVisible: 'Вибрати показані придатні аліаси',
+        aliasBatchSelectOne: 'Вибрати аліас',
         aliasBatchSelectHint:
             'Використовуйте прапорці поруч із відповідними результатами псевдонімів, щоб вибрати відповідні об’єкти Alias для перевірки перед видаленням.',
-        aliasBatchSelectAll: 'Вибрати всі придатні у фільтрі (усі сторінки)',
+        aliasBatchSelectAll: 'Вибрати до 25 придатних аліасів за фільтром',
+        aliasBatchFirst25Selected: 'Знайдено понад 25 придатних аліасів. Вибрано перші 25.',
         aliasBatchClear: 'Очистити вибір',
         aliasBatchSelected: 'Вибрані псевдоніми',
         aliasBatchPrepare: 'Перевірити видалення',
+        aliasBatchPreparing: 'Підготовка видалення аліасів…',
         aliasBatchBackupReady: 'Перевірена приватна резервна копія готова',
+        aliasBatchBackupPreview: 'Попередній перегляд: імітація резервної копії',
         aliasBatchBackupDownload: 'Завантажити копію резервної копії',
         aliasBatchBackupFormat: 'Формат JSON для імпорту в браузер об’єктів Admin із повними визначеннями об’єктів.',
         aliasBatchBackupRetention:
@@ -3271,12 +3473,18 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             'Якщо ця характеристика має використовувати стан ioBroker, налаштуйте його ID у Yahka. Інакше змініть або вимкніть характеристику замість введення ID-заповнювача.',
         location: 'Розташування',
+        text2commandGlobalSetting: 'Глобальне налаштування',
         aliasTarget: 'Ціль псевдоніма',
         openScriptObject: 'Відкрити об’єкт скрипту в Admin',
         openScriptsTab: 'Відкрити вкладку скриптів JavaScript в Admin',
         openYahkaSettings: 'Відкрити налаштування Yahka в Admin',
         openSourceSettings: 'Відкрити налаштування джерела в Admin',
         openFindingObject: 'Відкрити проблемний об’єкт в Admin',
+        openVis2Editor: 'Відкрити редактор vis-2',
+        openAuraFrontend: 'Відкрити фронтенд Aura',
+        auraFrontendUnavailable: 'Не вдалося безпечно визначити посилання на фронтенд вибраного екземпляра Aura.',
+        vis2EditorUnavailable:
+            'Не вдалося однозначно визначити веб-екземпляр для редактора vis-2. Перевірте конфігурацію веб-адаптера та хоста.',
         close: 'Закрити',
         openFinding: 'Відкрити подробиці',
         loadingMore: 'Завантаження…',
@@ -3289,6 +3497,15 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Невідомо',
     },
     'zh-cn': {
+        scanSettings: '扫描设置',
+        scanSettingsHelp: '从引用问题扫描中排除实例及 JavaScript 文件夹或脚本。其他检查不受影响。',
+        excludeInstance: '排除实例',
+        excludeBranch: '排除分支',
+        excludeScript: '排除文件夹或脚本',
+        saveScanSettings: '保存设置',
+        scanSettingsSaved: '设置已保存',
+        scanSettingsError: '无法加载或保存设置。',
+
         title: '引用检查',
         subtitle: '查找并跟踪 ioBroker 系统中的失效引用。',
         targetUsage: '自定义数据点',
@@ -3319,11 +3536,12 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageCheck: '检查引用',
         targetUsageLoading: '正在检查引用…',
         targetUsageAwaiting: '运行检查以查看当前对象及引用位置。',
+        targetUsageIncompleteSummary: '部分覆盖提示',
         targetUsageIncomplete:
-            '总体覆盖不完整。没有精确匹配时显示“未找到引用”，而不是已确认未使用。“未知”表示与该数据点相关但尚未验证的可能引用。总体覆盖不完整时会单独显示警告；已列出的引用也可能不完整。',
+            '总体覆盖不完整。“未知”表示可能存在尚未确认的引用。其他没有精确匹配的对象显示“未找到引用”；这并不能证明对象未被使用。覆盖情况会单独显示警告；已列出的引用也可能不完整。',
         targetUsageUnsupportedTarget: '无法在脚本文本中搜索部分目标 ID。',
         targetUsageDynamicTargetUsage:
-            '部分 JavaScript/Blockly ID 在运行时生成（例如 getState(prefix + name)）。没有具体目标的动态候选仍标记为未知，因为无法确定实际 ID；其他没有精确匹配的对象显示“未找到引用”。',
+            '部分 JavaScript/Blockly ID 在运行时生成（例如 getState(prefix + name)）。没有具体目标的动态候选仍标记为未知，因为无法确定实际 ID。',
         targetUsageSources: '来源覆盖范围',
         targetUsageStates: '状态对象',
         targetUsageNotReferenced: '未找到引用',
@@ -3345,13 +3563,11 @@ const TEXT: Record<string, Record<string, string>> = {
         targetUsageMoreLocations: '个其他引用',
         targetUsageReferenceDetails: '数据点引用',
         targetUsageReferenceSearch: '在引用搜索中显示',
-        targetUsageGraphShow: '显示依赖关系图',
-        targetUsageGraphHide: '隐藏依赖关系图',
         targetUsageReferenceCount: '已知引用数量',
         targetUsageObjectConfiguration: '对象配置',
         targetUsageObjectScanIncomplete: '对象配置检查未完成，可能遗漏部分匹配项。',
         targetUsageNoReferences: '在已检查的来源中未找到引用。',
-        targetUsageStateListLimit: '状态列表最多返回 2,000 项；计数仅包含已返回的项目。',
+        targetUsageStateListLimit: '状态列表最多返回 100,000 项；计数仅包含已返回的项目。',
         targetUsageManualObjects: '手动创建的自定义数据点',
         referenceIssuesTab: '引用问题',
         findings: '检查结果',
@@ -3416,13 +3632,17 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasObjectFailure: '无法删除别名对象。它可能已更改；请刷新此问题并重试。',
         aliasBatchTitle: '审核别名删除',
         aliasBatchIntro: '只能选择当前、活动且可在详情中单独删除的别名问题。删除前会重新检查每个别名。',
-        aliasBatchSelectVisible: '选择当前显示的合格项',
+        aliasBatchSelectVisible: '选择当前显示的合格别名',
+        aliasBatchSelectOne: '选择别名',
         aliasBatchSelectHint: '使用符合条件的别名问题旁的复选框，选择对应的 Alias 对象以供删除前审核。',
-        aliasBatchSelectAll: '选择筛选中的所有合格项（所有页面）',
+        aliasBatchSelectAll: '选择筛选中最多 25 个符合条件的别名',
+        aliasBatchFirst25Selected: '超过 25 个符合条件的别名匹配筛选条件。已选择前 25 个。',
         aliasBatchClear: '清除选择',
         aliasBatchSelected: '已选别名',
         aliasBatchPrepare: '审核删除',
+        aliasBatchPreparing: '正在准备删除别名…',
         aliasBatchBackupReady: '已准备好经过验证的私有备份',
+        aliasBatchBackupPreview: '预览：模拟备份',
         aliasBatchBackupDownload: '下载备份副本',
         aliasBatchBackupFormat: 'Admin 对象浏览器的 JSON 导入格式，包含完整对象定义。',
         aliasBatchBackupRetention:
@@ -3546,12 +3766,17 @@ const TEXT: Record<string, Record<string, string>> = {
         actionYahkaTargetUnconfigured:
             '如果此特征应使用 ioBroker 状态，请在 Yahka 中配置其状态 ID。否则请调整或禁用此特征，不要输入占位 ID。',
         location: '位置',
+        text2commandGlobalSetting: '全局设置',
         aliasTarget: '别名目标',
         openScriptObject: '在 Admin 中打开脚本对象',
         openScriptsTab: '在 Admin 中打开 JavaScript 脚本标签页',
         openYahkaSettings: '在 Admin 中打开 Yahka 设置',
         openSourceSettings: '在 Admin 中打开来源设置',
         openFindingObject: '在 Admin 中打开问题对象',
+        openVis2Editor: '打开 vis-2 编辑器',
+        openAuraFrontend: '打开 Aura 前端',
+        auraFrontendUnavailable: '无法安全解析所选 Aura 实例的前端链接。',
+        vis2EditorUnavailable: '无法为 vis-2 编辑器唯一确定 Web 实例。请检查 Web 适配器和主机配置。',
         close: '关闭',
         openFinding: '打开详情',
         loadingMore: '正在加载更多…',
@@ -3583,6 +3808,21 @@ let previewAliasPreparation: AliasDeletionBatchPreparation | undefined;
 let connection: AdminConnection | undefined;
 let currentStatus: Status = { running: false };
 let activeView = 'findings';
+type ScanSettings = {
+    scope: {
+        excludedInstances: string[];
+        excludedScripts: Record<string, string[]>;
+        includedScripts: Record<string, string[]>;
+    };
+    instances: string[];
+    scripts: { id: string; engine?: string; folder: boolean }[];
+};
+let scanSettings: ScanSettings | undefined;
+let scanSettingsMessage = '';
+let scanSettingsSaving = false;
+const scanSettingsQueue: { settings: ScanSettings; instance: string; scope: ScanSettings['scope'] }[] = [];
+let scanSettingsIdle: Promise<void> = Promise.resolve();
+
 let items: Finding[] = [];
 let total = 0;
 let offset = 0;
@@ -3600,6 +3840,7 @@ let targetUsageReport: TargetUsageReport | undefined;
 let targetUsageLoading = false;
 let targetUsageError = '';
 let targetUsageRevision = 0;
+let targetUsagePageTimer: number | undefined;
 let targetUsagePage = 0;
 let targetUsageQuery = '';
 let targetUsageStatus: TargetUsageFilter = 'review';
@@ -3610,12 +3851,6 @@ let targetUsageDetailLoading = false;
 let targetUsageDetailError = '';
 let targetUsageDetailRevision = 0;
 let targetUsageDetailOpener: HTMLElement | null = null;
-let targetUsageGraphOpen = false;
-let targetUsageGraphResult: ReferenceSearchResult | undefined;
-let targetUsageGraphZoom = 1;
-let targetUsageGraphLoading = false;
-let targetUsageGraphError = '';
-let targetUsageGraphRevision = 0;
 let referenceTargetQuery = '';
 let referenceObjectType = 'state';
 let referenceSourceFilter = '';
@@ -3656,6 +3891,8 @@ let historyCompareLoading = false;
 let historyCompareError = '';
 let modalFinding: Finding | undefined;
 let modalOpener: HTMLElement | null = null;
+let vis2EditorError = false;
+let auraFrontendError = false;
 let sourceLineLoadingKey = '';
 let sourceLineRevision = 0;
 let sourceLineResult: { key: string; data?: SourceLineResponse; failed?: boolean } | undefined;
@@ -3671,6 +3908,7 @@ let aliasDeletionSelectionReportId = '';
 let aliasDeletionSelectionNotice = '';
 let aliasDeletionDialog: AliasDeletionDialog | undefined;
 let aliasDeletionBusy = false;
+let aliasDeletionPreparing = false;
 let aliasDeletionError = '';
 let aliasDeletionRiskAcknowledged = false;
 let historyRows: {
@@ -3902,15 +4140,64 @@ function findingKind(f: Finding): string {
 function locationLabel(location: FindingLocation): string | undefined {
     return location.label === 'generated Blockly code' ? t('generatedBlockly') : location.label;
 }
+function sceneFolderPath(f: Finding): string | undefined {
+    if (!f.instanceId.startsWith('scenes.')) {
+        return undefined;
+    }
+    const prefix = `scene.${f.instanceId.slice('scenes.'.length)}.`;
+    const objectId = f.location.objectId;
+    if (!objectId?.startsWith(prefix)) {
+        return undefined;
+    }
+    const parts = objectId.slice(prefix.length).split('.');
+    if (!parts.at(-1)) {
+        return undefined;
+    }
+    const folders = parts.slice(0, -1).filter(Boolean);
+    return folders.length ? folders.join(' / ') : undefined;
+}
 function findingLocationLabel(f: Finding): string | undefined {
-    return f.sourceId === 'javascript' && f.location.label === 'generated Blockly code'
-        ? undefined
-        : locationLabel(f.location);
+    if (f.sourceId === 'text2command') {
+        if (f.kind === 'speech-output' || f.kind === 'processor') {
+            return t('text2commandGlobalSetting');
+        }
+        return f.kind === 'command-argument' ? f.location.label : undefined;
+    }
+    if (f.sourceId === 'javascript' && f.location.label === 'generated Blockly code') {
+        return undefined;
+    }
+    if (f.sourceId === 'scenes') {
+        return [sceneFolderPath(f), locationLabel(f.location)].filter(Boolean).join(' / ') || undefined;
+    }
+    return locationLabel(f.location);
 }
 function findingObjectLocation(f: Finding): string | undefined {
+    if (f.sourceId === 'scenes') {
+        return undefined;
+    }
     return f.sourceId === 'javascript'
         ? (formatJavaScriptScriptPath(f.location.objectId) ?? f.location.objectId)
         : f.location.objectId;
+}
+function findingDetailLocation(f: Finding): string {
+    if (f.sourceId === 'scenes' || f.sourceId === 'text2command') {
+        return findingLocationLabel(f) || '—';
+    }
+    const loc = f.location;
+    return (
+        [
+            findingLocationLabel(f),
+            loc.project,
+            loc.view,
+            loc.widget,
+            loc.file,
+            findingObjectLocation(f),
+            loc.line && `line ${loc.line}${loc.column ? `:${loc.column}` : ''}`,
+            loc.path && JSON.stringify(loc.path),
+        ]
+            .filter(Boolean)
+            .join(' · ') || '—'
+    );
 }
 function compareFindings(a: Finding, b: Finding): number {
     return (
@@ -3938,16 +4225,16 @@ function where(f: Finding): string {
             .join(' · ') || f.sourceId
     );
 }
-async function send<T>(action: string, args: Record<string, unknown> = {}): Promise<T> {
+async function send<T>(action: string, args: Record<string, unknown> = {}, target = selected): Promise<T> {
     if (preview) {
         return previewSend<T>(action, args);
     }
-    if (!connection || !selected) {
+    if (!connection || !target) {
         throw new Error('offline');
     }
     let result: Envelope<T>;
     try {
-        result = await connection.sendTo<Envelope<T>>(selected, 'refcheck', { version: 1, action, ...args });
+        result = await connection.sendTo<Envelope<T>>(target, 'refcheck', { version: 1, action, ...args });
     } catch (error) {
         throw new Error(isPermissionError(error) ? 'forbidden' : 'offline');
     }
@@ -3959,12 +4246,30 @@ async function send<T>(action: string, args: Record<string, unknown> = {}): Prom
     }
     return result.data;
 }
+let previewScope: ScanSettings['scope'] = { excludedInstances: [], excludedScripts: {}, includedScripts: {} };
 async function previewSend<T>(action: string, args: Record<string, unknown>): Promise<T> {
     await new Promise(resolve => setTimeout(resolve, 110));
+    if (action === 'scanScope') {
+        return {
+            scope: structuredClone(previewScope),
+            instances: ['alias.0', 'javascript.0', 'javascript.1', 'vis-2.0'],
+            scripts: [
+                { id: 'script.js.global.shared', engine: 'system.adapter.javascript.0', folder: false },
+                { id: 'script.js.example.test', engine: 'system.adapter.javascript.0', folder: false },
+            ],
+        } as T;
+    }
+    if (action === 'setScanScope') {
+        previewScope = structuredClone(args.scope) as ScanSettings['scope'];
+        return previewScope as T;
+    }
     if (action === 'status') {
         return previewFixtures.status as T;
     }
-    if (action === 'findings') {
+    if (action === 'findings' || action === 'aliasDeletionCandidates') {
+        if (args.reportId !== undefined && args.reportId !== previewFixtures.status.report?.id) {
+            throw new Error('changed');
+        }
         const q = typeof args.query === 'string' ? args.query.toLowerCase() : '';
         const found = previewFixtures.findings.filter(
             f =>
@@ -3973,9 +4278,41 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
                 (!args.instanceId || args.instanceId === f.instanceId) &&
                 (!(Array.isArray(args.outcomes) ? args.outcomes.length : args.outcome) ||
                     (Array.isArray(args.outcomes) ? args.outcomes : [args.outcome]).includes(f.outcome)) &&
-                (!args.status || args.status === 'active'),
+                (!args.status ||
+                    args.status === (f.ignored ? 'ignored' : f.stale ? 'stale' : f.inactive ? 'inactive' : 'active')),
         );
         found.sort(compareFindings);
+        if (action === 'aliasDeletionCandidates') {
+            const byAlias = new Map<string, Finding>();
+            const ambiguous = new Set<string>();
+            for (const finding of found) {
+                const id = aliasBatchSelectable(finding) ? aliasDeletionId(finding) : undefined;
+                if (!id || ambiguous.has(id)) {
+                    continue;
+                }
+                const previous = byAlias.get(id);
+                if (
+                    previous &&
+                    (previous.targetId !== finding.targetId ||
+                        previous.kind !== finding.kind ||
+                        previous.outcome !== finding.outcome ||
+                        previous.location.path?.at(-1) !== finding.location.path?.at(-1))
+                ) {
+                    byAlias.delete(id);
+                    ambiguous.add(id);
+                } else if (!previous) {
+                    byAlias.set(id, finding);
+                }
+            }
+            const eligibleKeys = [...byAlias.values()].map(finding => finding.key);
+            return {
+                reportId: previewFixtures.status.report?.id,
+                eligibleCount: eligibleKeys.length,
+                eligibleKeys: eligibleKeys.slice(0, 25),
+                selectAllAcrossFilter: eligibleKeys.length > 0 && eligibleKeys.length <= 25,
+                selectionLimit: 25,
+            } as T;
+        }
         const offset = Number(args.offset || 0);
         return { total: found.length, items: found.slice(offset, offset + Number(args.limit || 100)) } as T;
     }
@@ -4004,7 +4341,7 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
             backup: {
                 ready: true,
                 backupId: 'preview',
-                fileName: 'alias-deletion-00000000-0000-0000-0000-000000000000.json',
+                fileName: 'alias-deletion-2026-11-29_12-34-56.json',
                 byteLength: 2,
                 format: '',
                 retention: '',
@@ -4205,8 +4542,71 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
             ],
         } as T;
     }
-    if (action === 'targetUsage') {
+    if (action === 'targetUsage' || action === 'targetUsagePage') {
+        const items: TargetUsageItem[] = [
+            {
+                targetId: 'alias.0.living.temperature',
+                family: 'alias',
+                status: 'used',
+                references: [
+                    {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        location: { objectId: 'script.js.house.climate', line: 42 },
+                    },
+                ],
+                referenceCount: 1,
+            },
+            {
+                targetId: '0_userdata.0.preferences.mode',
+                family: 'user-data',
+                status: 'unknown',
+                references: [],
+                referenceCount: 0,
+            },
+        ];
+        const lineLabel = typeof args.lineLabel === 'string' ? args.lineLabel : 'Line';
+        const query = typeof args.query === 'string' ? args.query.trim().toLocaleLowerCase('en-US') : '';
+        const filter = typeof args.status === 'string' ? args.status : 'all';
+        const matches = items.filter(item => {
+            const statusMatches =
+                filter === 'all' || (filter === 'review' ? item.status !== 'used' : item.status === filter);
+            const locations = item.references
+                .map(reference => {
+                    const location = reference.location;
+                    return [
+                        location.label,
+                        location.objectId,
+                        location.file,
+                        location.project,
+                        location.view,
+                        location.widget,
+                        location.line
+                            ? `${lineLabel} ${location.line}${location.column ? `:${location.column}` : ''}`
+                            : '',
+                        location.path?.length ? JSON.stringify(location.path) : '',
+                        reference.sourceId,
+                        reference.instanceId,
+                    ]
+                        .filter(Boolean)
+                        .join(' ');
+                })
+                .join(' ');
+            return (
+                statusMatches &&
+                `${item.targetId} ${item.family} ${locations}`.toLocaleLowerCase('en-US').includes(query)
+            );
+        });
+        const reportId = 'preview-target-usage';
+        const offset = Number(args.offset ?? 0);
+        const limit = Number(args.limit ?? TARGET_USAGE_PAGE_SIZE);
         return {
+            reportId,
+            offset,
+            limit,
+            total: items.length,
+            matchedTotal: matches.length,
+            counts: { used: 1, notReferenced: 0, unknown: 1 },
             coverage: 'partial',
             sources: [
                 {
@@ -4223,28 +4623,7 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
                 'custom-data': { coverage: 'partial', diagnostics: ['object-scan-incomplete'] },
             },
             diagnostics: ['source-coverage-incomplete', 'uncertain-reference'],
-            items: [
-                {
-                    targetId: 'alias.0.living.temperature',
-                    family: 'alias',
-                    status: 'used',
-                    references: [
-                        {
-                            sourceId: 'javascript',
-                            instanceId: 'javascript.0',
-                            location: { objectId: 'script.js.house.climate', line: 42 },
-                        },
-                    ],
-                    referenceCount: 1,
-                },
-                {
-                    targetId: '0_userdata.0.preferences.mode',
-                    family: 'user-data',
-                    status: 'unknown',
-                    references: [],
-                    referenceCount: 0,
-                },
-            ],
+            items: matches.slice(offset, offset + limit),
         } as T;
     }
     if (action === 'targetUsageReferences') {
@@ -4260,9 +4639,11 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
                   }))
                 : [];
         return {
+            reportId: typeof args.reportId === 'string' ? args.reportId : 'preview-target-usage',
             targetId,
             offset,
             limit,
+            maxOffset: 200_000,
             referenceCount: references.length,
             coverage: 'partial',
             sources: [
@@ -4571,47 +4952,6 @@ function referenceGraphLegend(): string {
     return `<div class="graph-legend"><span><i class="legend-line usage-read"></i>read</span><span><i class="legend-line usage-write"></i>write</span><span><i class="legend-line usage-trigger"></i>trigger</span><span><i class="legend-line usage-link"></i>link</span><span><i class="legend-line uncertain"></i>${esc(t('referenceSearchUncertain'))}</span><span><i class="legend-line inactive"></i>${esc(t('inactive'))}</span></div>`;
 }
 
-function renderTargetUsageGraphPanel(): string {
-    const result = targetUsageGraphResult;
-    if (!result) {
-        return '';
-    }
-    return `${!result.targetExists ? `<div class="alert" role="status">${esc(t('referenceSearchTargetMissing'))}</div>` : ''}<section class="reference-graph-card target-usage-reference-graph"><div class="card-heading"><h3>${esc(t('referenceSearchGraph'))}</h3><span class="muted">${esc(result.targetId)}</span>${coverageBadge(result.graph.coverage)}${result.graph.truncated ? `<span class="badge warn">${esc(t('partialCoverage'))}</span>` : ''}</div>${referenceGraphLegend()}<div class="graph-controls target-usage-graph-controls" role="group" aria-label="${esc(t('referenceSearchGraph'))}"><button type="button" class="button button-quiet" id="targetUsageGraphZoomOut" data-action="targetUsageGraphZoomOut" aria-label="${esc(t('referenceSearchZoomOut'))}" title="${esc(t('referenceSearchZoomOut'))}" ${targetUsageGraphZoom <= REFERENCE_GRAPH_ZOOM_MIN ? 'disabled' : ''}>−</button><output class="graph-zoom-level" aria-live="polite">${Math.round(targetUsageGraphZoom * 100)}%</output><button type="button" class="button button-quiet" id="targetUsageGraphZoomIn" data-action="targetUsageGraphZoomIn" aria-label="${esc(t('referenceSearchZoomIn'))}" title="${esc(t('referenceSearchZoomIn'))}" ${targetUsageGraphZoom >= REFERENCE_GRAPH_ZOOM_MAX ? 'disabled' : ''}>+</button></div>${referenceGraph(result, false, targetUsageGraphZoom)}</section>`;
-}
-function updateTargetUsageGraphZoom(): void {
-    const panel = app.querySelector<HTMLElement>('#targetUsageGraphPanel');
-    const viewport = panel?.querySelector<HTMLElement>('.dependency-graph-scroll');
-    const graph = viewport?.querySelector<SVGSVGElement>('.dependency-graph');
-    const zoomLevel = panel?.querySelector<HTMLOutputElement>('.graph-zoom-level');
-    const zoomOut = panel?.querySelector<HTMLButtonElement>('#targetUsageGraphZoomOut');
-    const zoomIn = panel?.querySelector<HTMLButtonElement>('#targetUsageGraphZoomIn');
-    if (!viewport || !graph || !zoomLevel || !zoomOut || !zoomIn) {
-        return;
-    }
-
-    const dialog = viewport.closest<HTMLElement>('.dialog');
-    const dialogScrollTop = dialog?.scrollTop;
-    const viewportScrollLeft = viewport.scrollLeft;
-    const viewportScrollTop = viewport.scrollTop;
-    const focusedZoomButton =
-        document.activeElement === zoomOut ? zoomOut : document.activeElement === zoomIn ? zoomIn : null;
-    const graphWidth = `${Math.round(REFERENCE_GRAPH_WIDTH * targetUsageGraphZoom)}px`;
-
-    graph.style.width = graphWidth;
-    graph.style.minWidth = graphWidth;
-    zoomLevel.textContent = `${Math.round(targetUsageGraphZoom * 100)}%`;
-    zoomOut.disabled = targetUsageGraphZoom <= REFERENCE_GRAPH_ZOOM_MIN;
-    zoomIn.disabled = targetUsageGraphZoom >= REFERENCE_GRAPH_ZOOM_MAX;
-    viewport.scrollLeft = viewportScrollLeft;
-    viewport.scrollTop = viewportScrollTop;
-    if (dialog && dialogScrollTop !== undefined) {
-        dialog.scrollTop = dialogScrollTop;
-    }
-    if (focusedZoomButton?.disabled) {
-        (focusedZoomButton === zoomOut ? zoomIn : zoomOut).focus({ preventScroll: true });
-    }
-}
-
 function referenceDetails(result: ReferenceSearchResult): string {
     const selectedEdge = result.graph.edges.find(edge => edge.source === referenceSelectedNode);
     const selectedId = selectedEdge?.references[0]?.id;
@@ -4640,7 +4980,7 @@ function referenceDetails(result: ReferenceSearchResult): string {
         location: { objectId: hit.targetId },
     });
     const destinationLink = (destination: ReturnType<typeof findingAdminDestination>, label: string): string =>
-        destination
+        destination?.hash
             ? `<a class="button button-secondary" href="${esc(new URL(destination.hash, window.parent.location.href).href)}" target="${opensAdminDestinationInNewTab(destination) ? '_blank' : '_parent'}" rel="noopener">${esc(t(label))}</a>`
             : '';
     const expand =
@@ -4765,22 +5105,133 @@ function renderReferenceSearch(): string {
     return `<section class="card reference-search-card"><div class="reference-search-form"><label for="referenceTarget">${esc(t('referenceSearchTarget'))}</label><div class="reference-search-fields"><div class="reference-target-picker"><input class="search" id="referenceTarget" type="search" list="referenceSuggestionList" value="${esc(referenceTargetQuery)}" autocomplete="off" placeholder="${esc(t('referenceSearchTarget'))}"><datalist id="referenceSuggestionList">${suggestions}</datalist><button type="button" class="button button-secondary" data-action="referenceBrowse" aria-haspopup="dialog" ${connection ? '' : 'disabled'}>${esc(t('referenceSearchBrowse'))}</button></div><label><span>${esc(t('referenceSearchType'))}</span><select class="control" id="referenceObjectType">${REFERENCE_OBJECT_TYPES.map(type => `<option value="${type}" ${referenceObjectType === type ? 'selected' : ''}>${esc(type)}</option>`).join('')}</select></label></div>${suggestionStatus}<div class="reference-filters"><label><span>${esc(t('source'))}</span><select class="control" id="referenceSourceFilter"><option value="">${esc(t('source'))}</option>${sourceOptions}</select></label><label><span>${esc(t('usage'))}</span><select class="control" id="referenceUsageFilter"><option value="">${esc(t('usage'))}</option>${['read', 'write', 'trigger', 'link'].map(usage => `<option value="${usage}" ${referenceUsageFilter === usage ? 'selected' : ''}>${esc(usage)}</option>`).join('')}</select></label></div></div>${referencePickerError ? `<div class="alert error" role="alert">${esc(referencePickerError)}</div>` : ''}${referenceSearchError ? `<div class="alert error" role="alert">${esc(referenceSearchError)}</div>` : ''}${copyStatus ? `<p class="copy-status" role="status">${esc(t(copyStatus === 'success' ? 'copied' : 'copyFailed'))}</p>` : ''}${referenceSearchLoading ? `<div class="progress" role="status" aria-label="${esc(t('loading'))}"></div>` : ''}${result ? `${targetWarning}${status}${diagnostics}<section class="reference-graph-card"><div class="card-heading"><h3>${esc(t('referenceSearchGraph'))}</h3><span class="muted">${esc(result.targetId)}</span>${result.graph.truncated ? `<span class="badge warn">${esc(t('partialCoverage'))}</span>` : ''}</div>${referenceGraphLegend()}<div class="graph-controls" role="group" aria-label="${esc(t('referenceSearchGraph'))}"><button class="button button-quiet" data-action="referenceBack" aria-label="${esc(t('targetUsagePrevious'))}" title="${esc(t('targetUsagePrevious'))}" ${referenceBackStack.length ? '' : 'disabled'}>←</button><button class="button button-quiet" data-action="referenceForward" aria-label="${esc(t('targetUsageNext'))}" title="${esc(t('targetUsageNext'))}" ${referenceForwardStack.length ? '' : 'disabled'}>→</button><button class="button button-quiet" id="referenceZoomOut" data-action="referenceZoomOut" aria-label="${esc(t('referenceSearchZoomOut'))}" title="${esc(t('referenceSearchZoomOut'))}" ${referenceZoom <= 0.35 ? 'disabled' : ''}>−</button><output class="graph-zoom-level">${Math.round(referenceZoom * 100)}%</output><button class="button button-quiet" id="referenceZoomIn" data-action="referenceZoomIn" aria-label="${esc(t('referenceSearchZoomIn'))}" title="${esc(t('referenceSearchZoomIn'))}" ${referenceZoom >= 1.75 ? 'disabled' : ''}>+</button><button class="button button-quiet" id="referenceZoomFit" data-action="referenceZoomFit" aria-label="${esc(t('referenceSearchZoomFit'))}" title="${esc(t('referenceSearchZoomFit'))}">⤢</button></div>${referenceGraph(result)}${referenceDetails(result)}</section><div class="toolbar reference-results-toolbar"><input class="search" id="referenceResultQuery" type="search" value="${esc(referenceResultQuery)}" placeholder="${esc(t('search'))}" aria-label="${esc(t('search'))}"><label><span>${esc(t('sourceName'))}</span><select class="control" id="referenceSort"><option value="source" ${referenceSort === 'source' ? 'selected' : ''}>${esc(t('sourceName'))}</option><option value="location" ${referenceSort === 'location' ? 'selected' : ''}>${esc(t('location'))}</option><option value="usage" ${referenceSort === 'usage' ? 'selected' : ''}>${esc(t('usage'))}</option><option value="target" ${referenceSort === 'target' ? 'selected' : ''}>ID</option></select></label></div><div class="reference-results-list">${referenceRows}</div><div class="card-heading reference-pagination"><span class="muted">${hits.length} / ${result.total}</span><div><button class="button button-secondary" data-action="referencePage" data-offset="${Math.max(0, result.offset - REFERENCE_PAGE_SIZE)}" ${result.offset === 0 || referenceSearchLoading ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="referencePage" data-offset="${result.nextPage ?? 0}" ${result.nextPage === undefined || referenceSearchLoading ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button></div></div>` : ''}</section>`;
 }
 
+function scanSettingsFailure(error: unknown): string {
+    const detail = error instanceof Error ? error.message : '';
+    return detail ? `${t('scanSettingsError')} (${detail})` : t('scanSettingsError');
+}
+
+async function loadScanSettings(): Promise<void> {
+    const instance = selected;
+    scanSettings = undefined;
+    try {
+        await scanSettingsIdle;
+        if (selected !== instance) {
+            return;
+        }
+        const result = await send<ScanSettings>('scanScope');
+        if (selected !== instance) {
+            return;
+        }
+        scanSettings = {
+            ...result,
+            scope: { ...result.scope, includedScripts: result.scope.includedScripts ?? {} },
+        };
+        scanSettingsMessage = '';
+    } catch (error) {
+        if (selected !== instance) {
+            return;
+        }
+        scanSettingsMessage = scanSettingsFailure(error);
+    }
+    if (activeView === 'scanSettings') {
+        render();
+    }
+}
+
+type ScriptTree = { children: Map<string, ScriptTree>; id: string; script: boolean };
+function scopeBranchButtons(instance: string, path?: string, disabled = false): string {
+    const target = path ? `${path} (${instance})` : instance;
+    const label = `${t(path ? 'excludeBranch' : 'excludeInstance')}: ${target}`;
+    return `<span class="scope-actions"><button type="button" class="scope-action" data-scope-branch="exclude" data-instance="${esc(instance)}" ${path ? `data-path="${esc(path)}"` : ''} title="${esc(label)}" aria-label="${esc(label)}" ${disabled ? 'disabled' : ''}><span aria-hidden="true">−</span></button></span>`;
+}
+function renderScriptTree(
+    node: ScriptTree,
+    instance: string,
+    excluded: string[],
+    included: string[],
+    instanceExcluded: boolean,
+): string {
+    return [...node.children.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, child]) => {
+            const checked = !branchExcluded(excluded, included, child.id, instanceExcluded);
+            const checkbox = `<input type="checkbox" data-scope-script="${esc(child.id)}" data-instance="${esc(instance)}" aria-label="${esc(`${child.id} (${instance})`)}" ${checked ? 'checked' : ''}>`;
+            const content = child.children.size
+                ? `<details data-scope-node="${esc(`${instance}:${child.id}`)}"><summary><span>${esc(name)}</span></summary><div class="scope-children">${renderScriptTree(child, instance, excluded, included, instanceExcluded)}</div></details>`
+                : `<span class="scope-leaf">${esc(name)}</span>`;
+            return `<div class="scope-row${child.children.size ? '' : ' scope-script-leaf'}">${checkbox}${child.children.size ? scopeBranchButtons(instance, child.id) : ''}${content}</div>`;
+        })
+        .join('');
+}
+function renderScanSettings(): string {
+    if (!scanSettings) {
+        return `<section class="card"><p>${esc(scanSettingsMessage || t('loading'))}</p></section>`;
+    }
+    const { scope, instances, scripts } = scanSettings;
+    const rows = instances
+        .map(instance => {
+            const tree: ScriptTree = { children: new Map(), id: '', script: false };
+            if (instance.startsWith('javascript.')) {
+                const scopedScripts = [
+                    ...scripts,
+                    ...(scope.excludedScripts[instance] ?? []).map(id => ({ id, engine: instance, folder: false })),
+                    ...(scope.includedScripts[instance] ?? []).map(id => ({ id, engine: instance, folder: false })),
+                ];
+                for (const script of scopedScripts) {
+                    if (!(
+                        script.folder ||
+                        script.id.startsWith('script.js.global.') ||
+                        script.id === 'script.js.global' ||
+                        script.engine === instance ||
+                        script.engine === `system.adapter.${instance}`
+                    )) {
+                        continue;
+                    }
+                    let node = tree;
+                    let path = 'script.js';
+                    for (const part of script.id.slice('script.js.'.length).split('.')) {
+                        path += `.${part}`;
+                        if (!node.children.has(part)) {
+                            node.children.set(part, { children: new Map(), id: path, script: false });
+                        }
+                        node = node.children.get(part)!;
+                    }
+                    node.script = true;
+                }
+            }
+            const instanceCheck = `<input type="checkbox" data-scope-instance="${esc(instance)}" aria-label="${esc(instance)}" ${scope.excludedInstances.includes(instance) ? '' : 'checked'}>`;
+            const content = tree.children.size
+                ? `<details data-scope-node="${esc(instance)}"><summary><span>${esc(instance)}</span></summary><div class="scope-children">${renderScriptTree(tree, instance, scope.excludedScripts[instance] ?? [], scope.includedScripts[instance] ?? [], scope.excludedInstances.includes(instance))}</div></details>`
+                : `<span class="scope-leaf">${esc(instance)}</span>`;
+            return `<div class="scope-row scope-instance">${instanceCheck}${scopeBranchButtons(instance)}${content}</div>`;
+        })
+        .join('');
+    return `<section class="card"><h2>${esc(t('scanSettings'))}</h2><p>${esc(t('scanSettingsHelp'))}</p><div class="scope-list">${rows}</div><p><button class="button button-primary" data-action="saveScanSettings">${esc(t('saveScanSettings'))}</button></p><p role="status">${esc(scanSettingsMessage)}</p></section>`;
+}
+
 function disconnectFindingsObserver(): void {
     findingsObserver?.disconnect();
     findingsObserver = undefined;
 }
 function bindFindingsObserver(): void {
-    if (activeView !== 'findings' || findingsAutoLoadBlocked || typeof IntersectionObserver === 'undefined') {
+    if (typeof IntersectionObserver === 'undefined') {
         return;
     }
-    const moreButton = app.querySelector<HTMLButtonElement>('[data-action="more"]');
+    const view = activeView;
+    const action =
+        view === 'findings' && !findingsAutoLoadBlocked ? 'more' : view === 'targetUsage' ? 'targetUsageMore' : '';
+    const moreButton = action && app.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
     if (!moreButton) {
         return;
     }
     findingsObserver = new IntersectionObserver(
         entries => {
-            if (activeView === 'findings' && !findingsAutoLoadBlocked && entries.some(entry => entry.isIntersecting)) {
-                void loadFindings(false);
+            if (activeView === view && moreButton.isConnected && entries.some(entry => entry.isIntersecting)) {
+                if (action === 'more' && !findingsAutoLoadBlocked) {
+                    void loadFindings(false);
+                } else if (action === 'targetUsageMore') {
+                    moreButton.click();
+                }
             }
         },
         { rootMargin: '200px 0px' },
@@ -4789,6 +5240,11 @@ function bindFindingsObserver(): void {
 }
 function render(): void {
     disconnectFindingsObserver();
+    const openScopeNodes = new Set(
+        [...app.querySelectorAll<HTMLDetailsElement>('details[data-scope-node][open]')].map(
+            node => node.dataset.scopeNode,
+        ),
+    );
     const focused = document.activeElement;
     const focusId =
         (focused instanceof HTMLElement || focused instanceof SVGElement) && app.contains(focused) ? focused.id : '';
@@ -4799,24 +5255,33 @@ function render(): void {
         : '';
     const noticeText = enumMemberNotice || aliasRepairNotice || aliasObjectNotice;
     const notice = noticeText ? `<div class="alert" role="status">${esc(noticeText)}</div>` : '';
-    app.innerHTML = `<header class="topbar"><img class="brand-icon" src="${preview ? '../admin/refcheck.svg' : 'refcheck.svg'}" alt=""><div class="brand"><h1>${esc(t('title'))}</h1><p>${esc(t('subtitle'))}</p></div><div class="top-status">${renderIntegrationSummary(r)}</div></header>
+    app.innerHTML = `<header class="topbar"><img class="brand-icon" src="${preview ? '../admin/icon.png' : 'icon.png'}" alt=""><div class="brand"><h1>${esc(t('title'))}</h1><p>${esc(t('subtitle'))}</p></div><div class="top-status">${renderIntegrationSummary(r)}</div></header>
  ${err}${notice}<nav class="nav" aria-label="${esc(t('title'))}">${[
      ['findings', 'referenceIssuesTab'],
      ['targetUsage', 'targetUsage'],
      ['referenceSearch', 'referenceSearch'],
      ['history', 'history'],
+     ['scanSettings', 'scanSettings'],
  ]
      .map(
          ([id, label]) =>
              `<button data-view="${id}" ${activeView === id ? 'aria-current="page"' : ''}>${esc(t(label))}</button>`,
      )
      .join('')}</nav>
- ${activeView === 'findings' ? renderScanSummary() : activeView === 'targetUsage' ? renderTargetUsageActionBar() : activeView === 'referenceSearch' ? renderReferenceSearchActionBar() : renderHistoryActionBar()}
- ${activeView === 'findings' ? renderFindings() : activeView === 'targetUsage' ? renderTargetUsage() : activeView === 'referenceSearch' ? renderReferenceSearch() : renderHistory()}
- ${aliasDeletionDialog ? renderAliasDeletionDialog() : modalFinding ? renderModal(modalFinding) : targetUsageDetailTarget ? renderTargetUsageDialog() : ''}`;
+ ${activeView === 'scanSettings' ? `<section class="page-action-bar"><h2>${esc(t('scanSettings'))}</h2></section>` : activeView === 'findings' ? renderScanSummary() : activeView === 'targetUsage' ? renderTargetUsageActionBar() : activeView === 'referenceSearch' ? renderReferenceSearchActionBar() : renderHistoryActionBar()}
+ ${activeView === 'findings' ? renderFindings() : activeView === 'targetUsage' ? renderTargetUsage() : activeView === 'referenceSearch' ? renderReferenceSearch() : activeView === 'history' ? renderHistory() : renderScanSettings()}
+ ${aliasDeletionPreparing || aliasObjectStatus === 'aliasObjectRemoving' ? renderAliasWaitDialog() : aliasDeletionDialog ? renderAliasDeletionDialog() : modalFinding ? renderModal(modalFinding) : targetUsageDetailTarget ? renderTargetUsageDialog() : ''}`;
+    app.querySelectorAll<HTMLDetailsElement>('details[data-scope-node]').forEach(node => {
+        node.open = openScopeNodes.has(node.dataset.scopeNode);
+    });
+    if (activeView === 'scanSettings' && scanSettings) {
+        updateScopeControls();
+    }
     bind();
     bindFindingsObserver();
-    if (focusId) {
+    if (aliasDeletionPreparing || aliasObjectStatus === 'aliasObjectRemoving') {
+        app.querySelector<HTMLElement>('#aliasWaitDialog')?.focus({ preventScroll: true });
+    } else if (focusId) {
         const replacement = document.getElementById(focusId);
         replacement?.focus({ preventScroll: true });
         if (replacement instanceof HTMLInputElement && selection[0] != null && selection[1] != null) {
@@ -4842,26 +5307,35 @@ function renderIntegrationSummary(report?: ScanReport): string {
     const pillCounts = integrationStatusPillCounts(counts);
     const integrationRows = report.sources
         .map(source => {
-            const failed = source.coverage !== 'complete';
-            const status = failed ? t('integrationFailed') : t('integrationSucceeded');
+            const sourceStatus = integrationStatus(source);
+            const status =
+                sourceStatus === 'succeeded'
+                    ? t('integrationSucceeded')
+                    : sourceStatus === 'skipped'
+                      ? t('skipped')
+                      : t('integrationFailed');
+            const statusClass = sourceStatus === 'failed' ? 'bad' : sourceStatus === 'skipped' ? 'warn' : 'good';
             const coverage =
                 source.coverage === 'partial' ? t('partialCoverage') : source.coverage === 'error' ? t('error') : '';
-            const reason = failed
-                ? source.diagnostics.length
-                    ? source.diagnostics
-                          .map(diagnostic => formatCoverageDiagnostic(source.instanceId || source.sourceId, diagnostic))
-                          .join(' · ')
-                    : t(
-                          source.coverage === 'not-installed'
-                              ? 'notInstalled'
-                              : source.coverage === 'skipped'
-                                ? 'skipped'
-                                : source.coverage === 'partial'
-                                  ? 'partialCoverage'
-                                  : 'error',
-                      )
-                : '';
-            return `<li><div class="integration-status-row"><strong>${esc(source.sourceId)}</strong><span class="badge ${failed ? 'bad' : 'good'}">${esc(status)}${coverage ? ` · ${esc(coverage)}` : ''}</span></div>${source.instanceId ? `<span class="muted integration-instance">${esc(source.instanceId)}</span>` : ''}${reason ? `<p class="integration-reason">${esc(reason)}</p>` : ''}</li>`;
+            const reason =
+                sourceStatus !== 'succeeded'
+                    ? source.diagnostics.length
+                        ? source.diagnostics
+                              .map(diagnostic =>
+                                  formatCoverageDiagnostic(source.instanceId || source.sourceId, diagnostic),
+                              )
+                              .join(' · ')
+                        : t(
+                              source.coverage === 'not-installed'
+                                  ? 'notInstalled'
+                                  : source.coverage === 'skipped'
+                                    ? 'skipped'
+                                    : source.coverage === 'partial'
+                                      ? 'partialCoverage'
+                                      : 'error',
+                          )
+                    : '';
+            return `<li><div class="integration-status-row"><strong>${esc(source.sourceId)}</strong><span class="badge ${statusClass}">${esc(status)}${coverage ? ` · ${esc(coverage)}` : ''}</span></div>${source.instanceId ? `<span class="muted integration-instance">${esc(source.instanceId)}</span>` : ''}${reason ? `<p class="integration-reason">${esc(reason)}</p>` : ''}</li>`;
         })
         .join('');
     const summaryLabel = `${t('sources')}: ${pillCounts.succeeded} ${t('integrationSucceeded')}${pillCounts.failed === undefined ? '' : `, ${pillCounts.failed} ${t('integrationFailed')}`}`;
@@ -4869,6 +5343,10 @@ function renderIntegrationSummary(report?: ScanReport): string {
 }
 function renderTargetUsageActionBar(): string {
     return `<section class="page-action-bar" aria-labelledby="targetUsageTitle"><div><h2 id="targetUsageTitle">${esc(t('targetUsage'))}</h2><p class="muted">${esc(t('targetUsageIntro'))}</p></div><button class="button button-primary" data-action="targetUsage" ${!selected || currentStatus.running || targetUsageLoading ? 'disabled' : ''}>${esc(targetUsageLoading ? t('targetUsageLoading') : t('targetUsageCheck'))}</button></section>`;
+}
+
+function renderTargetUsageIncompleteAlert(): string {
+    return `<div class="alert alert-disclosure" role="status"><details><summary>${esc(t('targetUsageIncompleteSummary'))}</summary><p>${esc(t('targetUsageIncomplete'))}</p></details></div>`;
 }
 function targetUsageLocation(location: TargetUsageLocation): string {
     return (
@@ -4894,64 +5372,38 @@ function renderTargetUsage(): string {
         return `<section class="card">${currentStatus.running ? `<div class="alert">${esc(t('targetUsageScanRunning'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}${targetUsageLoading ? `<div class="progress" aria-label="${esc(t('targetUsageLoading'))}"></div>` : `<div class="empty">${esc(t('targetUsageAwaiting'))}</div>`}</section>`;
     }
 
-    const query = targetUsageQuery.trim().toLowerCase();
-    const filtered = result.items.filter(item => {
-        const details = item.references
-            .map(
-                reference => `${reference.sourceId} ${reference.instanceId} ${targetUsageLocation(reference.location)}`,
-            )
-            .join(' ');
-        return (
-            targetUsageFilterMatches(item.status, targetUsageStatus) &&
-            (!query || `${item.targetId} ${item.family} ${details}`.toLowerCase().includes(query))
-        );
-    });
-    const pages = Math.max(1, Math.ceil(filtered.length / TARGET_USAGE_PAGE_SIZE));
-    targetUsagePage = Math.min(targetUsagePage, pages - 1);
-    const visible = filtered.slice(
-        targetUsagePage * TARGET_USAGE_PAGE_SIZE,
-        (targetUsagePage + 1) * TARGET_USAGE_PAGE_SIZE,
-    );
-    const counts = result.items.reduce(
-        (total, item) => {
-            if (item.status === 'used') {
-                total.used++;
-            } else if (item.status === 'not-referenced') {
-                total.notReferenced++;
-            } else if (item.status === 'unknown') {
-                total.unknown++;
-            }
-            return total;
-        },
-        { used: 0, notReferenced: 0, unknown: 0 },
-    );
-    const rows = visible.length
-        ? visible
-              .map(item => {
-                  const references = item.references
-                      .map(
-                          reference =>
-                              `<div class="finding-location"><strong>${esc(sourceLabel(reference.sourceId))}</strong>${reference.instanceId ? ` · ${esc(reference.instanceId)}` : ''} · ${esc(targetUsageLocation(reference.location))}</div>`,
-                      )
-                      .join('');
-                  const additional = Math.max(0, item.referenceCount - item.references.length);
-                  const statusLabel =
-                      item.status === 'used'
-                          ? t('targetUsageUsedBadge')
-                          : item.status === 'not-referenced'
-                            ? t('targetUsageNotReferencedBadge')
-                            : t('targetUsageUnknownBadge');
-                  const statusClass = item.status === 'used' ? 'good' : 'warn';
-                  const familyName =
-                      item.family === 'alias'
-                          ? 'alias.0.*'
-                          : item.family === 'user-data'
-                            ? '0_userdata.0.*'
-                            : t('targetUsageManualObjects');
-                  return `<button type="button" class="finding-row target-usage-row" data-action="targetUsageDetails" data-target-id="${esc(item.targetId)}" aria-haspopup="dialog"><span class="finding-content"><span class="finding-id">${esc(item.targetId)}</span><span class="finding-location">${esc(familyName)}</span></span><span class="finding-source">${references || `<span class="finding-instance">—</span>`}${additional ? `<span class="finding-instance">${additional} ${esc(t('targetUsageMoreLocations'))}</span>` : ''}</span><span class="badge finding-outcome ${statusClass}">${esc(statusLabel)}</span></button>`;
-              })
-              .join('')
-        : `<div class="empty">${esc(t('targetUsageNoMatches'))}</div>`;
+    const pages = Math.max(1, Math.ceil(result.matchedTotal / TARGET_USAGE_PAGE_SIZE));
+    const visible = result.items;
+    const counts = result.counts;
+    const rows = targetUsageLoading
+        ? `<div class="progress" role="status" aria-label="${esc(t('targetUsageLoading'))}"></div>`
+        : visible.length
+          ? visible
+                .map(item => {
+                    const references = item.references
+                        .map(
+                            reference =>
+                                `<div class="finding-location"><strong>${esc(sourceLabel(reference.sourceId))}</strong>${reference.instanceId ? ` · ${esc(reference.instanceId)}` : ''} · ${esc(targetUsageLocation(reference.location))}</div>`,
+                        )
+                        .join('');
+                    const additional = Math.max(0, item.referenceCount - item.references.length);
+                    const statusLabel =
+                        item.status === 'used'
+                            ? t('targetUsageUsedBadge')
+                            : item.status === 'not-referenced'
+                              ? t('targetUsageNotReferencedBadge')
+                              : t('targetUsageUnknownBadge');
+                    const statusClass = item.status === 'used' ? 'good' : 'warn';
+                    const familyName =
+                        item.family === 'alias'
+                            ? 'alias.0.*'
+                            : item.family === 'user-data'
+                              ? '0_userdata.0.*'
+                              : t('targetUsageManualObjects');
+                    return `<button type="button" class="finding-row target-usage-row" data-action="targetUsageDetails" data-target-id="${esc(item.targetId)}" aria-haspopup="dialog"><span class="finding-content"><span class="finding-id">${esc(item.targetId)}</span><span class="finding-location">${esc(familyName)}</span></span><span class="finding-source">${references || `<span class="finding-instance">—</span>`}${additional ? `<span class="finding-instance">${additional} ${esc(t('targetUsageMoreLocations'))}</span>` : ''}</span><span class="badge finding-outcome ${statusClass}">${esc(statusLabel)}</span></button>`;
+                })
+                .join('')
+          : `<div class="empty">${esc(t('targetUsageNoMatches'))}</div>`;
     const familyDetails = (['alias', 'user-data', 'custom-data'] as const)
         .map(family => {
             const detail = result.families[family];
@@ -4979,7 +5431,8 @@ function renderTargetUsage(): string {
                 `<div class="source target-usage-source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'), t('targetUsageUnsupportedTarget'))).join(', '))}</span>` : ''}</div>`,
         )
         .join('');
-    return `<section class="card">${currentStatus.running ? `<div class="alert">${esc(t('targetUsageScanRunning'))}</div>` : ''}${result.coverage !== 'complete' ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}<div><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageStates'))}</h3>${coverageBadge(result.coverage)}</div><div class="stats target-usage-stats"><div class="stat"><strong>${counts.used}</strong><span>${esc(t('targetUsageUsed'))}</span></div><div class="stat"><strong>${counts.notReferenced}</strong><span>${esc(t('targetUsageNotReferenced'))}</span></div><div class="stat"><strong>${counts.unknown}</strong><span>${esc(t('targetUsageUnknown'))}</span></div></div><div class="source-list target-usage-family-list">${familyDetails}</div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))} · ${result.sources.length}</summary><div class="source-list target-usage-source-list">${sourceDetails || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
+    const pageLabel = `${t('targetUsagePage')} ${targetUsagePage + 1}/${pages} · ${visible.length ? result.offset + 1 : 0}-${result.offset + visible.length} / ${result.matchedTotal}`;
+    return `<section class="card">${currentStatus.running ? `<div class="alert">${esc(t('targetUsageScanRunning'))}</div>` : ''}${result.coverage !== 'complete' ? renderTargetUsageIncompleteAlert() : ''}${targetUsageError ? `<div class="alert error" role="alert">${esc(targetUsageError)}</div>` : ''}<div><section class="card"><div class="card-heading"><h3>${esc(t('targetUsageStates'))}</h3>${coverageBadge(result.coverage)}</div><div class="stats target-usage-stats"><div class="stat"><strong>${counts.used}</strong><span>${esc(t('targetUsageUsed'))}</span></div><div class="stat"><strong>${counts.notReferenced}</strong><span>${esc(t('targetUsageNotReferenced'))}</span></div><div class="stat"><strong>${counts.unknown}</strong><span>${esc(t('targetUsageUnknown'))}</span></div></div><div class="source-list target-usage-family-list">${familyDetails}</div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))} · ${result.sources.length}</summary><div class="source-list target-usage-source-list">${sourceDetails || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
         result.diagnostics.filter(code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference')
             .length
             ? `<ul>${result.diagnostics
@@ -4990,12 +5443,14 @@ function renderTargetUsage(): string {
                   )
                   .join('')}</ul>`
             : ''
-    }</details></section></div><div class="toolbar"><input class="search" id="targetUsageQuery" type="search" placeholder="${esc(t('targetUsageSearch'))}" value="${esc(targetUsageQuery)}" aria-label="${esc(t('targetUsageSearch'))}"><label class="sr-only" for="targetUsageStatus">${esc(t('targetUsageStatus'))}</label><select class="control" id="targetUsageStatus"><option value="review" ${targetUsageStatus === 'review' ? 'selected' : ''}>${esc(t('targetUsageReview'))}</option><option value="used" ${targetUsageStatus === 'used' ? 'selected' : ''}>${esc(t('targetUsageUsed'))}</option><option value="not-referenced" ${targetUsageStatus === 'not-referenced' ? 'selected' : ''}>${esc(t('targetUsageNotReferenced'))}</option><option value="unknown" ${targetUsageStatus === 'unknown' ? 'selected' : ''}>${esc(t('targetUsageUnknown'))}</option></select></div><div class="table-list">${rows}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${filtered.length} · ${esc(t('targetUsagePage'))} ${targetUsagePage + 1}/${pages}</span><div><button class="button button-secondary" data-action="targetUsagePage" data-page="-1" ${targetUsagePage === 0 ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="targetUsagePage" data-page="1" ${targetUsagePage >= pages - 1 ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button></div></div></section>`;
+    }</details></section></div><div class="toolbar"><input class="search" id="targetUsageQuery" type="search" placeholder="${esc(t('targetUsageSearch'))}" value="${esc(targetUsageQuery)}" aria-label="${esc(t('targetUsageSearch'))}"><label class="sr-only" for="targetUsageStatus">${esc(t('targetUsageStatus'))}</label><select class="control" id="targetUsageStatus"><option value="review" ${targetUsageStatus === 'review' ? 'selected' : ''}>${esc(t('targetUsageReview'))}</option><option value="used" ${targetUsageStatus === 'used' ? 'selected' : ''}>${esc(t('targetUsageUsed'))}</option><option value="not-referenced" ${targetUsageStatus === 'not-referenced' ? 'selected' : ''}>${esc(t('targetUsageNotReferenced'))}</option><option value="unknown" ${targetUsageStatus === 'unknown' ? 'selected' : ''}>${esc(t('targetUsageUnknown'))}</option></select></div><div class="table-list">${rows}</div><div class="card-heading target-usage-reference-pagination" style="margin-top:14px"><span class="muted">${esc(pageLabel)}</span><div class="target-usage-reference-controls"><button class="button button-secondary" data-action="targetUsagePrevious" ${targetUsagePage === 0 || targetUsageLoading ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button>${targetUsagePage < pages - 1 ? `<button class="button button-secondary" id="targetUsageLoadMore" data-action="targetUsageMore" ${targetUsageLoading ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button>` : ''}</div></div></section>`;
 }
 function renderTargetUsageDialog(): string {
     const result = targetUsageDetailResponse;
     const count = result?.referenceCount ?? 0;
-    const pages = Math.max(1, Math.ceil(count / TARGET_USAGE_REFERENCE_PAGE_SIZE));
+    const referenceLimit = result ? result.maxOffset + TARGET_USAGE_REFERENCE_PAGE_SIZE : 0;
+    const pages = Math.max(1, Math.ceil(Math.min(count, referenceLimit) / TARGET_USAGE_REFERENCE_PAGE_SIZE));
+    const truncated = !!result && count > referenceLimit;
     if (result) {
         targetUsageDetailPage = Math.min(targetUsageDetailPage, pages - 1);
     }
@@ -5012,9 +5467,9 @@ function renderTargetUsageDialog(): string {
                 `<div class="source" title="${esc(source.instanceId)}"><span class="source-name">${esc(sourceLabel(source.sourceId))}${source.instanceId ? ` · ${esc(source.instanceId)}` : ''}</span>${coverageBadge(source.coverage)}${source.diagnostics.length ? `<span class="finding-instance">${esc(source.diagnostics.map(code => targetUsageSourceDiagnostic(code, t('targetUsageDynamicTargetUsage'), t('targetUsageObjectScanIncomplete'), t('targetUsageUnsupportedTarget'))).join(', '))}</span>` : ''}</div>`,
         )
         .join('');
-    return `<div class="modal-backdrop" data-action="targetUsageBackdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="targetUsageDetailTitle"><div class="dialog-header target-usage-dialog-header"><div class="target-usage-dialog-heading"><h2 id="targetUsageDetailTitle">${esc(t('targetUsageReferenceDetails'))}</h2><div class="finding-id">${esc(targetUsageDetailTarget)}</div><button type="button" class="button button-primary target-usage-reference-search" data-action="targetUsageReferenceSearch" aria-label="${esc(t('targetUsageReferenceSearch'))}">${esc(t('targetUsageReferenceSearch'))}</button>${(result?.referenceCount ?? targetUsageReport?.items.find(item => item.targetId === targetUsageDetailTarget)?.referenceCount ?? 0) > 0 ? `<button type="button" id="targetUsageGraphToggle" class="target-usage-graph-toggle" data-action="targetUsageGraphToggle" aria-controls="targetUsageGraphPanel" aria-expanded="${targetUsageGraphOpen}">${esc(t(targetUsageGraphOpen ? 'targetUsageGraphHide' : 'targetUsageGraphShow'))}</button>` : ''}</div><button type="button" class="close" data-action="close" aria-label="${esc(t('close'))}">×</button></div>${result?.coverage !== 'complete' && result ? `<div class="alert" role="status">${esc(t('targetUsageIncomplete'))}</div>` : ''}${targetUsageDetailLoading ? `<div class="progress" role="status" aria-label="${esc(t('targetUsageLoading'))}"></div>` : ''}${targetUsageDetailError ? `<div class="alert error" role="alert">${esc(targetUsageDetailError)} <button class="button button-quiet" data-action="targetUsageRetry" ${targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('retry'))}</button></div>` : ''}${
+    return `<div class="modal-backdrop" data-action="targetUsageBackdrop"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="targetUsageDetailTitle"><div class="dialog-header target-usage-dialog-header"><div class="target-usage-dialog-heading"><h2 id="targetUsageDetailTitle">${esc(t('targetUsageReferenceDetails'))}</h2><div class="finding-id">${esc(targetUsageDetailTarget)}</div></div><button type="button" class="close" data-action="close" aria-label="${esc(t('close'))}">×</button></div>${result?.coverage !== 'complete' && result ? renderTargetUsageIncompleteAlert() : ''}${targetUsageDetailLoading ? `<div class="progress" role="status" aria-label="${esc(t('targetUsageLoading'))}"></div>` : ''}${targetUsageDetailError ? `<div class="alert error" role="alert">${esc(targetUsageDetailError)} <button class="button button-quiet" data-action="targetUsageRetry" ${targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('retry'))}</button></div>` : ''}${
         result
-            ? `<div class="card-heading"><strong>${esc(t('targetUsageReferenceCount'))}: ${count}</strong>${coverageBadge(result.coverage)}</div>${!targetUsageDetailLoading && !references.length && !targetUsageDetailError ? `<div class="empty">${esc(t('targetUsageNoReferences'))}</div>` : `<div class="table-list">${rows}</div>`}<div class="card-heading" style="margin-top:14px"><span class="muted">${esc(t('targetUsagePage'))} ${targetUsageDetailPage + 1}/${pages}</span><div><button class="button button-secondary" data-action="targetUsageReferencePage" data-page="-1" ${targetUsageDetailPage === 0 || targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="targetUsageReferencePage" data-page="1" ${targetUsageDetailPage >= pages - 1 || targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button></div></div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))}</summary><div class="source-list">${sources || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
+            ? `<div class="card-heading"><strong>${esc(t('targetUsageReferenceCount'))}: ${count}</strong>${coverageBadge(truncated && result.coverage === 'complete' ? 'partial' : result.coverage)}</div>${!targetUsageDetailLoading && !references.length && !targetUsageDetailError ? `<div class="empty">${esc(t('targetUsageNoReferences'))}</div>` : `<div class="table-list">${rows}</div>`}<div class="card-heading target-usage-reference-pagination" style="margin-top:14px"><span class="muted">${esc(t('targetUsagePage'))} ${targetUsageDetailPage + 1}/${pages}</span><div class="target-usage-reference-controls"><button class="button button-secondary" data-action="targetUsageReferencePage" data-page="-1" ${targetUsageDetailPage === 0 || targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('targetUsagePrevious'))}</button> <button class="button button-secondary" data-action="targetUsageReferencePage" data-page="1" ${targetUsageDetailPage >= pages - 1 || targetUsageDetailLoading ? 'disabled' : ''}>${esc(t('targetUsageNext'))}</button>${!targetUsageDetailLoading && count > 0 ? `<button type="button" class="button button-primary target-usage-reference-search" data-action="targetUsageReferenceSearch" aria-label="${esc(t('targetUsageReferenceSearch'))}">${esc(t('targetUsageReferenceSearch'))}</button>` : ''}</div></div><details class="coverage-details"><summary>${esc(t('targetUsageSources'))}</summary><div class="source-list">${sources || `<div class="empty">${esc(t('targetUsageNoStates'))}</div>`}</div>${
                   result.diagnostics.filter(
                       code => code !== 'source-coverage-incomplete' && code !== 'uncertain-reference',
                   ).length
@@ -5028,7 +5483,7 @@ function renderTargetUsageDialog(): string {
                       : ''
               }</details>`
             : ''
-    }<section id="targetUsageGraphPanel" class="target-usage-graph-panel" aria-live="polite" ${targetUsageGraphOpen ? '' : 'hidden'}>${targetUsageGraphLoading ? `<div class="progress" role="status" aria-label="${esc(t('loading'))}"></div>` : ''}${targetUsageGraphError ? `<div class="alert error" role="alert">${esc(targetUsageGraphError)} <button class="button button-quiet" data-action="targetUsageGraphRetry" ${targetUsageGraphLoading ? 'disabled' : ''}>${esc(t('retry'))}</button></div>` : ''}${!targetUsageGraphLoading && !targetUsageGraphError ? renderTargetUsageGraphPanel() : ''}</section></section></div>`;
+    }</section></div>`;
 }
 function renderOutcomeFilter(): string {
     const summary = filters.outcomes.length ? filters.outcomes.map(outcomeLabel).join(', ') : t('outcome');
@@ -5055,6 +5510,10 @@ function clearAliasDeletionSelection(): void {
     aliasDeletionSelectionReportId = currentStatus.report?.id ?? '';
     aliasDeletionSelectionNotice = '';
 }
+function renderAliasWaitDialog(): string {
+    const label = t(aliasDeletionPreparing ? 'aliasBatchPreparing' : 'aliasObjectRemoving');
+    return `<div class="modal-backdrop"><section class="dialog alias-wait-dialog" id="aliasWaitDialog" role="dialog" aria-modal="true" aria-labelledby="aliasWaitTitle" tabindex="-1"><h2 id="aliasWaitTitle">${esc(label)}</h2><progress aria-label="${esc(label)}"></progress></section></div>`;
+}
 function renderAliasDeletionDialog(): string {
     if (!aliasDeletionDialog) {
         return '';
@@ -5074,7 +5533,7 @@ function renderAliasDeletionDialog(): string {
                     })
                     .join('') ?? '';
             const knownReferences = inbound?.count
-                ? `<p>${esc(t('aliasBatchKnownReferences'))}: ${inbound.count}${inbound.truncated ? '+' : ''}</p><details><summary>${esc(t('aliasBatchKnownReferences'))}</summary><ul>${references}</ul></details>`
+                ? `<details><summary>${esc(t('aliasBatchKnownReferences'))}: ${inbound.count}${inbound.truncated ? '+' : ''}</summary><ul>${references}</ul></details>`
                 : `<p>${esc(t('aliasBatchNoReferences'))}</p>`;
             return `<li class="alias-batch-item"><strong><code>${esc(item.aliasId)}</code></strong><span>→ <code>${esc(item.targetId)}</code></span>${knownReferences}${inbound?.uncertain ? `<p class="muted">${esc(t('partialCoverage'))}</p>` : ''}</li>`;
         })
@@ -5083,9 +5542,9 @@ function renderAliasDeletionDialog(): string {
         preparation.inboundCoverage !== 'complete' ||
         preparation.reportCoverage !== 'complete' ||
         preparation.inboundDiagnostics.length
-            ? `<div class="alert" role="status">${esc(t('aliasBatchCoverageWarning'))}<ul>${preparation.inboundDiagnostics.map(item => `<li>${esc(item)}</li>`).join('')}</ul></div>`
+            ? `<div class="alert" role="status">${esc(t('aliasBatchCoverageWarning'))}${preparation.inboundDiagnostics.length ? `<details><summary>${esc(t('details'))}</summary><ul>${preparation.inboundDiagnostics.map(item => `<li>${esc(item)}</li>`).join('')}</ul></details>` : ''}</div>`
             : '';
-    const backup = `<section class="alias-batch-backup"><strong>${esc(preview ? 'Preview: simulated backup' : t('aliasBatchBackupReady'))}</strong><p><code>${esc(preparation.backup.fileName)}</code> · ${preparation.backup.byteLength} bytes</p><details><summary>${esc(t('aliasBatchBackupReady'))}</summary><p>${esc(t('aliasBatchBackupFormat'))}</p><p>${esc(t('aliasBatchBackupRetention'))}</p><p>${esc(t('aliasBatchBackupRestore'))}</p></details><button class="button button-secondary" data-action="downloadAliasDeletionBackup" ${aliasDeletionBusy ? 'disabled' : ''}>${esc(t('aliasBatchBackupDownload'))}</button></section>`;
+    const backup = `<section class="alias-batch-backup"><strong>${esc(t(preview ? 'aliasBatchBackupPreview' : 'aliasBatchBackupReady'))}</strong><p><code>${esc(preparation.backup.fileName)}</code> (UTC) · ${preparation.backup.byteLength} bytes</p><details><summary>${esc(t('details'))}</summary><p>${esc(t('aliasBatchBackupFormat'))}</p><p>${esc(t('aliasBatchBackupRetention'))}</p><p>${esc(t('aliasBatchBackupRestore'))}</p></details><button class="button button-secondary" data-action="downloadAliasDeletionBackup" ${aliasDeletionBusy ? 'disabled' : ''}>${esc(t('aliasBatchBackupDownload'))}</button></section>`;
     const confirmPhase = aliasDeletionDialog.phase === 'confirm';
     const results =
         aliasDeletionDialog.phase === 'result'
@@ -5099,10 +5558,9 @@ function renderAliasDeletionDialog(): string {
                   )}</ul>${aliasDeletionDialog.result.followUpScan ? `<p class="muted">${esc(t('started'))}</p>` : ''}`
             : `<p class="muted">${esc(t('aliasBatchReviewWarning'))}</p><label class="alias-batch-ack"><input id="aliasBatchRiskAcknowledged" type="checkbox" ${aliasDeletionRiskAcknowledged ? 'checked' : ''}><span>${esc(t('aliasBatchRiskAcknowledgement'))}</span></label>`;
     const confirmEnabled = confirmPhase && !aliasDeletionBusy && aliasDeletionRiskAcknowledged;
-    return `<div class="modal-backdrop alias-batch-backdrop" data-action="aliasBatchBackdrop"><section class="dialog alias-batch-dialog" role="dialog" aria-modal="true" aria-labelledby="aliasBatchTitle"><div class="dialog-header"><div><h2 id="aliasBatchTitle">${esc(t('aliasBatchTitle'))}</h2></div><button class="close" id="aliasBatchClose" data-action="closeAliasBatch" aria-label="${esc(t('close'))}" ${aliasDeletionBusy ? 'disabled' : ''}>×</button></div><div class="alias-batch-summary"><strong>${preparation.count}</strong> ${esc(t('aliasBatchSelected'))}</div>${coverageWarning}<ol class="alias-batch-items">${items}</ol>${backup}${results}${aliasDeletionError ? `<div class="alert error" role="alert">${esc(aliasDeletionError)}</div>` : ''}<div class="alias-batch-actions">${confirmPhase ? `<button class="button button-danger" data-action="confirmAliasDeletion" ${confirmEnabled ? '' : 'disabled'}>${esc(aliasDeletionBusy ? t('aliasBatchDeleting') : t('aliasBatchConfirm'))}</button>` : ''}<button class="button button-secondary" data-action="closeAliasBatch" ${aliasDeletionBusy ? 'disabled' : ''}>${esc(confirmPhase ? t('cancel') : t('close'))}</button></div></section></div>`;
+    return `<div class="modal-backdrop alias-batch-backdrop" data-action="aliasBatchBackdrop"><section class="dialog alias-batch-dialog" role="dialog" aria-modal="true" aria-labelledby="aliasBatchTitle"><div class="dialog-header"><div><h2 id="aliasBatchTitle">${esc(t('aliasBatchTitle'))}</h2></div><button class="close" id="aliasBatchClose" data-action="closeAliasBatch" aria-label="${esc(t('close'))}" ${aliasDeletionBusy ? 'disabled' : ''}>×</button></div><div class="alias-batch-summary"><strong>${preparation.count}</strong> ${esc(t('aliasBatchSelected'))}</div>${coverageWarning}<ol class="alias-batch-items">${items}</ol>${backup}${results}${aliasDeletionError ? `<div class="alert error" role="alert">${esc(aliasDeletionError)}</div>` : ''}<div class="alias-batch-actions">${confirmPhase ? `<button class="button button-danger" data-action="confirmAliasDeletion" ${confirmEnabled ? '' : 'disabled'}>${esc(aliasDeletionBusy ? t('aliasBatchDeleting') : t('aliasBatchConfirm'))}</button>` : ''}<button class="button button-secondary" data-action="closeAliasBatch" ${aliasDeletionBusy ? 'disabled' : ''}>${esc(t('close'))}</button></div></section></div>`;
 }
 function renderFindings(): string {
-    const visibleEligible = items.filter(aliasBatchDeletable);
     const selectedCount = aliasDeletionSelection.size;
     const sources = [
         ...new Set([...(currentStatus.report?.sources.map(s => s.sourceId) || []), ...items.map(f => f.sourceId)]),
@@ -5114,7 +5572,7 @@ function renderFindings(): string {
             ),
         ),
     ];
-    return `<section class="card"><div class="card-heading"><h3>${esc(t('findings'))} <span class="muted">(${total})</span></h3><button class="button button-secondary" data-action="export">${esc(t('export'))}</button></div><div class="toolbar"><input class="search" id="query" type="search" placeholder="${esc(t('search'))}" value="${esc(filters.query)}" aria-label="${esc(t('search'))}"><div class="filters"><label class="sr-only" for="filterSource">${esc(t('source'))}</label><select class="control" id="filterSource"><option value="">${esc(t('source'))}</option>${sources.map(s => `<option value="${esc(s)}" ${filters.sourceId === s ? 'selected' : ''}>${esc(sourceLabel(s))}</option>`).join('')}</select><label class="sr-only" for="filterInstance">${esc(t('instance'))}</label><select class="control" id="filterInstance"><option value="">${esc(t('instance'))}</option>${sourceInstances.map(id => `<option value="${esc(id)}" ${filters.instanceId === id ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select>${renderOutcomeFilter()}<label class="sr-only" for="filterStatus">${esc(t('status'))}</label><select class="control" id="filterStatus"><option value="">${esc(t('status'))}</option>${['active', 'inactive', 'stale', 'ignored'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${esc(t(s))}</option>`).join('')}</select></div></div><div class="alias-batch-toolbar"><p class="alias-batch-instruction">${esc(t('aliasBatchSelectHint'))}</p><span class="muted">${esc(t('aliasBatchSelected'))}: ${selectedCount} / 25</span><button class="button button-secondary alias-batch-selection-action" data-action="selectVisibleAliasFindings" ${!visibleEligible.length || currentStatus.running ? 'disabled' : ''}>${esc(t('aliasBatchSelectVisible'))} (${visibleEligible.length})</button><button class="button button-secondary alias-batch-selection-action" data-action="selectFilteredAliasFindings" ${!currentStatus.report || currentStatus.running ? 'disabled' : ''}>${esc(t('aliasBatchSelectAll'))}</button><button class="button button-quiet alias-batch-selection-action" data-action="clearAliasDeletionSelection" ${!selectedCount ? 'disabled' : ''}>${esc(t('aliasBatchClear'))}</button><button class="button button-danger" data-action="prepareAliasDeletion" ${!selectedCount || currentStatus.running || aliasDeletionBusy ? 'disabled' : ''}>${esc(aliasDeletionBusy ? t('loading') : t('aliasBatchPrepare'))}</button></div>${aliasDeletionSelectionNotice ? `<div class="alert" role="status">${esc(aliasDeletionSelectionNotice)}</div>` : ''}<div class="table-list">${renderFindingList(items)}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${offset >= total ? esc(t('allLoaded')) : `${items.length} / ${total}`}</span>${offset < total ? `<button class="button button-secondary" id="findingsLoadMore" data-action="more">${esc(t('loadingMore'))}</button>` : ''}</div></section>`;
+    return `<section class="card"><div class="card-heading"><h3>${esc(t('findings'))} <span class="muted">(${total})</span></h3><button class="button button-secondary" data-action="export">${esc(t('export'))}</button></div><div class="toolbar"><input class="search" id="query" type="search" placeholder="${esc(t('search'))}" value="${esc(filters.query)}" aria-label="${esc(t('search'))}"><div class="filters"><label class="sr-only" for="filterSource">${esc(t('source'))}</label><select class="control" id="filterSource"><option value="">${esc(t('source'))}</option>${sources.map(s => `<option value="${esc(s)}" ${filters.sourceId === s ? 'selected' : ''}>${esc(sourceLabel(s))}</option>`).join('')}</select><label class="sr-only" for="filterInstance">${esc(t('instance'))}</label><select class="control" id="filterInstance"><option value="">${esc(t('instance'))}</option>${sourceInstances.map(id => `<option value="${esc(id)}" ${filters.instanceId === id ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select>${renderOutcomeFilter()}<label class="sr-only" for="filterStatus">${esc(t('status'))}</label><select class="control" id="filterStatus"><option value="">${esc(t('status'))}</option>${['active', 'inactive', 'stale', 'ignored'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${esc(t(s))}</option>`).join('')}</select></div></div><div class="alias-batch-toolbar"><p class="alias-batch-instruction">${esc(t('aliasBatchSelectHint'))}</p><div class="alias-batch-selection"><span class="muted">${esc(t('aliasBatchSelected'))}: ${selectedCount} / 25</span><button class="button button-secondary alias-batch-selection-action" data-action="selectFilteredAliasFindings" title="${esc(t('aliasBatchSelectAll'))}" aria-label="${esc(t('aliasBatchSelectAll'))}" ${!currentStatus.report || currentStatus.running ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h14v14M3 7h14v14H3z"></path><path d="m6 14 3 3 5-6"></path></svg></button><button class="button button-quiet alias-batch-selection-action" data-action="clearAliasDeletionSelection" title="${esc(t('aliasBatchClear'))}" aria-label="${esc(t('aliasBatchClear'))}" ${!selectedCount ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="m8 8 8 8m0-8-8 8"></path></svg></button></div>${selectedCount ? `<button class="button button-danger alias-batch-review" data-action="prepareAliasDeletion" ${currentStatus.running || aliasDeletionBusy ? 'disabled' : ''}>${esc(aliasDeletionBusy ? t('aliasBatchPreparing') : t('aliasBatchPrepare'))}</button>` : ''}</div>${aliasDeletionSelectionNotice ? `<div class="alert" role="status">${esc(aliasDeletionSelectionNotice)}</div>` : ''}<div class="table-list">${renderFindingList(items)}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${offset >= total ? esc(t('allLoaded')) : `${items.length} / ${total}`}</span>${offset < total ? `<button class="button button-secondary" id="findingsLoadMore" data-action="more">${esc(t('loadingMore'))}</button>` : ''}</div></section>`;
 }
 function renderFindingList(list: Finding[]): string {
     if (!list.length) {
@@ -5139,7 +5597,7 @@ function renderFindingList(list: Finding[]): string {
             const selectable = activeView === 'findings' && aliasBatchDeletable(f);
             const checked = aliasDeletionSelection.has(f.key);
             const checkbox = selectable
-                ? `<label class="alias-batch-checkbox" aria-label="${esc(t('aliasBatchSelectVisible'))}: ${esc(name)}"><input id="alias-batch-finding-${esc(f.key)}" type="checkbox" data-action="toggleAliasDeletionFinding" data-finding-key="${esc(f.key)}" ${checked ? 'checked' : ''} ${!checked && aliasDeletionSelection.size >= 25 ? 'disabled' : ''}><span class="sr-only">${esc(t('aliasBatchSelectVisible'))}</span></label>`
+                ? `<label class="alias-batch-checkbox" aria-label="${esc(t('aliasBatchSelectOne'))}: ${esc(name)}"><input id="alias-batch-finding-${esc(f.key)}" type="checkbox" data-action="toggleAliasDeletionFinding" data-finding-key="${esc(f.key)}" ${checked ? 'checked' : ''} ${!checked && aliasDeletionSelection.size >= 25 ? 'disabled' : ''}><span class="sr-only">${esc(t('aliasBatchSelectOne'))}</span></label>`
                 : activeView === 'findings'
                   ? '<span class="alias-batch-checkbox-placeholder" aria-hidden="true"></span>'
                   : '';
@@ -5245,6 +5703,88 @@ async function loadSourceLine(finding: Finding): Promise<void> {
         }
     }
 }
+async function vis2EditorUrlForFinding(finding: Finding): Promise<string | undefined> {
+    if (!connection) {
+        return undefined;
+    }
+
+    const [vis2Instances, webInstances, currentInstance] = await Promise.all([
+        connection.getAdapterInstances('vis-2', true),
+        connection.getAdapterInstances('web', true),
+        connection.getCurrentInstance(),
+    ]);
+    const vis2Instance = vis2Instances.find(instance => instance._id === `system.adapter.${finding.instanceId}`);
+    if (!vis2Instance) {
+        return undefined;
+    }
+    const vis2Host = vis2Instance.common.host;
+    const defaultLink = vis2Instance.common.localLinks?._default;
+    const linkTemplate = typeof defaultLink === 'string' ? defaultLink : defaultLink?.link;
+    if (!vis2Host || !linkTemplate) {
+        return undefined;
+    }
+
+    const matchingWebInstances = webInstances.filter(
+        instance => instance.common.enabled && instance.common.host === vis2Host,
+    );
+    if (matchingWebInstances.length !== 1) {
+        return undefined;
+    }
+
+    const adminInstances = currentInstance.startsWith('admin.')
+        ? await connection.getAdapterInstances('admin', true)
+        : [];
+    const currentAdmin = adminInstances.find(instance => instance._id === `system.adapter.${currentInstance}`);
+    const adminHost = currentAdmin?.common.host;
+    const webInstance = matchingWebInstances[0];
+    const configuredAddress = webInstance.native.bind || webInstance.native.ip;
+    const needsHostAddress =
+        typeof configuredAddress !== 'string' ||
+        !configuredAddress ||
+        configuredAddress === '0.0.0.0' ||
+        configuredAddress === '::' ||
+        configuredAddress === '*';
+    const hostAddresses =
+        needsHostAddress && webInstance.common.host !== adminHost
+            ? await connection.getIpAddresses(webInstance.common.host)
+            : [];
+
+    return resolveVis2EditorUrl(
+        linkTemplate,
+        webInstances,
+        vis2Host,
+        adminHost,
+        window.parent.location.hostname,
+        hostAddresses,
+    );
+}
+
+async function auraFrontendUrlForFinding(finding: Finding): Promise<string | undefined> {
+    const adminConnection = connection;
+    if (!adminConnection) {
+        return undefined;
+    }
+
+    const [auraInstances, webInstances, currentInstance] = await Promise.all([
+        adminConnection.getAdapterInstances('aura', true),
+        adminConnection.getAdapterInstances('web', true),
+        adminConnection.getCurrentInstance(),
+    ]);
+    const adminInstances = currentInstance.startsWith('admin.')
+        ? await adminConnection.getAdapterInstances('admin', true)
+        : [];
+    const currentAdmin = adminInstances.find(instance => instance._id === `system.adapter.${currentInstance}`);
+
+    return resolveAuraFrontendUrl(
+        finding.instanceId,
+        auraInstances,
+        webInstances,
+        currentAdmin?.common.host,
+        window.parent.location.hostname,
+        host => adminConnection.getIpAddresses(host),
+    );
+}
+
 function renderModal(f: Finding): string {
     const loc = f.location;
     const guidance = findingGuidance(f);
@@ -5253,19 +5793,7 @@ function renderModal(f: Finding): string {
     const enumMemberError = !!enumMemberStatus && enumMemberStatus !== 'enumMemberRemoving';
     const canRemoveEnumMember =
         findingActionKey(f) === 'removeEnumMember' && enumMemberRemovable(f) && !!enumMemberDetails(f);
-    const location =
-        [
-            findingLocationLabel(f),
-            loc.project,
-            loc.view,
-            loc.widget,
-            loc.file,
-            findingObjectLocation(f),
-            loc.line && `line ${loc.line}${loc.column ? `:${loc.column}` : ''}`,
-            loc.path && JSON.stringify(loc.path),
-        ]
-            .filter(Boolean)
-            .join(' · ') || '—';
+    const location = findingDetailLocation(f);
     const secondary = findingSecondaryField(f);
     const secondaryValue =
         secondary.label === 'aliasTarget'
@@ -5273,11 +5801,15 @@ function renderModal(f: Finding): string {
             : secondary.label === 'enumMember'
               ? (secondary.value ?? location)
               : location;
-    const destination = findingAdminDestination(f);
+    const destination = findingDetailAdminDestination(f);
     const adminDestinationAction = destination
-        ? opensAdminDestinationInNewTab(destination)
-            ? `<a class="button button-secondary" href="${esc(new URL(destination.hash, window.parent.location.href).href)}" target="_blank" rel="noopener">${esc(t(destination.label))}</a>`
-            : `<button class="button button-secondary" data-action="adminDestination">${esc(t(destination.label))}</button>`
+        ? destination.label === 'openVis2Editor' || destination.label === 'openAuraFrontend'
+            ? `<button class="button button-secondary" data-action="adminDestination">${esc(t(destination.label))}</button>`
+            : destination.hash
+              ? opensAdminDestinationInNewTab(destination)
+                  ? `<a class="button button-secondary" href="${esc(new URL(destination.hash, window.parent.location.href).href)}" target="_blank" rel="noopener">${esc(t(destination.label))}</a>`
+                  : `<button class="button button-secondary" data-action="adminDestination">${esc(t(destination.label))}</button>`
+              : ''
         : '';
     const canRemoveAliasObject = !!aliasDeletionId(f);
     const primaryActions = `${adminDestinationAction}${aliasRepairable(f) ? `<button class="button button-secondary" id="repairAliasTarget" data-action="repairAlias" ${currentStatus.running || aliasRepairStatus === 'aliasRepairLoading' || aliasRepairStatus === 'aliasRepairSaving' ? 'disabled' : ''}>${esc(t('repairAlias'))}</button>` : ''}`;
@@ -5316,6 +5848,8 @@ function renderModal(f: Finding): string {
             </dl>
             ${renderSourceLine(f)}
             ${actionGroups}
+            ${vis2EditorError && destination?.label === 'openVis2Editor' ? `<p class="copy-status failure" role="alert">${esc(t('vis2EditorUnavailable'))}</p>` : ''}
+            ${auraFrontendError && destination?.label === 'openAuraFrontend' ? `<p class="copy-status failure" role="alert">${esc(t('auraFrontendUnavailable'))}</p>` : ''}
             ${aliasRepairStatus ? `<p class="copy-status ${aliasRepairError ? 'failure' : ''}" role="${aliasRepairError ? 'alert' : 'status'}">${esc(t(aliasRepairStatus))}</p>` : ''}
             ${enumMemberStatus ? `<p class="copy-status ${enumMemberError ? 'failure' : ''}" role="${enumMemberError ? 'alert' : 'status'}">${esc(t(enumMemberStatus))}</p>` : ''}
             ${aliasObjectStatus ? `<p class="copy-status ${aliasObjectStatus === 'aliasObjectRemoving' ? '' : 'failure'}" role="${aliasObjectStatus === 'aliasObjectRemoving' ? 'status' : 'alert'}">${esc(t(aliasObjectStatus))}</p>` : ''}
@@ -5323,13 +5857,100 @@ function renderModal(f: Finding): string {
         </section>
     </div>`;
 }
+function updateScopeControls(instance?: string): void {
+    const settings = scanSettings;
+    if (!settings) {
+        return;
+    }
+    app.querySelectorAll<HTMLInputElement>('[data-scope-instance], [data-scope-script]').forEach(input => {
+        const inputInstance = input.dataset.scopeInstance ?? input.dataset.instance;
+        if (!inputInstance || (instance && inputInstance !== instance)) {
+            return;
+        }
+        const paths = settings.scope.excludedScripts[inputInstance] ?? [];
+        const included = settings.scope.includedScripts[inputInstance] ?? [];
+        const instanceExcluded = settings.scope.excludedInstances.includes(inputInstance);
+        if (input.dataset.scopeInstance === inputInstance) {
+            input.checked = !instanceExcluded;
+            input.indeterminate = hasMixedBranchState(paths, included, 'script.js', instanceExcluded);
+        } else if (input.dataset.scopeScript) {
+            const path = input.dataset.scopeScript;
+            input.checked = !branchExcluded(paths, included, path, instanceExcluded);
+            input.indeterminate = hasMixedBranchState(paths, included, path, instanceExcluded);
+        }
+    });
+}
 function bind(): void {
+    app.querySelectorAll<HTMLButtonElement>('[data-scope-branch]').forEach(button => {
+        button.addEventListener('click', () => {
+            if (!scanSettings || !button.dataset.instance) {
+                return;
+            }
+            const instance = button.dataset.instance;
+            const path = button.dataset.path;
+            if (path) {
+                scanSettings.scope.excludedScripts[instance] = setBranchExcluded(
+                    scanSettings.scope.excludedScripts[instance] ?? [],
+                    path,
+                    true,
+                );
+                scanSettings.scope.includedScripts[instance] = setBranchExcluded(
+                    scanSettings.scope.includedScripts[instance] ?? [],
+                    path,
+                    false,
+                );
+            } else {
+                scanSettings.scope.excludedInstances = [
+                    ...new Set([...scanSettings.scope.excludedInstances, instance]),
+                ];
+                scanSettings.scope.includedScripts[instance] = [];
+            }
+            updateScopeControls(instance);
+        });
+    });
+    app.querySelectorAll<HTMLInputElement>('[data-scope-instance], [data-scope-script]').forEach(input => {
+        input.addEventListener('change', () => {
+            if (!scanSettings) {
+                return;
+            }
+            const instance = input.dataset.scopeInstance ?? input.dataset.instance!;
+            const path = input.dataset.scopeScript;
+            if (path) {
+                const next = setBranchState(
+                    scanSettings.scope.excludedScripts[instance] ?? [],
+                    scanSettings.scope.includedScripts[instance] ?? [],
+                    path,
+                    !input.checked,
+                    scanSettings.scope.excludedInstances.includes(instance),
+                );
+                scanSettings.scope.excludedScripts[instance] = next.excluded;
+                scanSettings.scope.includedScripts[instance] = next.included;
+            } else {
+                if (input.checked) {
+                    scanSettings.scope.excludedInstances = scanSettings.scope.excludedInstances.filter(
+                        id => id !== instance,
+                    );
+                    scanSettings.scope.excludedScripts[instance] = [];
+                    scanSettings.scope.includedScripts[instance] = [];
+                } else {
+                    scanSettings.scope.excludedInstances = [
+                        ...new Set([...scanSettings.scope.excludedInstances, instance]),
+                    ];
+                    scanSettings.scope.includedScripts[instance] = [];
+                }
+            }
+            updateScopeControls(instance);
+        });
+    });
     app.querySelectorAll<HTMLElement>('[data-view]').forEach(el =>
         el.addEventListener('click', () => {
             activeView = el.dataset.view!;
             render();
             if (activeView === 'findings') {
                 void loadFindings(true);
+            }
+            if (activeView === 'scanSettings') {
+                void loadScanSettings();
             }
             if (activeView === 'history') {
                 void loadHistory();
@@ -5471,6 +6092,8 @@ function bind(): void {
         el.addEventListener('click', () => {
             modalOpener = el;
             modalFinding = items.find(f => f.key === el.dataset.finding);
+            vis2EditorError = false;
+            auraFrontendError = false;
             sourceLineRevision++;
             sourceLineLoadingKey = '';
             sourceLineResult = undefined;
@@ -5520,8 +6143,7 @@ function bind(): void {
     );
     app.querySelector<HTMLInputElement>('#targetUsageQuery')?.addEventListener('input', e => {
         targetUsageQuery = (e.target as HTMLInputElement).value;
-        targetUsagePage = 0;
-        render();
+        scheduleTargetUsagePage();
     });
     app.querySelector<HTMLSelectElement>('#targetUsageStatus')?.addEventListener('change', e => {
         const value = (e.target as HTMLSelectElement).value;
@@ -5529,8 +6151,7 @@ function bind(): void {
             return;
         }
         targetUsageStatus = value;
-        targetUsagePage = 0;
-        render();
+        void loadTargetUsagePage(0);
     });
     app.querySelector<HTMLInputElement>('#referenceTarget')?.addEventListener('input', event => {
         referenceTargetQuery = (event.target as HTMLInputElement).value;
@@ -5818,9 +6439,9 @@ async function removeAliasObjectWithConfirmation(finding: Finding): Promise<void
         sourceLineLoadingKey = '';
         sourceLineResult = undefined;
         copyStatus = '';
+        render();
         modalOpener?.focus();
         modalOpener = null;
-        render();
         await refresh();
     } catch (error) {
         if (!isCurrentAliasObjectFinding(finding, instance, reportId)) {
@@ -5836,6 +6457,13 @@ async function removeAliasObjectWithConfirmation(finding: Finding): Promise<void
                     ? 'aliasObjectOffline'
                     : 'aliasObjectFailure';
         render();
+        app.querySelector<HTMLButtonElement>('#removeAliasObject')?.focus();
+    } finally {
+        if (aliasObjectStatus === 'aliasObjectRemoving') {
+            aliasObjectStatus = '';
+            render();
+            app.querySelector<HTMLButtonElement>('#removeAliasObject')?.focus();
+        }
     }
 }
 async function openAliasPicker(finding: Finding): Promise<void> {
@@ -5890,64 +6518,89 @@ async function openAliasPicker(finding: Finding): Promise<void> {
     }
 }
 let searchTimer: number | undefined;
-async function loadTargetUsageGraph(): Promise<void> {
-    const targetId = targetUsageDetailTarget;
+async function loadTargetUsagePage(page: number): Promise<void> {
+    const report = targetUsageReport;
     const instance = selected;
-    if (!targetId || !targetUsageGraphOpen) {
+    if (!report) {
         return;
     }
-    const revision = ++targetUsageGraphRevision;
-    targetUsageGraphLoading = true;
-    targetUsageGraphError = '';
+    if (targetUsagePageTimer !== undefined) {
+        clearTimeout(targetUsagePageTimer);
+        targetUsagePageTimer = undefined;
+    }
+    const revision = ++targetUsageRevision;
+    const reportId = report.reportId;
+    targetUsagePage = page;
+    targetUsageLoading = true;
+    targetUsageError = '';
     render();
     try {
-        const result = await send<ReferenceSearchResult>('searchReferences', {
-            targetId,
-            limit: REFERENCE_PAGE_SIZE,
+        const result = await send<TargetUsageReport>('targetUsagePage', {
+            reportId,
+            offset: page * TARGET_USAGE_PAGE_SIZE,
+            limit: TARGET_USAGE_PAGE_SIZE,
+            query: targetUsageQuery,
+            status: targetUsageStatus,
+            lineLabel: t('sourceLineNumber'),
         });
-        if (
-            revision !== targetUsageGraphRevision ||
-            instance !== selected ||
-            targetId !== targetUsageDetailTarget ||
-            !targetUsageGraphOpen
-        ) {
+        if (revision !== targetUsageRevision || instance !== selected || reportId !== result.reportId) {
             return;
         }
-        targetUsageGraphResult = result;
+        const lastPage = Math.max(0, Math.ceil(result.matchedTotal / TARGET_USAGE_PAGE_SIZE) - 1);
+        if (page > lastPage) {
+            await loadTargetUsagePage(lastPage);
+            return;
+        }
+        targetUsageReport = result;
     } catch (error) {
-        if (
-            revision !== targetUsageGraphRevision ||
-            instance !== selected ||
-            targetId !== targetUsageDetailTarget ||
-            !targetUsageGraphOpen
-        ) {
+        if (revision !== targetUsageRevision || instance !== selected) {
             return;
         }
         const message = error instanceof Error ? error.message : '';
-        targetUsageGraphError =
+        if (message.includes('Target usage report expired')) {
+            targetUsageReport = undefined;
+            targetUsagePage = 0;
+        }
+        targetUsageError =
             message === 'scan-running' || message === 'usage-running'
                 ? t('targetUsageScanRunning')
                 : message === 'forbidden'
                   ? t('acl')
                   : message === 'offline'
                     ? t('offline')
-                    : t('failed');
+                    : t('targetUsageFailure');
     } finally {
-        if (
-            revision === targetUsageGraphRevision &&
-            instance === selected &&
-            targetId === targetUsageDetailTarget &&
-            targetUsageGraphOpen
-        ) {
-            targetUsageGraphLoading = false;
+        if (revision === targetUsageRevision && instance === selected) {
+            targetUsageLoading = false;
             render();
         }
     }
 }
+function scheduleTargetUsagePage(): void {
+    targetUsagePage = 0;
+    if (targetUsagePageTimer !== undefined) {
+        clearTimeout(targetUsagePageTimer);
+        targetUsagePageTimer = undefined;
+    }
+    if (!targetUsageReport) {
+        render();
+        return;
+    }
+    targetUsageRevision++;
+    targetUsageReport = { ...targetUsageReport, offset: 0, matchedTotal: 0, items: [] };
+    targetUsageLoading = true;
+    targetUsageError = '';
+    render();
+    targetUsagePageTimer = window.setTimeout(() => {
+        targetUsagePageTimer = undefined;
+        void loadTargetUsagePage(0);
+    }, 180);
+}
 async function loadTargetUsageReferences(page: number): Promise<void> {
     const targetId = targetUsageDetailTarget;
+    const reportId = targetUsageReport?.reportId;
     const instance = selected;
-    if (!targetId) {
+    if (!targetId || !reportId) {
         return;
     }
     const revision = ++targetUsageDetailRevision;
@@ -5958,24 +6611,46 @@ async function loadTargetUsageReferences(page: number): Promise<void> {
     render();
     try {
         const result = await send<TargetUsageReferencePage>('targetUsageReferences', {
+            reportId,
             targetId,
             offset: page * TARGET_USAGE_REFERENCE_PAGE_SIZE,
             limit: TARGET_USAGE_REFERENCE_PAGE_SIZE,
         });
-        if (revision !== targetUsageDetailRevision || instance !== selected || targetId !== targetUsageDetailTarget) {
+        if (
+            revision !== targetUsageDetailRevision ||
+            instance !== selected ||
+            targetId !== targetUsageDetailTarget ||
+            reportId !== targetUsageReport?.reportId ||
+            result.reportId !== reportId
+        ) {
             return;
         }
-        const lastPage = Math.max(0, Math.ceil(result.referenceCount / TARGET_USAGE_REFERENCE_PAGE_SIZE) - 1);
+        const lastPage = Math.max(
+            0,
+            Math.min(
+                Math.ceil(result.referenceCount / TARGET_USAGE_REFERENCE_PAGE_SIZE) - 1,
+                Math.floor(result.maxOffset / TARGET_USAGE_REFERENCE_PAGE_SIZE),
+            ),
+        );
         if (page > lastPage) {
             await loadTargetUsageReferences(lastPage);
             return;
         }
         targetUsageDetailResponse = result;
     } catch (error) {
-        if (revision !== targetUsageDetailRevision || instance !== selected || targetId !== targetUsageDetailTarget) {
+        if (
+            revision !== targetUsageDetailRevision ||
+            instance !== selected ||
+            targetId !== targetUsageDetailTarget ||
+            reportId !== targetUsageReport?.reportId
+        ) {
             return;
         }
         const message = error instanceof Error ? error.message : '';
+        if (message.includes('Target usage references expired') && page > 0) {
+            await loadTargetUsageReferences(0);
+            return;
+        }
         targetUsageDetailError =
             message === 'scan-running' || message === 'usage-running'
                 ? t('targetUsageScanRunning')
@@ -5991,17 +6666,8 @@ async function loadTargetUsageReferences(page: number): Promise<void> {
         }
     }
 }
-function resetTargetUsageGraph(): void {
-    targetUsageGraphRevision++;
-    targetUsageGraphOpen = false;
-    targetUsageGraphResult = undefined;
-    targetUsageGraphZoom = 1;
-    targetUsageGraphLoading = false;
-    targetUsageGraphError = '';
-}
 function closeTargetUsageDialog(): void {
     const targetId = targetUsageDetailTarget;
-    resetTargetUsageGraph();
     targetUsageDetailRevision++;
     targetUsageDetailTarget = '';
     targetUsageDetailPage = 0;
@@ -6028,10 +6694,18 @@ async function prepareAliasDeletionBatch(): Promise<void> {
     const instance = selected;
     const filterKey = batchFilterKey();
     const keys = [...aliasDeletionSelection];
-    if (!reportId || !keys.length || keys.length > 25 || currentStatus.running) {
+    if (!reportId || !keys.length || keys.length > 25 || currentStatus.running || aliasDeletionBusy) {
         return;
     }
+    const isCurrent = (): boolean =>
+        selected === instance &&
+        currentStatus.report?.id === reportId &&
+        !currentStatus.running &&
+        batchFilterKey() === filterKey &&
+        keys.length === aliasDeletionSelection.size &&
+        keys.every(key => aliasDeletionSelection.has(key));
     aliasDeletionBusy = true;
+    aliasDeletionPreparing = true;
     aliasDeletionError = '';
     render();
     try {
@@ -6042,14 +6716,7 @@ async function prepareAliasDeletionBatch(): Promise<void> {
             }
             throw new Error('Invalid preparation response');
         }
-        if (
-            selected !== instance ||
-            currentStatus.report?.id !== reportId ||
-            currentStatus.running ||
-            batchFilterKey() !== filterKey ||
-            keys.length !== aliasDeletionSelection.size ||
-            keys.some(key => !aliasDeletionSelection.has(key))
-        ) {
+        if (!isCurrent()) {
             await send('cancelAliasDeletion', { preparationId: preparation.preparationId }).catch(() => undefined);
             return;
         }
@@ -6057,9 +6724,13 @@ async function prepareAliasDeletionBatch(): Promise<void> {
         aliasDeletionRiskAcknowledged = false;
         aliasDeletionSelectionReportId = reportId;
         aliasDeletionBusy = false;
+        aliasDeletionPreparing = false;
         render();
         app.querySelector<HTMLButtonElement>('#aliasBatchClose')?.focus();
     } catch (error) {
+        if (!isCurrent()) {
+            return;
+        }
         const message = error instanceof Error ? error.message : '';
         aliasDeletionSelectionNotice =
             message === 'forbidden'
@@ -6068,8 +6739,12 @@ async function prepareAliasDeletionBatch(): Promise<void> {
                   ? t('offline')
                   : t('aliasBatchError');
     } finally {
+        aliasDeletionPreparing = false;
         aliasDeletionBusy = false;
         render();
+        app.querySelector<HTMLButtonElement>(
+            aliasDeletionDialog ? '#aliasBatchClose' : '[data-action="prepareAliasDeletion"]',
+        )?.focus();
     }
 }
 async function confirmAliasDeletionBatch(): Promise<void> {
@@ -6127,7 +6802,11 @@ async function downloadAliasDeletionBackup(): Promise<void> {
         const backup = await send<{ fileName: string; contents: string }>('downloadAliasDeletionBackup', {
             backupId: preparation.backup.backupId,
         });
-        if (!/^alias-deletion-[a-f0-9-]{36}\.json$/u.test(backup.fileName)) {
+        if (
+            !/^alias-deletion-(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-[1-9]\d*)?)\.json$/u.test(
+                backup.fileName,
+            )
+        ) {
             throw new Error('Invalid backup filename');
         }
         const url = URL.createObjectURL(new Blob([backup.contents], { type: 'application/json' }));
@@ -6154,12 +6833,54 @@ async function closeAliasDeletionBatch(): Promise<void> {
     aliasDeletionDialog = undefined;
     aliasDeletionRiskAcknowledged = false;
     aliasDeletionError = '';
+    render();
+    app.querySelector<HTMLButtonElement>('[data-action="prepareAliasDeletion"]')?.focus();
     if (dialog?.phase === 'confirm') {
         await send('cancelAliasDeletion', { preparationId: dialog.preparation.preparationId }).catch(() => undefined);
     }
-    render();
+}
+async function saveScanSettings(): Promise<void> {
+    if (!scanSettings || !selected) {
+        return;
+    }
+    scanSettingsQueue.push({ settings: scanSettings, instance: selected, scope: structuredClone(scanSettings.scope) });
+    if (scanSettingsSaving) {
+        return;
+    }
+    scanSettingsSaving = true;
+    scanSettingsMessage = '';
+    let markIdle!: () => void;
+    scanSettingsIdle = new Promise<void>(resolve => (markIdle = resolve));
+    try {
+        while (scanSettingsQueue.length) {
+            const { settings, instance, scope } = scanSettingsQueue.shift()!;
+            try {
+                await send('setScanScope', { scope }, instance);
+                if (
+                    scanSettings === settings &&
+                    selected === instance &&
+                    JSON.stringify(settings.scope) === JSON.stringify(scope)
+                ) {
+                    scanSettingsMessage = t('scanSettingsSaved');
+                }
+            } catch (error) {
+                if (scanSettings === settings && selected === instance) {
+                    scanSettingsMessage = scanSettingsFailure(error);
+                }
+            }
+        }
+    } finally {
+        scanSettingsSaving = false;
+        markIdle();
+        render();
+    }
 }
 async function action(name: string, el: HTMLElement, event: MouseEvent): Promise<void> {
+    if (name === 'saveScanSettings') {
+        await saveScanSettings();
+        return;
+    }
+
     if (name === 'referenceBrowse') {
         referencePickerError = '';
         if (!connection) {
@@ -6327,8 +7048,11 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         }
         findingsRevision++;
         targetUsageRevision++;
+        if (targetUsagePageTimer !== undefined) {
+            clearTimeout(targetUsagePageTimer);
+            targetUsagePageTimer = undefined;
+        }
         targetUsageLoading = false;
-        resetTargetUsageGraph();
         targetUsageDetailRevision++;
         targetUsageDetailTarget = '';
         targetUsageDetailPage = 0;
@@ -6365,7 +7089,6 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         if (!targetId) {
             return;
         }
-        resetTargetUsageGraph();
         modalFinding = undefined;
         targetUsageDetailTarget = targetId;
         targetUsageDetailPage = 0;
@@ -6374,36 +7097,6 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         targetUsageDetailOpener = el;
         void loadTargetUsageReferences(0);
         app.querySelector<HTMLButtonElement>('.dialog .close')?.focus();
-        return;
-    }
-    if (name === 'targetUsageGraphToggle') {
-        targetUsageGraphOpen = !targetUsageGraphOpen;
-        if (!targetUsageGraphOpen) {
-            targetUsageGraphRevision++;
-            targetUsageGraphLoading = false;
-            render();
-        } else if (!targetUsageGraphResult && !targetUsageGraphLoading) {
-            await loadTargetUsageGraph();
-        } else {
-            render();
-        }
-        return;
-    }
-    if (name === 'targetUsageGraphRetry') {
-        if (targetUsageGraphOpen && !targetUsageGraphLoading) {
-            await loadTargetUsageGraph();
-        }
-        return;
-    }
-    if (name === 'targetUsageGraphZoomIn' || name === 'targetUsageGraphZoomOut') {
-        if (!targetUsageGraphOpen || !targetUsageGraphResult || targetUsageGraphLoading) {
-            return;
-        }
-        targetUsageGraphZoom = adjustReferenceGraphZoom(
-            targetUsageGraphZoom,
-            name === 'targetUsageGraphZoomIn' ? 1 : -1,
-        );
-        updateTargetUsageGraphZoom();
         return;
     }
     if (name === 'targetUsageRetry') {
@@ -6418,7 +7111,10 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         }
         const pageCount = Math.max(
             1,
-            Math.ceil(targetUsageDetailResponse.referenceCount / TARGET_USAGE_REFERENCE_PAGE_SIZE),
+            Math.min(
+                Math.ceil(targetUsageDetailResponse.referenceCount / TARGET_USAGE_REFERENCE_PAGE_SIZE),
+                Math.floor(targetUsageDetailResponse.maxOffset / TARGET_USAGE_REFERENCE_PAGE_SIZE) + 1,
+            ),
         );
         const page = Math.max(0, Math.min(pageCount - 1, targetUsageDetailPage + Number(el.dataset.page || 0)));
         if (page !== targetUsageDetailPage) {
@@ -6426,27 +7122,43 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         }
         return;
     }
-    if (name === 'targetUsagePage') {
-        const resultCount = targetUsageReport?.items.length ?? 0;
-        const pageCount = Math.max(1, Math.ceil(resultCount / TARGET_USAGE_PAGE_SIZE));
-        targetUsagePage = Math.max(0, Math.min(pageCount - 1, targetUsagePage + Number(el.dataset.page || 0)));
-        render();
+    if (name === 'targetUsageMore' || name === 'targetUsagePrevious') {
+        const page = targetUsagePage + (name === 'targetUsageMore' ? 1 : -1);
+        if (page >= 0) {
+            await loadTargetUsagePage(page);
+        }
         return;
     }
     if (name === 'targetUsage') {
         const instance = selected;
+        const query = targetUsageQuery;
+        const status = targetUsageStatus;
         const revision = ++targetUsageRevision;
+        if (targetUsagePageTimer !== undefined) {
+            clearTimeout(targetUsagePageTimer);
+            targetUsagePageTimer = undefined;
+        }
         targetUsageLoading = true;
         targetUsageError = '';
         targetUsageReport = undefined;
         targetUsagePage = 0;
         render();
         try {
-            const result = await send<TargetUsageReport>('targetUsage');
+            const result = await send<TargetUsageReport>('targetUsage', {
+                offset: 0,
+                limit: TARGET_USAGE_PAGE_SIZE,
+                query,
+                status,
+                lineLabel: t('sourceLineNumber'),
+            });
             if (revision !== targetUsageRevision || instance !== selected) {
                 return;
             }
             targetUsageReport = result;
+            if (query !== targetUsageQuery || status !== targetUsageStatus) {
+                targetUsageReport = { ...result, offset: 0, matchedTotal: 0, items: [] };
+                await loadTargetUsagePage(0);
+            }
         } catch (error) {
             if (revision !== targetUsageRevision || instance !== selected) {
                 return;
@@ -6562,26 +7274,6 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         renderPreservingPageScroll(render, window);
         return;
     }
-    if (name === 'selectVisibleAliasFindings') {
-        if (aliasDeletionSelectionReportId !== currentStatus.report?.id) {
-            clearAliasDeletionSelection();
-        }
-        const keys = items.filter(aliasBatchDeletable).map(item => item.key);
-        const allSelected = keys.length > 0 && keys.every(key => aliasDeletionSelection.has(key));
-        if (allSelected) {
-            keys.forEach(key => aliasDeletionSelection.delete(key));
-        } else {
-            for (const key of keys) {
-                if (aliasDeletionSelection.size >= 25) {
-                    aliasDeletionSelectionNotice = t('aliasBatchSelectLimitExceeded');
-                    break;
-                }
-                aliasDeletionSelection.add(key);
-            }
-        }
-        renderPreservingPageScroll(render, window);
-        return;
-    }
     if (name === 'selectFilteredAliasFindings') {
         const reportId = currentStatus.report?.id;
         const instance = selected;
@@ -6594,20 +7286,19 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
                 reportId: string;
                 eligibleCount: number;
                 eligibleKeys: string[];
-                selectAllAcrossFilter: boolean;
             }>('aliasDeletionCandidates', { reportId, ...filters });
             if (instance !== selected || reportId !== currentStatus.report?.id || filterKey !== batchFilterKey()) {
                 return;
             }
-            if (!result.selectAllAcrossFilter) {
-                aliasDeletionSelectionNotice =
-                    result.eligibleCount > 25 ? t('aliasBatchSelectLimitExceeded') : t('aliasBatchNoEligible');
-            } else {
-                aliasDeletionSelection.clear();
-                result.eligibleKeys.forEach(key => aliasDeletionSelection.add(key));
-                aliasDeletionSelectionReportId = reportId;
-                aliasDeletionSelectionNotice = '';
-            }
+            aliasDeletionSelection.clear();
+            result.eligibleKeys.slice(0, 25).forEach(key => aliasDeletionSelection.add(key));
+            aliasDeletionSelectionReportId = reportId;
+            aliasDeletionSelectionNotice =
+                result.eligibleCount > 25
+                    ? t('aliasBatchFirst25Selected')
+                    : result.eligibleCount === 0
+                      ? t('aliasBatchNoEligible')
+                      : '';
         } catch (error) {
             aliasDeletionSelectionNotice =
                 error instanceof Error && error.message === 'forbidden'
@@ -6655,8 +7346,57 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         return;
     }
     if (name === 'adminDestination' && modalFinding) {
-        const destination = findingAdminDestination(modalFinding);
-        if (destination) {
+        const destination = findingDetailAdminDestination(modalFinding);
+        if (destination?.label === 'openVis2Editor') {
+            const editorWindow = window.parent.open('about:blank', '_blank');
+            if (!editorWindow) {
+                vis2EditorError = true;
+                render();
+                return;
+            }
+            editorWindow.opener = null;
+            try {
+                const editorUrl = await vis2EditorUrlForFinding(modalFinding);
+                if (!editorUrl) {
+                    editorWindow.close();
+                    vis2EditorError = true;
+                } else {
+                    editorWindow.location.href = editorUrl;
+                    vis2EditorError = false;
+                }
+            } catch {
+                editorWindow.close();
+                vis2EditorError = true;
+            }
+            render();
+            return;
+        }
+        if (destination?.label === 'openAuraFrontend') {
+            const auraFinding = modalFinding;
+            const frontendWindow = window.parent.open('about:blank', '_blank');
+            if (!frontendWindow) {
+                auraFrontendError = true;
+                render();
+                return;
+            }
+            frontendWindow.opener = null;
+            try {
+                const frontendUrl = await auraFrontendUrlForFinding(auraFinding);
+                if (!frontendUrl) {
+                    frontendWindow.close();
+                    auraFrontendError = true;
+                } else {
+                    frontendWindow.location.href = frontendUrl;
+                    auraFrontendError = false;
+                }
+            } catch {
+                frontendWindow.close();
+                auraFrontendError = true;
+            }
+            render();
+            return;
+        }
+        if (destination?.hash) {
             try {
                 window.parent.location.hash = destination.hash;
             } catch {
@@ -6716,7 +7456,19 @@ async function refresh(): Promise<void> {
             return;
         }
         const previousReportId = currentStatus.report?.id;
+        const scanStarted = status.running && status.scanId && status.scanId !== currentStatus.scanId;
         currentStatus = status;
+        if (scanStarted || previousReportId !== status.report?.id) {
+            targetUsageRevision++;
+            if (targetUsagePageTimer !== undefined) {
+                clearTimeout(targetUsagePageTimer);
+                targetUsagePageTimer = undefined;
+            }
+            targetUsageReport = undefined;
+            targetUsagePage = 0;
+            targetUsageLoading = false;
+            targetUsageError = '';
+        }
         if (previousReportId !== status.report?.id) {
             clearAliasDeletionSelection();
             if (aliasDeletionDialog?.phase === 'confirm') {
@@ -6948,6 +7700,22 @@ async function discoverInstances(): Promise<void> {
 function init(): void {
     document.documentElement.lang = lang;
     window.addEventListener('keydown', event => {
+        if (aliasDeletionPreparing || aliasObjectStatus === 'aliasObjectRemoving') {
+            if (event.key === 'Tab' || event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                app.querySelector<HTMLElement>('#aliasWaitDialog')?.focus();
+            }
+            return;
+        }
+        if (aliasDeletionDialog && event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!aliasDeletionBusy) {
+                void closeAliasDeletionBatch();
+            }
+            return;
+        }
         if (event.key === 'Escape' && isObjectPickerOpen()) {
             closeObjectPicker();
             event.preventDefault();

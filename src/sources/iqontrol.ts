@@ -2,6 +2,30 @@ import type { Candidate, Extraction, Source } from '../model';
 import { asString, diagnostic, isRecord, makeCandidate, markInstanceInactive, type Obj } from './shared';
 
 const MAX_CANDIDATES = 20_000;
+const LINKED_STATE_ARRAYS = new Set([
+    'INFO_A',
+    'INFO_B',
+    'VALVE_STATES',
+    'REMOTE_ADDITIONAL_BUTTONS',
+    'REMOTE_CHANNELS',
+    'ADDITIONAL_CONTROLS',
+    'ADDITIONAL_INFO',
+]);
+
+function parseArray(value: unknown): unknown[] | undefined {
+    if (Array.isArray(value)) {
+        return value;
+    }
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    try {
+        const parsed: unknown = JSON.parse(value);
+        return Array.isArray(parsed) ? parsed : undefined;
+    } catch {
+        return undefined;
+    }
+}
 
 export const iqontrolSource: Source = {
     id: 'iqontrol',
@@ -24,15 +48,24 @@ export const iqontrolSource: Source = {
             return;
         }
 
+        let allObjects: Obj[] = [];
         let stateObjects: Obj[] = [];
         let objectListError = false;
         let objectListIncomplete = false;
         try {
             const collection = await ctx.allObjects();
-            stateObjects = collection.objects.filter(object => object.type === 'state');
+            allObjects = collection.objects;
+            stateObjects = allObjects.filter(object => object.type === 'state');
             objectListIncomplete = !collection.complete;
         } catch {
             objectListError = true;
+        }
+        const objectIdsByLowercase = new Map<string, string>();
+        for (const object of allObjects) {
+            const key = object._id.toLowerCase();
+            if (!objectIdsByLowercase.has(key)) {
+                objectIdsByLowercase.set(key, object._id);
+            }
         }
 
         for (const instance of valid) {
@@ -50,10 +83,11 @@ export const iqontrolSource: Source = {
                 targetId: string,
                 objectId: string,
                 path: (string | number)[],
-                usage: 'read' | 'write',
+                usage: 'read' | 'write' | 'link',
                 kind: string,
                 label?: string,
                 uncertain = false,
+                expected: Candidate['expected'] = ['state'],
             ): void => {
                 if (candidates.length >= MAX_CANDIDATES) {
                     coverage = 'partial';
@@ -68,7 +102,7 @@ export const iqontrolSource: Source = {
                         'iqontrol',
                         instanceId,
                         targetId,
-                        ['state'],
+                        expected,
                         usage,
                         kind,
                         {
@@ -88,6 +122,163 @@ export const iqontrolSource: Source = {
                     diagnostic('invalid-iqontrol-configuration', { objectId: instance._id, path: ['native'] }),
                 );
             } else {
+                if (native.views !== undefined && !Array.isArray(native.views)) {
+                    coverage = 'partial';
+                    diagnostics.push(
+                        diagnostic('unrecognized-iqontrol-views', {
+                            objectId: instance._id,
+                            path: ['native', 'views'],
+                        }),
+                    );
+                }
+                for (const [viewIndex, view] of (Array.isArray(native.views) ? native.views : []).entries()) {
+                    const viewPath = ['native', 'views', viewIndex] as (string | number)[];
+                    if (!isRecord(view)) {
+                        coverage = 'partial';
+                        diagnostics.push(
+                            diagnostic('unrecognized-iqontrol-view', { objectId: instance._id, path: viewPath }),
+                        );
+                        continue;
+                    }
+                    const viewName = asString(view.commonName) ?? asString(view.name) ?? `View ${viewIndex + 1}`;
+                    if (view.devices !== undefined && !Array.isArray(view.devices)) {
+                        coverage = 'partial';
+                        diagnostics.push(
+                            diagnostic('unrecognized-iqontrol-view-devices', {
+                                objectId: instance._id,
+                                path: [...viewPath, 'devices'],
+                            }),
+                        );
+                    }
+                    for (const [deviceIndex, device] of (Array.isArray(view.devices) ? view.devices : []).entries()) {
+                        const devicePath = [...viewPath, 'devices', deviceIndex] as (string | number)[];
+                        if (!isRecord(device)) {
+                            coverage = 'partial';
+                            diagnostics.push(
+                                diagnostic('unrecognized-iqontrol-view-device', {
+                                    objectId: instance._id,
+                                    path: devicePath,
+                                }),
+                            );
+                            continue;
+                        }
+                        const deviceName =
+                            asString(device.commonName) ?? asString(device.name) ?? `Device ${deviceIndex + 1}`;
+                        if (device.states !== undefined && !Array.isArray(device.states)) {
+                            coverage = 'partial';
+                            diagnostics.push(
+                                diagnostic('unrecognized-iqontrol-view-states', {
+                                    objectId: instance._id,
+                                    path: [...devicePath, 'states'],
+                                }),
+                            );
+                        }
+                        for (const [stateIndex, state] of (Array.isArray(device.states)
+                            ? device.states
+                            : []
+                        ).entries()) {
+                            const statePath = [...devicePath, 'states', stateIndex] as (string | number)[];
+                            if (!isRecord(state)) {
+                                coverage = 'partial';
+                                diagnostics.push(
+                                    diagnostic('unrecognized-iqontrol-view-state', {
+                                        objectId: instance._id,
+                                        path: statePath,
+                                    }),
+                                );
+                                continue;
+                            }
+                            const stateName = asString(state.state);
+                            const stateLabel = `${viewName} / ${deviceName} / ${stateName ?? `State ${stateIndex + 1}`}`;
+                            const role = asString(state.commonRole);
+                            const targetId = asString(state.value);
+                            if (role === 'const') {
+                                continue;
+                            }
+                            if (role === 'array' || role === 'linkedStateArray') {
+                                if (!LINKED_STATE_ARRAYS.has(stateName ?? '')) {
+                                    coverage = 'partial';
+                                    diagnostics.push(
+                                        diagnostic('unrecognized-iqontrol-view-array', {
+                                            objectId: instance._id,
+                                            path: [...statePath, 'value'],
+                                            label: stateLabel,
+                                        }),
+                                    );
+                                    continue;
+                                }
+                                const entries = parseArray(state.value);
+                                if (!entries) {
+                                    coverage = 'partial';
+                                    diagnostics.push(
+                                        diagnostic('unrecognized-iqontrol-view-array', {
+                                            objectId: instance._id,
+                                            path: [...statePath, 'value'],
+                                            label: stateLabel,
+                                        }),
+                                    );
+                                    continue;
+                                }
+                                for (const [entryIndex, entry] of entries.entries()) {
+                                    if (!isRecord(entry)) {
+                                        coverage = 'partial';
+                                        diagnostics.push(
+                                            diagnostic('unrecognized-iqontrol-view-array-entry', {
+                                                objectId: instance._id,
+                                                path: [...statePath, 'value', entryIndex],
+                                                label: stateLabel,
+                                            }),
+                                        );
+                                        continue;
+                                    }
+                                    const entryTargetId = asString(entry.value);
+                                    if (entryTargetId?.startsWith('VIRTUAL:')) {
+                                        continue;
+                                    }
+                                    if (entryTargetId) {
+                                        addReference(
+                                            entryTargetId,
+                                            instance._id,
+                                            [...statePath, 'value', entryIndex, 'value'],
+                                            'link',
+                                            'iqontrol-view-state',
+                                            `${stateLabel} / ${asString(entry.name) ?? `Item ${entryIndex + 1}`}`,
+                                        );
+                                    } else if (entry.value !== undefined && entry.value !== '') {
+                                        coverage = 'partial';
+                                        diagnostics.push(
+                                            diagnostic('unrecognized-iqontrol-view-array-target', {
+                                                objectId: instance._id,
+                                                path: [...statePath, 'value', entryIndex, 'value'],
+                                                label: stateLabel,
+                                            }),
+                                        );
+                                    }
+                                }
+                                continue;
+                            }
+                            if (targetId && !targetId.startsWith('VIRTUAL:')) {
+                                addReference(
+                                    targetId,
+                                    instance._id,
+                                    [...statePath, 'value'],
+                                    'link',
+                                    'iqontrol-view-state',
+                                    stateLabel,
+                                );
+                            } else if (state.value !== undefined && state.value !== '' && !targetId) {
+                                coverage = 'partial';
+                                diagnostics.push(
+                                    diagnostic('unrecognized-iqontrol-view-state-target', {
+                                        objectId: instance._id,
+                                        path: [...statePath, 'value'],
+                                        label: stateLabel,
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                }
                 if (native.lists !== undefined && !Array.isArray(native.lists)) {
                     coverage = 'partial';
                     diagnostics.push(
@@ -106,10 +297,10 @@ export const iqontrolSource: Source = {
                         );
                         continue;
                     }
-                    if (list.active === false) {
+                    if (!list.active) {
                         continue;
                     }
-                    if (list.active !== undefined && typeof list.active !== 'boolean') {
+                    if (typeof list.active !== 'boolean') {
                         coverage = 'partial';
                         diagnostics.push(
                             diagnostic('unrecognized-iqontrol-list-activation', {
@@ -118,15 +309,60 @@ export const iqontrolSource: Source = {
                             }),
                         );
                     }
-                    if (Array.isArray(list.selectors) && list.selectors.length) {
-                        coverage = 'partial';
-                        diagnostics.push(
-                            diagnostic('dynamic-iqontrol-selectors', {
-                                objectId: instance._id,
-                                path: [...listPath, 'selectors'],
-                            }),
-                        );
-                    } else if (list.selectors !== undefined && !Array.isArray(list.selectors)) {
+                    if (Array.isArray(list.selectors)) {
+                        for (const [selectorIndex, selector] of list.selectors.entries()) {
+                            const selectorPath = [...listPath, 'selectors', selectorIndex] as (string | number)[];
+                            if (!isRecord(selector)) {
+                                coverage = 'partial';
+                                diagnostics.push(
+                                    diagnostic('unrecognized-iqontrol-selector', {
+                                        objectId: instance._id,
+                                        path: selectorPath,
+                                    }),
+                                );
+                                continue;
+                            }
+                            if (selector.type === 'id' && selector.modifier === 'add' && selector.operator === 'eq') {
+                                const selectorValue = asString(selector.value);
+                                const targetIds =
+                                    selectorValue
+                                        ?.split(',')
+                                        .map(value => value.trim())
+                                        .filter(Boolean) ?? [];
+                                if (!targetIds.length) {
+                                    coverage = 'partial';
+                                    diagnostics.push(
+                                        diagnostic('unrecognized-iqontrol-selector-value', {
+                                            objectId: instance._id,
+                                            path: [...selectorPath, 'value'],
+                                        }),
+                                    );
+                                    continue;
+                                }
+                                for (const targetId of targetIds) {
+                                    const matchedId = objectIdsByLowercase.get(targetId.toLowerCase());
+                                    addReference(
+                                        matchedId ?? targetId,
+                                        instance._id,
+                                        [...selectorPath, 'value'],
+                                        'read',
+                                        'iqontrol-id-selector',
+                                        asString(list.name),
+                                        !matchedId && (objectListError || objectListIncomplete),
+                                        ['object'],
+                                    );
+                                }
+                            } else {
+                                coverage = 'partial';
+                                diagnostics.push(
+                                    diagnostic('dynamic-iqontrol-selectors', {
+                                        objectId: instance._id,
+                                        path: selectorPath,
+                                    }),
+                                );
+                            }
+                        }
+                    } else if (list.selectors !== undefined) {
                         coverage = 'partial';
                         diagnostics.push(
                             diagnostic('unrecognized-iqontrol-selectors', {

@@ -1,11 +1,277 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstat, mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Storage } from '../src/storage';
+import type { Finding, Report } from '../src/model';
+import { scriptExcluded, validScanScope } from '../src/scan-scope';
+import { Storage, type Snapshot } from '../src/storage';
 
 const testTempRoot = join(process.cwd(), '.test-build');
+
+function legacyAuraFinding(usage: 'read' | 'write', overrides: Partial<Omit<Finding, 'key' | 'usage'>> = {}): Finding {
+    const fields = {
+        sourceId: 'aura',
+        instanceId: 'aura.0',
+        targetId: 'device.0.missing',
+        expected: ['state'] as const,
+        usage,
+        kind: 'aura-widget-datapoint',
+        location: {
+            objectId: 'aura.0.config.dashboard',
+            path: ['layouts', 0, 'widgets', 1, 'datapoint'],
+            label: 'Switch',
+        },
+        outcome: 'missing' as const,
+        ...overrides,
+    };
+    const { sourceId, instanceId, targetId, expected, kind, location } = fields;
+    const key = createHash('sha256')
+        .update(JSON.stringify([sourceId, instanceId, targetId, expected, usage, kind, location]))
+        .digest('hex');
+    return { ...fields, key };
+}
+
+function legacyReport(findings: Finding[]): Report {
+    return { id: 'legacy-aura-report', startedAt: 1, finishedAt: 2, coverage: 'partial', sources: [], findings };
+}
+
+void test('normalizes a stored Aura pair without rewriting the report or history on load', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-aura-legacy-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, 'refcheck-v1.json');
+    const read = legacyAuraFinding('read');
+    const write = legacyAuraFinding('write', { location: { ...read.location, label: 'Previous switch name' } });
+    const standalone = legacyAuraFinding('write', {
+        location: { ...read.location, path: ['layouts', 0, 'widgets', 2, 'datapoint'] },
+    });
+    const report = legacyReport([write, standalone, read]);
+    const { findings, ...header } = report;
+    const history = [
+        {
+            ...header,
+            count: findings.length,
+            findingSummaries: findings.map(({ key, sourceId, instanceId, targetId, outcome }) => ({
+                key,
+                sourceId,
+                instanceId,
+                targetId,
+                outcome,
+            })),
+        },
+    ];
+    const snapshot: Snapshot = { version: 1, report, history, ignored: [] };
+    const persistedData = JSON.stringify(snapshot);
+    await writeFile(path, persistedData);
+
+    const storage = new Storage(directory);
+    await storage.load();
+    const normalized = {
+        ...snapshot,
+        report: { ...report, findings: [standalone, { ...read, usage: 'read/write' }] },
+    };
+    assert.deepEqual(storage.current, normalized);
+    assert.equal(await readFile(path, 'utf8'), persistedData);
+
+    await storage.update(current => ({ ...current }));
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), normalized);
+    const restored = new Storage(directory);
+    await restored.load();
+    assert.deepEqual(restored.current, normalized);
+});
+
+void test('leaves stored Aura findings separate when their identity or semantics differ', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-aura-distinct-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const { location } = legacyAuraFinding('read');
+    const differences: Partial<Finding>[] = [
+        { targetId: 'device.0.other' },
+        { instanceId: 'aura.1' },
+        { location: { ...location, objectId: 'aura.0.config.other' } },
+        { location: { ...location, path: ['layouts', 0, 'widgets', 2, 'datapoint'] } },
+        { location: { ...location, path: ['layouts', 0, 'widgets', '1', 'datapoint'] } },
+        { expected: ['channel'] },
+        { outcome: 'type-conflict', actualType: 'channel' },
+        { stale: true },
+        { inactive: true },
+    ];
+    const findings = differences.flatMap((difference, index) => {
+        const targetId = `device.0.test${index}`;
+        return [legacyAuraFinding('read', { targetId }), legacyAuraFinding('write', { targetId, ...difference })];
+    });
+    for (const fields of [{ sourceId: 'other' }, { kind: 'aura-widget-action' }]) {
+        findings.push(legacyAuraFinding('read', fields), legacyAuraFinding('write', fields));
+    }
+    const report = legacyReport(findings);
+    const snapshot: Snapshot = { version: 1, report, history: [], ignored: [] };
+    await writeFile(join(directory, 'refcheck-v1.json'), JSON.stringify(snapshot));
+
+    const storage = new Storage(directory);
+    await storage.load();
+    assert.deepEqual(storage.current.report, report);
+});
+
+void test('keeps collapsed Aura findings visible unless both legacy keys were ignored', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-aura-ignored-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const pairs = ['visible', 'readIgnored', 'writeIgnored', 'bothIgnored'].map(name => {
+        const fields = { targetId: `device.0.${name}` };
+        return [legacyAuraFinding('read', fields), legacyAuraFinding('write', fields)] as const;
+    });
+    const ignored = ['unrelated-key', pairs[1][0].key, pairs[2][1].key, pairs[3][0].key, pairs[3][1].key];
+    const snapshot: Snapshot = { version: 1, report: legacyReport(pairs.flat()), history: [], ignored };
+    await writeFile(join(directory, 'refcheck-v1.json'), JSON.stringify(snapshot));
+
+    const storage = new Storage(directory);
+    await storage.load();
+    assert.deepEqual(
+        storage.current.report?.findings,
+        pairs.map(([read]) => ({ ...read, usage: 'read/write' })),
+    );
+    assert.deepEqual(storage.current.ignored, ['unrelated-key', pairs[3][0].key]);
+});
+
+void test('persists included script branches and accepts legacy scopes without them', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-scan-scope-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const scope = {
+        excludedInstances: [],
+        excludedScripts: { 'javascript.0': ['script.js.global'] },
+        includedScripts: {
+            'javascript.0': ['script.js.global.shared'],
+            'alias.0': [],
+            'alexa2.0': [],
+        },
+    };
+    assert.equal(
+        validScanScope({
+            ...scope,
+            includedScripts: { 'alias.0': ['script.js.global.shared'] },
+        }),
+        false,
+    );
+    const storage = new Storage(directory);
+    await storage.update(current => ({ ...current, scanScope: scope }));
+    const restored = new Storage(directory);
+    await restored.load();
+    assert.deepEqual(restored.current.scanScope, scope);
+    assert.equal(validScanScope(restored.current.scanScope), true);
+
+    const legacyDirectory = await mkdtemp(join(testTempRoot, 'refcheck-scan-scope-legacy-'));
+    t.after(() => rm(legacyDirectory, { recursive: true, force: true }));
+    const legacyScope = {
+        excludedInstances: [],
+        excludedScripts: { 'javascript.0': ['script.js.old'] },
+    };
+    await writeFile(
+        join(legacyDirectory, 'refcheck-v1.json'),
+        JSON.stringify({ version: 1, history: [], ignored: [], scanScope: legacyScope }),
+    );
+    const legacy = new Storage(legacyDirectory);
+    await legacy.load();
+    assert.deepEqual(legacy.current.scanScope, legacyScope);
+    assert.equal(validScanScope(legacy.current.scanScope), true);
+});
+
+void test('rejects invalid persisted script inclusion rules', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-scan-scope-invalid-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const dataPath = join(directory, 'refcheck-v1.json');
+    const persistedData = JSON.stringify({
+        version: 1,
+        history: [],
+        ignored: [],
+        scanScope: {
+            excludedInstances: [],
+            excludedScripts: {},
+            includedScripts: { 'javascript.0': ['script.js.valid', 'invalid'] },
+        },
+    });
+    await writeFile(dataPath, persistedData);
+    await assert.rejects(new Storage(directory).load(), {
+        message: 'Unsupported instance data: scanScope.includedScripts',
+    });
+    assert.equal(await readFile(dataPath, 'utf8'), persistedData);
+});
+
+void test('loads legacy scopes without excludedScripts without changing saved reports or rules', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-scan-scope-legacy-rules-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const dataPath = join(directory, 'refcheck-v1.json');
+    const legacyScope = {
+        excludedInstances: ['javascript.0'],
+        includedScripts: { 'javascript.0': ['script.js.global.shared'] },
+    };
+    const report = {
+        id: 'legacy-report',
+        startedAt: 1,
+        finishedAt: 2,
+        coverage: 'complete',
+        sources: [],
+        findings: [],
+    };
+    const history = [
+        { id: 'legacy-history', startedAt: 1, finishedAt: 2, coverage: 'complete', sources: [], count: 0 },
+    ];
+    const persistedData = JSON.stringify({
+        version: 1,
+        report,
+        history,
+        ignored: ['preserved-ignore'],
+        scanScope: legacyScope,
+    });
+    await writeFile(dataPath, persistedData);
+
+    assert.equal(validScanScope(legacyScope), false);
+    const storage = new Storage(directory);
+    await storage.load();
+
+    assert.deepEqual(storage.current.scanScope, { ...legacyScope, excludedScripts: {} });
+    const restoredScope = storage.current.scanScope;
+    assert.ok(restoredScope && validScanScope(restoredScope));
+    assert.equal(scriptExcluded(restoredScope, 'javascript.0', 'script.js.global.shared'), false);
+    assert.equal(scriptExcluded(restoredScope, 'javascript.0', 'script.js.global.sibling'), true);
+    assert.deepEqual(storage.current.report, report);
+    assert.deepEqual(storage.current.history, history);
+    assert.deepEqual(storage.current.ignored, ['preserved-ignore']);
+    assert.equal(await readFile(dataPath, 'utf8'), persistedData);
+});
+
+void test('reports the invalid history index without exposing persisted values', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-history-invalid-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const dataPath = join(directory, 'refcheck-v1.json');
+    const persistedData = JSON.stringify({
+        version: 1,
+        history: [
+            { id: 'valid-entry', startedAt: 1, finishedAt: 2, coverage: 'complete', sources: [], count: 0 },
+            { id: 'sensitive-persisted-id' },
+        ],
+        ignored: [],
+    });
+    await writeFile(dataPath, persistedData);
+    await assert.rejects(new Storage(directory).load(), {
+        message: 'Unsupported instance data: history[1]',
+    });
+    assert.equal(await readFile(dataPath, 'utf8'), persistedData);
+});
+
+void test('reports invalid ignored data without exposing persisted values', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-ignored-invalid-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const dataPath = join(directory, 'refcheck-v1.json');
+    const persistedData = JSON.stringify({
+        version: 1,
+        history: [],
+        ignored: ['valid-key', { id: 'sensitive-persisted-id' }],
+    });
+    await writeFile(dataPath, persistedData);
+    await assert.rejects(new Storage(directory).load(), {
+        message: 'Unsupported instance data: ignored[1]',
+    });
+    assert.equal(await readFile(dataPath, 'utf8'), persistedData);
+});
 
 void test('creates and verifies alias deletion backups with platform-supported privacy checks', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-backup-'));
@@ -25,6 +291,7 @@ void test('creates and verifies alias deletion backups with platform-supported p
     const backupInfo = await lstat(backupPath);
 
     assert.equal(backup.fileName, `alias-deletion-${backup.backupId}.json`);
+    assert.match(backup.fileName, /^alias-deletion-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-\d+)?\.json$/u);
     assert.ok(instanceDirectoryInfo.isDirectory());
     assert.ok(backupDirectoryInfo.isDirectory());
     assert.ok(backupInfo.isFile());
@@ -57,4 +324,34 @@ void test('creates and verifies alias deletion backups with platform-supported p
         });
         await assert.rejects(storage.readAliasDeletionBackup(secondBackup.backupId));
     }
+});
+
+void test('concurrent backups have distinct names and retain their own contents; legacy IDs remain readable', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-concurrent-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const storage = new Storage(directory);
+    const objects = Array.from(
+        { length: 8 },
+        (_, index) =>
+            ({
+                _id: `alias.0.test${index}`,
+                type: 'state',
+                common: { name: `Test ${index}` },
+                native: {},
+            }) as unknown as ioBroker.Object,
+    );
+    const backups = await Promise.all(objects.map(object => storage.saveAliasDeletionBackup([object])));
+    assert.equal(new Set(backups.map(backup => backup.fileName)).size, objects.length);
+    for (const [index, backup] of backups.entries()) {
+        const result = await storage.readAliasDeletionBackup(backup.backupId);
+        assert.deepEqual(JSON.parse(result.contents), { [objects[index]._id]: objects[index] });
+    }
+    const legacyId = '12345678-1234-1234-1234-123456789abc';
+    await copyFile(
+        join(directory, 'alias-deletion-backups', backups[0].fileName),
+        join(directory, 'alias-deletion-backups', `alias-deletion-${legacyId}.json`),
+    );
+    assert.deepEqual(JSON.parse((await storage.readAliasDeletionBackup(legacyId)).contents), {
+        [objects[0]._id]: objects[0],
+    });
 });

@@ -13,6 +13,7 @@ import { EnumMemberChangedError } from './enum-members';
 import { findCustomDataPointCandidates, findObjectReferences } from './object-references';
 import type { Candidate, Coverage, Finding, Report, ScanContext, Source } from './model';
 import { scan } from './scan';
+import { defaultScanScope, validScanScope } from './scan-scope';
 import {
     historyFindingLimit,
     historyLimit,
@@ -30,6 +31,7 @@ import {
 } from './reference-search';
 import {
     isTargetUsageId,
+    maxTargetStatesPerFamily,
     TargetReferenceIndex,
     TargetUsageReferencePage,
     targetFamily,
@@ -40,8 +42,14 @@ import {
 
 const scanTimeout = 120_000;
 const maxReferenceSearchCaches = 4;
-const maxTargetStatesPerFamily = 2000;
 const maxTargetUsageSources = 256;
+const maxTargetUsagePageSize = 100;
+const maxTargetUsageReferenceOffset = 200_000;
+const maxTargetUsageReferencePageSize = 100;
+const targetUsageReferenceClientPageSize = 50;
+const maxTargetUsageReferenceCaches = 4;
+const maxCachedTargetUsageReferences = maxTargetUsageReferenceOffset + maxTargetUsageReferencePageSize;
+const maxTargetUsageItems = maxTargetStatesPerFamily * 3;
 const maxAliasDeletionSelection = 25;
 const maxAliasDeletionPreparationTokens = 4;
 const aliasDeletionPreparationTtl = 2 * 60_000;
@@ -127,7 +135,7 @@ interface AliasInboundSummary {
     uncertain: boolean;
 }
 
-interface TargetUsageResponse {
+interface TargetUsageReportData {
     coverage: 'complete' | 'partial';
     sources: { sourceId: string; instanceId: string; coverage: Coverage; diagnostics: string[] }[];
     families: Record<TargetFamily, { coverage: 'complete' | 'partial' | 'error'; diagnostics: string[] }>;
@@ -135,15 +143,51 @@ interface TargetUsageResponse {
     diagnostics: string[];
 }
 
+type TargetUsageFilter = 'all' | 'review' | TargetUsageItem['status'];
+
+interface TargetUsageCounts {
+    used: number;
+    notReferenced: number;
+    unknown: number;
+}
+
+interface TargetUsageResponse extends TargetUsageReportData {
+    reportId: string;
+    offset: number;
+    limit: number;
+    total: number;
+    matchedTotal: number;
+    counts: TargetUsageCounts;
+}
+
+interface TargetUsageCache {
+    reportId: string;
+    report: TargetUsageReportData;
+    counts: TargetUsageCounts;
+}
+
 interface TargetUsageReferencesResponse {
+    reportId: string;
     targetId: string;
     offset: number;
     limit: number;
+    maxOffset: number;
     referenceCount: number;
     coverage: 'complete' | 'partial';
     sources: TargetUsageResponse['sources'];
     references: TargetUsageReference[];
     diagnostics: string[];
+}
+
+interface TargetUsageReferenceCache {
+    reportId: string;
+    targetId: string;
+    referenceCount: number;
+    references: TargetUsageReference[];
+    coverage: 'complete' | 'partial';
+    sources: TargetUsageResponse['sources'];
+    diagnostics: string[];
+    createdAt: number;
 }
 
 interface ObjectUsageScan {
@@ -321,6 +365,57 @@ function actionId(value: unknown): string {
     return value;
 }
 
+function targetUsageFilter(value: unknown): TargetUsageFilter {
+    if (value === undefined) {
+        return 'all';
+    }
+    if (typeof value === 'string' && ['all', 'review', 'used', 'not-referenced', 'unknown'].includes(value)) {
+        return value as TargetUsageFilter;
+    }
+    badRequest('Invalid target usage filter');
+}
+
+function targetUsageCounts(items: readonly TargetUsageItem[]): TargetUsageCounts {
+    return items.reduce(
+        (counts, item) => {
+            if (item.status === 'used') {
+                counts.used++;
+            } else if (item.status === 'not-referenced') {
+                counts.notReferenced++;
+            } else {
+                counts.unknown++;
+            }
+            return counts;
+        },
+        { used: 0, notReferenced: 0, unknown: 0 },
+    );
+}
+
+function targetUsageSearchText(item: TargetUsageItem, lineLabel: string): string {
+    const details = item.references
+        .map(reference => {
+            const location = reference.location;
+            return [
+                location.label,
+                location.objectId,
+                location.file,
+                location.project,
+                location.view,
+                location.widget,
+                location.line ? `${lineLabel} ${location.line}${location.column ? `:${location.column}` : ''}` : '',
+                location.path?.length ? JSON.stringify(location.path) : '',
+            ]
+                .filter(Boolean)
+                .join(' · ');
+        })
+        .map((location, index) => {
+            const reference = item.references[index];
+            return `${reference.sourceId} ${reference.instanceId} ${location}`;
+        })
+        .join(' ');
+    return `${item.targetId} ${item.family} ${details}`.toLocaleLowerCase('en-US');
+}
+
 function sourceLineAt(source: string, requestedLine: number): string | undefined {
     let start = 0;
     for (let currentLine = 1; currentLine < requestedLine; currentLine++) {
@@ -416,6 +511,9 @@ export class ScanService {
     private aliasDeletionInProgress = false;
     private readonly aliasDeletionPreparations = new Map<string, AliasDeletionPreparation>();
     private readonly referenceSearchCaches = new Map<string, ReferenceSearchCache>();
+    private readonly targetUsageReferenceCaches = new Map<string, TargetUsageReferenceCache>();
+    private targetUsageCache?: TargetUsageCache;
+    private targetUsageGeneration = 0;
 
     constructor(
         private readonly storage: Storage,
@@ -460,7 +558,7 @@ export class ScanService {
         return Promise.resolve([...this.builtIn]);
     }
 
-    private async runUsageScan<T>(operation: () => Promise<T>): Promise<T> {
+    private async runUsageScan<T>(operation: () => Promise<T>, resetTargetUsageCache = false): Promise<T> {
         if (this.job) {
             badRequest('scan-running');
         }
@@ -469,6 +567,9 @@ export class ScanService {
         }
         if (this.usageCheck) {
             badRequest('usage-running');
+        }
+        if (resetTargetUsageCache) {
+            this.invalidateTargetUsageCache();
         }
         const task = Promise.resolve().then(operation);
         this.usageCheck = task;
@@ -481,11 +582,75 @@ export class ScanService {
         }
     }
 
-    private targetUsage(): Promise<TargetUsageResponse> {
-        return this.runUsageScan(() => this.collectTargetUsage());
+    private targetUsage(data: Record<string, unknown>): Promise<TargetUsageResponse> {
+        const page = {
+            offset: integer(data.offset, 0, 0, maxTargetUsageItems),
+            limit: integer(data.limit, 50, 1, maxTargetUsagePageSize),
+            query: (text(data.query, 256) ?? '').trim().toLocaleLowerCase('en-US'),
+            filter: targetUsageFilter(data.status),
+            lineLabel: text(data.lineLabel, 64) ?? '',
+        };
+        return this.runUsageScan(async () => {
+            const generation = this.targetUsageGeneration;
+            const report = await this.collectTargetUsage();
+            if (generation !== this.targetUsageGeneration) {
+                badRequest('Target usage report expired');
+            }
+            const cache: TargetUsageCache = {
+                reportId: randomUUID(),
+                report,
+                counts: targetUsageCounts(report.items),
+            };
+            this.targetUsageCache = cache;
+            return this.targetUsagePageResponse(cache, page);
+        }, true);
     }
 
-    private async collectTargetUsage(): Promise<TargetUsageResponse> {
+    private targetUsagePage(data: Record<string, unknown>): TargetUsageResponse {
+        const reportId = actionId(data.reportId);
+        const cache = this.targetUsageCache;
+        if (!cache || cache.reportId !== reportId) {
+            badRequest('Target usage report expired');
+        }
+        return this.targetUsagePageResponse(cache, {
+            offset: integer(data.offset, 0, 0, maxTargetUsageItems),
+            limit: integer(data.limit, 50, 1, maxTargetUsagePageSize),
+            query: (text(data.query, 256) ?? '').trim().toLocaleLowerCase('en-US'),
+            filter: targetUsageFilter(data.status),
+            lineLabel: text(data.lineLabel, 64) ?? '',
+        });
+    }
+
+    private targetUsagePageResponse(
+        cache: TargetUsageCache,
+        page: { offset: number; limit: number; query: string; filter: TargetUsageFilter; lineLabel: string },
+    ): TargetUsageResponse {
+        const { items: allItems, ...report } = cache.report;
+        const items = allItems.filter(item => {
+            const statusMatches =
+                page.filter === 'all' ||
+                (page.filter === 'review' ? item.status !== 'used' : item.status === page.filter);
+            return statusMatches && (!page.query || targetUsageSearchText(item, page.lineLabel).includes(page.query));
+        });
+        return {
+            ...report,
+            reportId: cache.reportId,
+            offset: page.offset,
+            limit: page.limit,
+            total: allItems.length,
+            matchedTotal: items.length,
+            counts: cache.counts,
+            items: items.slice(page.offset, page.offset + page.limit),
+        };
+    }
+
+    private invalidateTargetUsageCache(): void {
+        this.targetUsageGeneration++;
+        this.targetUsageCache = undefined;
+        this.targetUsageReferenceCaches.clear();
+    }
+
+    private async collectTargetUsage(): Promise<TargetUsageReportData> {
         const abort = new AbortController();
         const stop = (): void => abort.abort(new Error('Adapter stopping'));
         this.lifecycle.signal.addEventListener('abort', stop, { once: true });
@@ -501,15 +666,23 @@ export class ScanService {
             const familyResults = await Promise.all(
                 families.map(async family => {
                     try {
-                        const objects = await abortable(abort.signal, () =>
-                            ctx.objects('state', objectPrefixes[family]),
-                        );
-                        const listLimited = objects.length > maxTargetStatesPerFamily;
-                        const idLimited = objects.some(object => object._id.length > 2048);
+                        const collection = await abortable(abort.signal, async () => {
+                            if (ctx.objectsBounded) {
+                                return ctx.objectsBounded('state', objectPrefixes[family], maxTargetStatesPerFamily);
+                            }
+                            const objects = await ctx.objects('state', objectPrefixes[family]);
+                            return {
+                                objects: objects.slice(0, maxTargetStatesPerFamily),
+                                complete: objects.length <= maxTargetStatesPerFamily,
+                            };
+                        });
+                        const listLimited =
+                            !collection.complete || collection.objects.length > maxTargetStatesPerFamily;
+                        const idLimited = collection.objects.some(object => object._id.length > 2048);
                         const limited = listLimited || idLimited;
                         return {
                             family,
-                            objects: objects
+                            objects: collection.objects
                                 .filter(object => object._id.length <= 2048)
                                 .slice(0, maxTargetStatesPerFamily),
                             coverage: limited ? ('partial' as const) : ('complete' as const),
@@ -547,6 +720,9 @@ export class ScanService {
             const references = new TargetReferenceIndex();
             references.addCustomTargets([...customTargetIds]);
             objectUsage.candidates.forEach(candidate => references.add(candidate));
+            if (!objectUsage.complete) {
+                references.markIncomplete();
+            }
 
             let sourceList: Source[] = [];
             let report: Report | undefined;
@@ -585,6 +761,9 @@ export class ScanService {
                 sourceReports.length > 0 &&
                 sourceReports.length <= maxTargetUsageSources &&
                 sourceReports.every(source => source.coverage === 'complete' || source.coverage === 'not-installed');
+            if (!sourceComplete) {
+                references.markIncomplete();
+            }
             const familyComplete =
                 families.every(family => familyStates[family].coverage === 'complete') &&
                 objectUsage.complete &&
@@ -654,21 +833,45 @@ export class ScanService {
         if (!isTargetUsageId(targetId)) {
             badRequest('Invalid target ID');
         }
-        const offset = integer(data.offset, 0, 0, 200_000);
-        const limit = integer(data.limit, 50, 1, 100);
-        return this.runUsageScan(() => this.collectTargetUsageReferences(targetId, offset, limit));
+        const reportId = data.reportId === undefined ? this.targetUsageCache?.reportId : actionId(data.reportId);
+        if (!reportId || this.targetUsageCache?.reportId !== reportId) {
+            badRequest('Target usage report expired');
+        }
+        const offset = integer(data.offset, 0, 0, maxTargetUsageReferenceOffset);
+        const limit = integer(data.limit, 50, 1, maxTargetUsageReferencePageSize);
+        const key = JSON.stringify([reportId, targetId]);
+        this.pruneTargetUsageReferenceCaches();
+        const cached = this.targetUsageReferenceCaches.get(key);
+        if (cached) {
+            if (cached.reportId !== reportId || cached.targetId !== targetId) {
+                badRequest('Target usage references expired');
+            }
+            this.targetUsageReferenceCaches.delete(key);
+            this.targetUsageReferenceCaches.set(key, cached);
+            return Promise.resolve(this.targetUsageReferenceResponse(cached, offset, limit));
+        }
+        if (offset !== 0) {
+            badRequest('Target usage references expired; request page 0 again');
+        }
+        const generation = this.targetUsageGeneration;
+        return this.runUsageScan(async () => {
+            const snapshot = await this.collectTargetUsageReferences(reportId, targetId);
+            if (generation !== this.targetUsageGeneration || this.targetUsageCache?.reportId !== reportId) {
+                badRequest('Target usage report expired');
+            }
+            this.pruneTargetUsageReferenceCaches();
+            this.targetUsageReferenceCaches.set(key, snapshot);
+            this.pruneTargetUsageReferenceCaches();
+            return this.targetUsageReferenceResponse(snapshot, offset, limit);
+        });
     }
 
-    private async collectTargetUsageReferences(
-        targetId: string,
-        offset: number,
-        limit: number,
-    ): Promise<TargetUsageReferencesResponse> {
+    private async collectTargetUsageReferences(reportId: string, targetId: string): Promise<TargetUsageReferenceCache> {
         const abort = new AbortController();
         const stop = (): void => abort.abort(new Error('Adapter stopping'));
         this.lifecycle.signal.addEventListener('abort', stop, { once: true });
         let clearTimer: (() => void) | undefined;
-        const page = new TargetUsageReferencePage(targetId, offset, limit);
+        const page = new TargetUsageReferencePage(targetId, 0, maxCachedTargetUsageReferences);
         let sources: Source[] = [];
         let report: Report | undefined;
         try {
@@ -728,10 +931,10 @@ export class ScanService {
                 diagnostics: source.diagnostics.map(diagnostic => diagnostic.code).slice(0, 8),
             }));
             return {
+                reportId,
                 targetId,
-                offset,
-                limit,
                 referenceCount: page.referenceCount,
+                references: page.references,
                 coverage: complete ? 'complete' : 'partial',
                 sources: [
                     ...sourceRows,
@@ -742,13 +945,55 @@ export class ScanService {
                         diagnostics: objectUsage.complete ? [] : ['object-scan-incomplete'],
                     },
                 ],
-                references: page.references,
                 diagnostics,
+                createdAt: Date.now(),
             };
         } finally {
             clearTimer?.();
             this.lifecycle.signal.removeEventListener('abort', stop);
         }
+    }
+
+    private pruneTargetUsageReferenceCaches(now = Date.now()): void {
+        let cachedReferenceCount = 0;
+        for (const [key, cache] of this.targetUsageReferenceCaches) {
+            if (now - cache.createdAt > scanTimeout) {
+                this.targetUsageReferenceCaches.delete(key);
+            } else {
+                cachedReferenceCount += cache.references.length;
+            }
+        }
+        while (
+            this.targetUsageReferenceCaches.size > maxTargetUsageReferenceCaches ||
+            cachedReferenceCount > maxCachedTargetUsageReferences
+        ) {
+            const oldest = this.targetUsageReferenceCaches.keys().next().value;
+            if (!oldest) {
+                break;
+            }
+            cachedReferenceCount -= this.targetUsageReferenceCaches.get(oldest)?.references.length ?? 0;
+            this.targetUsageReferenceCaches.delete(oldest);
+        }
+    }
+
+    private targetUsageReferenceResponse(
+        cached: TargetUsageReferenceCache,
+        offset: number,
+        limit: number,
+    ): TargetUsageReferencesResponse {
+        const truncated = cached.referenceCount > maxTargetUsageReferenceOffset + targetUsageReferenceClientPageSize;
+        return {
+            reportId: cached.reportId,
+            targetId: cached.targetId,
+            offset,
+            limit,
+            maxOffset: maxTargetUsageReferenceOffset,
+            referenceCount: cached.referenceCount,
+            coverage: cached.coverage === 'complete' && truncated ? 'partial' : cached.coverage,
+            sources: cached.sources,
+            references: cached.references.slice(offset, offset + limit),
+            diagnostics: [...cached.diagnostics, ...(truncated ? ['reference-limit'] : [])],
+        };
     }
 
     private pruneReferenceSearchCaches(now = Date.now()): void {
@@ -1040,6 +1285,9 @@ export class ScanService {
         if (this.job) {
             return { running: true, scanId: this.job.scanId, alreadyRunning: true };
         }
+        if (!this.usageCheck) {
+            this.invalidateTargetUsageCache();
+        }
         const scanId = randomUUID();
         const job: Job = { scanId, startedAt: Date.now(), abort: new AbortController(), done: Promise.resolve() };
         this.job = job;
@@ -1064,14 +1312,21 @@ export class ScanService {
                         () => undefined,
                     ),
                 );
+                this.invalidateTargetUsageCache();
                 clearTimer = ctx.timeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
             }
             const { report: previous } = this.storage.current;
             const sources = await this.activeSources();
             const result = await abortable(signal, () =>
-                scan(ctx, sources, previous, sourceId => {
-                    job.sourceId = sourceId;
-                }),
+                scan(
+                    ctx,
+                    sources,
+                    previous,
+                    sourceId => {
+                        job.sourceId = sourceId;
+                    },
+                    { scope: this.storage.current.scanScope ?? defaultScanScope() },
+                ),
             );
             signal.throwIfAborted();
             if (result.coverage === 'error') {
@@ -1102,6 +1357,7 @@ export class ScanService {
 
     async stop(): Promise<void> {
         this.closing = true;
+        this.invalidateTargetUsageCache();
         this.lifecycle.abort();
         const job = this.job;
         const usageCheck = this.usageCheck;
@@ -1117,6 +1373,44 @@ export class ScanService {
             badRequest('Unsupported request version');
         }
         switch (data.action) {
+            case 'scanScope': {
+                const ctx = this.context(this.lifecycle.signal);
+                const instances = await ctx.objects('instance', 'system.adapter.');
+                const sourceIds = new Set(this.builtIn.map(source => source.id));
+                const ids = instances
+                    .map(object => object._id.slice('system.adapter.'.length))
+                    .filter(id => sourceIds.has(id.slice(0, id.lastIndexOf('.'))));
+                if (sourceIds.has('alias')) {
+                    ids.push('alias.0');
+                }
+                ids.push(...(this.storage.current.scanScope?.excludedInstances ?? []));
+                const scripts = ids.some(id => id.startsWith('javascript.'))
+                    ? await ctx.objects('object', 'script.js.')
+                    : [];
+                return {
+                    scope: this.storage.current.scanScope ?? defaultScanScope(),
+                    instances: [...new Set(ids)].sort(),
+                    scripts: scripts
+                        .filter(
+                            script =>
+                                script._id.startsWith('script.js.') &&
+                                ['script', 'channel', 'folder'].includes(script.type),
+                        )
+                        .map(script => ({
+                            id: script._id,
+                            engine: script.type === 'script' ? script.common?.engine : undefined,
+                            folder: script.type !== 'script',
+                        })),
+                };
+            }
+            case 'setScanScope': {
+                if (!validScanScope(data.scope)) {
+                    badRequest('Invalid scan scope');
+                }
+                const scope = data.scope;
+                await this.storage.update(current => ({ ...current, scanScope: scope }));
+                return scope;
+            }
             case 'status':
                 return this.status();
             case 'start':
@@ -1144,7 +1438,9 @@ export class ScanService {
             case 'history':
                 return this.storage.current.history;
             case 'targetUsage':
-                return this.targetUsage();
+                return this.targetUsage(data);
+            case 'targetUsagePage':
+                return this.targetUsagePage(data);
             case 'targetUsageReferences':
                 return this.targetUsageReferences(data);
             case 'searchReferences':
@@ -1472,7 +1768,7 @@ export class ScanService {
                 eligibleByAlias.set(evidence.aliasId, evidence);
             }
         }
-        const eligibleKeys = [...eligibleByAlias.values()].map(evidence => evidence.key).sort();
+        const eligibleKeys = [...eligibleByAlias.values()].map(evidence => evidence.key);
         return {
             reportId: report.id,
             eligibleCount: eligibleKeys.length,
