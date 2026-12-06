@@ -66,7 +66,11 @@ class Refcheck extends Adapter {
         this.on('stateChange', (id, state) => this.onStateChange(id, state));
         this.on('message', message => this.onMessage(message));
         this.on('unload', callback => {
-            void this.onUnload().finally(callback);
+            void this.onUnload()
+                .catch(() => {
+                    this.log.warn('Refcheck could not complete cleanup during shutdown.');
+                })
+                .finally(callback);
         });
     }
 

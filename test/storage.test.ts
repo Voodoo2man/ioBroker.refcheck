@@ -280,7 +280,11 @@ void test('creates and verifies alias deletion backups with platform-supported p
     const alias = {
         _id: 'alias.0.room.lamp',
         type: 'state',
-        common: { name: 'Lamp', alias: { id: 'device.0.lamp' } },
+        common: {
+            name: 'Lamp',
+            alias: { id: 'device.0.lamp' },
+            custom: { 'refcheck.0': { enabled: true, option: 'keep' } },
+        },
         native: { retained: true },
     } as unknown as ioBroker.Object;
     const storage = new Storage(directory);
@@ -317,7 +321,7 @@ void test('creates and verifies alias deletion backups with platform-supported p
         await assert.rejects(storage.readAliasDeletionBackup(backup.backupId), (error: Error) => {
             assert.match(
                 error.message,
-                /^Windows alias backup security or durability operation failed: operation=verify, exit=1, signal=none, timeout=false, step=directory-acl-verify, win32=-1$/u,
+                /^Windows alias backup security or durability operation failed: operation=verify, exit=1, signal=none, timeout=unknown, step=directory-acl-verify, win32=-1$/u,
             );
             assert.equal(error.cause, undefined);
             return true;

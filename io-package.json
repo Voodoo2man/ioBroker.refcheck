@@ -62,17 +62,17 @@
         "adminTab": {
             "singleton": true,
             "name": {
-                "en": "References",
-                "de": "Referenzen",
-                "ru": "Ссылки",
-                "pt": "Referências",
-                "nl": "Referenties",
-                "fr": "Références",
-                "it": "Riferimenti",
-                "es": "Referencias",
-                "pl": "Referencje",
-                "uk": "Посилання",
-                "zh-cn": "引用"
+                "en": "Refcheck – References",
+                "de": "Refcheck – Referenzen",
+                "ru": "Refcheck – Ссылки",
+                "pt": "Refcheck – Referências",
+                "nl": "Refcheck – Referenties",
+                "fr": "Refcheck – Références",
+                "it": "Refcheck – Riferimenti",
+                "es": "Refcheck – Referencias",
+                "pl": "Refcheck – Referencje",
+                "uk": "Refcheck – Посилання",
+                "zh-cn": "Refcheck – 引用"
             },
             "link": "",
             "supportsLoadingMessage": true
@@ -129,7 +129,16 @@
             "common": {
                 "name": {
                     "en": "Start scan",
-                    "de": "Scan starten"
+                    "de": "Scan starten",
+                    "ru": "Начать сканирование",
+                    "pt": "Iniciar verificação",
+                    "nl": "Scan starten",
+                    "fr": "Démarrer l’analyse",
+                    "it": "Avvia scansione",
+                    "es": "Iniciar análisis",
+                    "pl": "Rozpocznij skanowanie",
+                    "uk": "Почати сканування",
+                    "zh-cn": "开始扫描"
                 },
                 "type": "boolean",
                 "role": "button",
@@ -145,7 +154,16 @@
             "common": {
                 "name": {
                     "en": "Scan status",
-                    "de": "Scanstatus"
+                    "de": "Scanstatus",
+                    "ru": "Статус сканирования",
+                    "pt": "Estado da verificação",
+                    "nl": "Scanstatus",
+                    "fr": "État de l’analyse",
+                    "it": "Stato della scansione",
+                    "es": "Estado del análisis",
+                    "pl": "Status skanowania",
+                    "uk": "Статус сканування",
+                    "zh-cn": "扫描状态"
                 },
                 "type": "string",
                 "role": "text",
@@ -161,7 +179,16 @@
             "common": {
                 "name": {
                     "en": "Last completed scan",
-                    "de": "Letzter abgeschlossener Scan"
+                    "de": "Letzter abgeschlossener Scan",
+                    "ru": "Последнее завершённое сканирование",
+                    "pt": "Última verificação concluída",
+                    "nl": "Laatste voltooide scan",
+                    "fr": "Dernière analyse terminée",
+                    "it": "Ultima scansione completata",
+                    "es": "Último análisis completado",
+                    "pl": "Ostatnie ukończone skanowanie",
+                    "uk": "Останнє завершене сканування",
+                    "zh-cn": "上次完成的扫描"
                 },
                 "type": "number",
                 "role": "value.time",
@@ -177,7 +204,16 @@
             "common": {
                 "name": {
                     "en": "Current active findings",
-                    "de": "Aktuelle aktive Funde"
+                    "de": "Aktuelle aktive Funde",
+                    "ru": "Текущие активные находки",
+                    "pt": "Resultados ativos atuais",
+                    "nl": "Huidige actieve bevindingen",
+                    "fr": "Résultats actifs actuels",
+                    "it": "Risultati attivi attuali",
+                    "es": "Hallazgos activos actuales",
+                    "pl": "Bieżące aktywne znaleziska",
+                    "uk": "Поточні активні знахідки",
+                    "zh-cn": "当前活动发现"
                 },
                 "type": "number",
                 "role": "value",
@@ -193,7 +229,16 @@
             "common": {
                 "name": {
                     "en": "Current hints",
-                    "de": "Aktuelle Hinweise"
+                    "de": "Aktuelle Hinweise",
+                    "ru": "Текущие подсказки",
+                    "pt": "Dicas atuais",
+                    "nl": "Huidige aanwijzingen",
+                    "fr": "Indices actuels",
+                    "it": "Suggerimenti attuali",
+                    "es": "Indicaciones actuales",
+                    "pl": "Bieżące wskazówki",
+                    "uk": "Поточні підказки",
+                    "zh-cn": "当前提示"
                 },
                 "type": "number",
                 "role": "value",
