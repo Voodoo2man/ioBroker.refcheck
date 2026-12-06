@@ -1,0 +1,64 @@
+name: Merge approved Dependabot updates
+
+on:
+  workflow_run:
+    workflows: [Test and Release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Merge the reviewed and tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Do not check out PR code, download artifacts, or restore caches in this privileged job.
+          sha=$(jq -er '.workflow_run.head_sha' "$GITHUB_EVENT_PATH")
+          branch=$(jq -er '.workflow_run.head_branch' "$GITHUB_EVENT_PATH")
+          path=$(jq -er '.workflow_run.path' "$GITHUB_EVENT_PATH")
+
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$branch" == dependabot/npm_and_yarn/* ]] || exit 0
+          [[ "$path" == ".github/workflows/test-and-release.yml" ]] || exit 0
+
+          config=$(gh api --method GET "repos/$GITHUB_REPOSITORY/contents/.github/auto-merge.yml" \
+            -f ref="$GITHUB_SHA" --jq .content | base64 --decode)
+          label=$(jq -er '.approvalLabel | strings | select(length > 0)' <<< "$config")
+
+          prs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open -f base=main -f head="${GITHUB_REPOSITORY_OWNER}:$branch")
+          number=$(jq -r --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" --arg label "$label" '
+            [.[] | select(
+              .user.login == "dependabot[bot]" and .draft == false and
+              .head.repo.full_name == $repo and .head.sha == $sha and
+              any(.labels[]; .name == $label)
+            )] | if length == 1 then .[0].number else empty end' <<< "$prs")
+          [[ -n "$number" ]] || exit 0
+
+          files=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$number/files")
+          jq -e 'add | length > 0 and all(.[]; .filename == "package.json" or .filename == "package-lock.json")' \
+            <<< "$files" >/dev/null || exit 0
+
+          # A maintainer's approval must be for the exact commit that passed CI.
+          reviews=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$number/reviews")
+          jq -e --arg sha "$sha" '
+            add | map(select(.user.type == "User" and (.author_association == "OWNER" or .author_association == "MEMBER")
+              and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")))
+            | group_by(.user.login) | map(max_by(.id))
+            | any(.[]; .state == "APPROVED" and .commit_id == $sha)
+              and all(.[]; .state != "CHANGES_REQUESTED")' <<< "$reviews" >/dev/null || exit 0
+
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$number/merge" \
+            -f sha="$sha" -f merge_method=squash --jq '.merged' | grep -Fx true
