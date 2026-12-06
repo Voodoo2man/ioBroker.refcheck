@@ -3,7 +3,7 @@ import { constants as fsConstants, renameSync } from 'node:fs';
 import { chmod, link, lstat, mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { aliasObjectFingerprint, isDeletableAliasId } from './alias-deletion';
 import type { Finding, FindingKind, Report, SourceReport } from './model';
 import { scanScopeValidationError, validScanScope, type ScanScope } from './scan-scope';
@@ -251,6 +251,24 @@ async function runWindowsBackupOperation(
     if (filePath) {
         await verifyWindowsBackupAcl(operation, filePath, directory, false, identity);
     }
+}
+
+const windowsBackupQueues = new Map<string, Promise<unknown>>();
+
+function withWindowsBackupLock<T>(directory: string, operation: () => Promise<T>): Promise<T> {
+    if (!isWindows) {
+        return operation();
+    }
+    // A concurrent icacls reset can invalidate another operation's ACL check or its write.
+    const key = resolve(directory).toLowerCase();
+    const previous = windowsBackupQueues.get(key);
+    const pending = previous ? previous.catch(() => undefined).then(operation) : operation();
+    windowsBackupQueues.set(key, pending);
+    return pending.finally(() => {
+        if (windowsBackupQueues.get(key) === pending) {
+            windowsBackupQueues.delete(key);
+        }
+    });
 }
 
 export interface AliasDeletionBackup {
@@ -545,6 +563,10 @@ export class Storage {
     }
 
     async saveAliasDeletionBackup(objects: readonly ioBroker.Object[]): Promise<AliasDeletionBackup> {
+        return withWindowsBackupLock(this.directory, () => this.writeAliasDeletionBackup(objects));
+    }
+
+    private async writeAliasDeletionBackup(objects: readonly ioBroker.Object[]): Promise<AliasDeletionBackup> {
         if (!Array.isArray(objects) || !objects.length || objects.length > aliasDeletionBackupObjectLimit) {
             throw new Error('Invalid alias backup object count');
         }
@@ -697,6 +719,10 @@ export class Storage {
     }
 
     async readAliasDeletionBackup(backupId: string): Promise<AliasDeletionBackupDownload> {
+        return withWindowsBackupLock(this.directory, () => this.loadAliasDeletionBackup(backupId));
+    }
+
+    private async loadAliasDeletionBackup(backupId: string): Promise<AliasDeletionBackupDownload> {
         if (!aliasDeletionBackupIdPattern.test(backupId)) {
             throw new Error('Invalid alias backup identifier');
         }
