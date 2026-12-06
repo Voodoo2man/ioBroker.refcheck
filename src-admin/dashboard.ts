@@ -1,4 +1,5 @@
 import { AdminConnection, isPermissionError } from '@iobroker/socket-client';
+import { REFERENCE_SOURCE_IDS } from './reference-search-filters';
 import { branchExcluded, hasMixedBranchState, setBranchExcluded, setBranchState } from './scan-scope-selection';
 import { closeObjectPicker, isObjectPickerOpen, openAdminObjectPicker, openAliasTargetPicker } from './alias-picker';
 import {
@@ -401,11 +402,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Ignore',
         findingDestructiveActions: 'Destructive actions',
         removeAliasObject: 'Delete alias object',
-        confirmRemoveAliasObject: 'Delete this entire alias object? This cannot be undone.',
-        aliasObjectRemoving: 'Deleting alias object…',
-        aliasObjectSuccess: 'Alias object deleted. A new scan has started.',
         aliasObjectStale: 'The alias or report changed. Refresh the finding and try again.',
-        aliasObjectFailure: 'Could not delete the alias object. It may have changed; refresh the finding and retry.',
         aliasBatchTitle: 'Review alias deletion',
         aliasBatchSelectOne: 'Select alias',
         aliasBatchSelectHint:
@@ -712,14 +709,8 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Ignorieren',
         findingDestructiveActions: 'Löschen',
         removeAliasObject: 'Alias-Objekt löschen',
-        confirmRemoveAliasObject:
-            'Dieses vollständige Alias-Objekt löschen? Dieser Schritt kann nicht rückgängig gemacht werden.',
-        aliasObjectRemoving: 'Alias-Objekt wird gelöscht…',
-        aliasObjectSuccess: 'Alias-Objekt gelöscht. Ein neuer Scan wurde gestartet.',
         aliasObjectStale:
             'Das Alias oder der Bericht hat sich geändert. Aktualisiere den Befund und versuche es erneut.',
-        aliasObjectFailure:
-            'Das Alias-Objekt konnte nicht gelöscht werden. Es wurde möglicherweise geändert; aktualisiere den Befund und versuche es erneut.',
         aliasBatchTitle: 'Alias-Löschung prüfen',
         aliasBatchSelectOne: 'Alias auswählen',
         aliasBatchSelectHint:
@@ -1036,12 +1027,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Игнорировать',
         findingDestructiveActions: 'Удаление',
         removeAliasObject: 'Удалить объект псевдонима',
-        confirmRemoveAliasObject: 'Удалить весь этот объект псевдонима? Это действие нельзя отменить.',
-        aliasObjectRemoving: 'Удаление объекта псевдонима…',
-        aliasObjectSuccess: 'Объект псевдонима удалён. Запущено новое сканирование.',
         aliasObjectStale: 'Псевдоним или отчёт изменился. Обновите результат и повторите попытку.',
-        aliasObjectFailure:
-            'Не удалось удалить объект псевдонима. Возможно, он изменился. Обновите результат и повторите попытку.',
         aliasBatchTitle: 'Проверка удаления псевдонимов',
         aliasBatchSelectOne: 'Выбрать алиас',
         aliasBatchSelectHint:
@@ -1352,12 +1338,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Ignorar',
         findingDestructiveActions: 'Ações destrutivas',
         removeAliasObject: 'Eliminar objeto de alias',
-        confirmRemoveAliasObject: 'Eliminar todo este objeto de alias? Esta ação não pode ser anulada.',
-        aliasObjectRemoving: 'A eliminar objeto de alias…',
-        aliasObjectSuccess: 'Objeto de alias eliminado. Foi iniciada uma nova análise.',
         aliasObjectStale: 'O alias ou o relatório foi alterado. Atualize o resultado e tente novamente.',
-        aliasObjectFailure:
-            'Não foi possível eliminar o objeto de alias. Pode ter sido alterado; atualize o resultado e tente novamente.',
         aliasBatchTitle: 'Rever eliminação de aliases',
         aliasBatchSelectOne: 'Selecionar alias',
         aliasBatchSelectHint:
@@ -1676,12 +1657,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Negeren',
         findingDestructiveActions: 'Verwijderen',
         removeAliasObject: 'Aliasobject verwijderen',
-        confirmRemoveAliasObject: 'Dit volledige aliasobject verwijderen? Dit kan niet ongedaan worden gemaakt.',
-        aliasObjectRemoving: 'Aliasobject verwijderen…',
-        aliasObjectSuccess: 'Aliasobject verwijderd. Er is een nieuwe scan gestart.',
         aliasObjectStale: 'Het alias of rapport is gewijzigd. Vernieuw de bevinding en probeer het opnieuw.',
-        aliasObjectFailure:
-            'Het aliasobject kan niet worden verwijderd. Het is mogelijk gewijzigd; vernieuw de bevinding en probeer het opnieuw.',
         aliasBatchTitle: 'Verwijdering van aliassen controleren',
         aliasBatchSelectOne: 'Alias selecteren',
         aliasBatchSelectHint:
@@ -1998,12 +1974,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Ignorer',
         findingDestructiveActions: 'Suppression',
         removeAliasObject: 'Supprimer l’objet alias',
-        confirmRemoveAliasObject: 'Supprimer cet objet alias dans son intégralité ? Cette action est irréversible.',
-        aliasObjectRemoving: 'Suppression de l’objet alias…',
-        aliasObjectSuccess: 'Objet alias supprimé. Une nouvelle analyse a démarré.',
         aliasObjectStale: 'L’alias ou le rapport a changé. Actualisez le constat et réessayez.',
-        aliasObjectFailure:
-            'Impossible de supprimer l’objet alias. Il a peut-être changé ; actualisez le constat et réessayez.',
         aliasBatchTitle: 'Vérifier la suppression des alias',
         aliasBatchSelectOne: 'Sélectionner l’alias',
         aliasBatchSelectHint:
@@ -2317,12 +2288,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Ignora',
         findingDestructiveActions: 'Eliminazione',
         removeAliasObject: 'Elimina oggetto alias',
-        confirmRemoveAliasObject: 'Eliminare l’intero oggetto alias? Questa operazione non può essere annullata.',
-        aliasObjectRemoving: 'Eliminazione dell’oggetto alias…',
-        aliasObjectSuccess: 'Oggetto alias eliminato. È stata avviata una nuova scansione.',
         aliasObjectStale: 'L’alias o il rapporto è cambiato. Aggiorna il rilievo e riprova.',
-        aliasObjectFailure:
-            'Impossibile eliminare l’oggetto alias. Potrebbe essere cambiato; aggiorna il rilievo e riprova.',
         aliasBatchTitle: 'Verifica eliminazione alias',
         aliasBatchSelectOne: 'Seleziona alias',
         aliasBatchSelectHint:
@@ -2639,12 +2605,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Ignorar',
         findingDestructiveActions: 'Eliminación',
         removeAliasObject: 'Eliminar objeto de alias',
-        confirmRemoveAliasObject: '¿Eliminar todo este objeto de alias? Esta acción no se puede deshacer.',
-        aliasObjectRemoving: 'Eliminando objeto de alias…',
-        aliasObjectSuccess: 'Objeto de alias eliminado. Se ha iniciado un nuevo análisis.',
         aliasObjectStale: 'El alias o el informe ha cambiado. Actualiza el hallazgo e inténtalo de nuevo.',
-        aliasObjectFailure:
-            'No se pudo eliminar el objeto de alias. Puede haber cambiado; actualiza el hallazgo e inténtalo de nuevo.',
         aliasBatchTitle: 'Revisar eliminación de alias',
         aliasBatchSelectOne: 'Seleccionar alias',
         aliasBatchSelectHint:
@@ -2961,11 +2922,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Ignoruj',
         findingDestructiveActions: 'Usuwanie',
         removeAliasObject: 'Usuń obiekt aliasu',
-        confirmRemoveAliasObject: 'Usunąć cały ten obiekt aliasu? Tej operacji nie można cofnąć.',
-        aliasObjectRemoving: 'Usuwanie obiektu aliasu…',
-        aliasObjectSuccess: 'Obiekt aliasu został usunięty. Rozpoczęto nowe skanowanie.',
         aliasObjectStale: 'Alias lub raport uległ zmianie. Odśwież wynik i spróbuj ponownie.',
-        aliasObjectFailure: 'Nie udało się usunąć obiektu aliasu. Mógł ulec zmianie; odśwież wynik i spróbuj ponownie.',
         aliasBatchTitle: 'Sprawdź usuwanie aliasów',
         aliasBatchSelectOne: 'Wybierz alias',
         aliasBatchSelectHint:
@@ -3274,12 +3231,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: 'Ігнорувати',
         findingDestructiveActions: 'Видалення',
         removeAliasObject: 'Видалити об’єкт псевдоніма',
-        confirmRemoveAliasObject: 'Видалити весь цей об’єкт псевдоніма? Цю дію неможливо скасувати.',
-        aliasObjectRemoving: 'Видалення об’єкта псевдоніма…',
-        aliasObjectSuccess: 'Об’єкт псевдоніма видалено. Запущено нове сканування.',
         aliasObjectStale: 'Псевдонім або звіт змінився. Оновіть результат і спробуйте ще раз.',
-        aliasObjectFailure:
-            'Не вдалося видалити об’єкт псевдоніма. Можливо, він змінився; оновіть результат і спробуйте ще раз.',
         aliasBatchTitle: 'Перевірити видалення псевдонімів',
         aliasBatchSelectOne: 'Вибрати аліас',
         aliasBatchSelectHint:
@@ -3584,11 +3536,7 @@ const TEXT: Record<string, Record<string, string>> = {
         findingIgnoreActions: '忽略',
         findingDestructiveActions: '删除操作',
         removeAliasObject: '删除别名对象',
-        confirmRemoveAliasObject: '确定删除整个别名对象吗？此操作无法撤销。',
-        aliasObjectRemoving: '正在删除别名对象…',
-        aliasObjectSuccess: '别名对象已删除。已启动新的扫描。',
         aliasObjectStale: '别名或报告已更改。请刷新此问题并重试。',
-        aliasObjectFailure: '无法删除别名对象。它可能已更改；请刷新此问题并重试。',
         aliasBatchTitle: '审核别名删除',
         aliasBatchSelectOne: '选择别名',
         aliasBatchSelectHint: '使用符合条件的别名问题旁的复选框，选择对应的 Alias 对象以供删除前审核。',
@@ -3746,7 +3694,7 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: '未知',
     },
 };
-const SOURCES = ['javascript', 'vis-2', 'text2command', 'matter', 'iot', 'yahka', 'alexa2', 'echarts', 'alias'];
+const PREVIEW_SOURCES = ['javascript', 'vis-2', 'text2command', 'matter', 'iot', 'yahka', 'alexa2', 'echarts', 'alias'];
 const OUTCOMES: Outcome[] = ['missing', 'type-conflict', 'dynamic', 'unresolved', 'invalid'];
 const RESULT_LIMIT = 100;
 const TARGET_USAGE_PAGE_SIZE = 50;
@@ -3860,7 +3808,6 @@ let aliasRepairNotice = '';
 let enumMemberStatus = '';
 let enumMemberNotice = '';
 let aliasObjectStatus = '';
-let aliasObjectNotice = '';
 const aliasDeletionSelection = new Set<string>();
 let aliasDeletionSelectionReportId = '';
 let aliasDeletionSelectionNotice = '';
@@ -3888,7 +3835,7 @@ const previewFixtures: { status: Status; findings: Finding[] } = {
             finishedAt: Date.now() - 3000000,
             coverage: 'partial',
             count: 7,
-            sources: SOURCES.map((sourceId, i) => ({
+            sources: PREVIEW_SOURCES.map((sourceId, i) => ({
                 sourceId,
                 instanceId: `system.adapter.${sourceId}.0`,
                 coverage: i === 4 ? 'not-installed' : i === 6 ? 'partial' : 'complete',
@@ -4018,7 +3965,6 @@ function renderInstanceSelector(): string {
     const disabled =
         aliasDeletionBusy ||
         aliasDeletionPreparing ||
-        aliasObjectStatus === 'aliasObjectRemoving' ||
         aliasRepairStatus === 'aliasRepairSaving' ||
         enumMemberStatus === 'enumMemberRemoving';
     return `<label class="top-actions instance-picker"><span>${esc(t('instance'))}</span><select class="control" id="instanceSelect" aria-label="${esc(t('instance'))}" ${disabled ? 'disabled' : ''}>${options}</select></label>`;
@@ -4108,6 +4054,8 @@ const SOURCE_NAMES: Record<string, string> = {
     yahka: 'Yahka',
     alexa2: 'Alexa2',
     echarts: 'ECharts',
+    iqontrol: 'iQontrol',
+    aura: 'Aura',
 };
 function sourceLabel(id: string): string {
     if (id === 'alias') {
@@ -4690,7 +4638,6 @@ async function previewSend<T>(action: string, args: Record<string, unknown>): Pr
     return {} as T;
 }
 
-const REFERENCE_SOURCE_IDS = [...SOURCES, 'object-configuration', 'enum-reference'];
 const REFERENCE_OBJECT_TYPES = [
     'state',
     'channel',
@@ -5074,13 +5021,10 @@ function renderReferenceSearchActionBar(): string {
 function renderReferenceSearch(): string {
     const result = referenceSearchResult;
     const hits = result?.references ?? [];
-    const sources = [...new Set(REFERENCE_SOURCE_IDS)];
-    const sourceOptions = sources
-        .map(
-            sourceId =>
-                `<option value="${esc(sourceId)}" ${referenceSourceFilter === sourceId ? 'selected' : ''}>${esc(sourceLabel(sourceId))}</option>`,
-        )
-        .join('');
+    const sourceOptions = REFERENCE_SOURCE_IDS.map(
+        sourceId =>
+            `<option value="${esc(sourceId)}" ${referenceSourceFilter === sourceId ? 'selected' : ''}>${esc(sourceLabel(sourceId))}</option>`,
+    ).join('');
     const referenceRows = hits.length
         ? hits
               .map(hit => {
@@ -5264,7 +5208,7 @@ function render(): void {
     const err = errorMessage
         ? `<div class="alert ${errorMessage === t('acl') || errorMessage === t('offline') ? 'error' : ''}" role="alert">${esc(errorMessage)} <button class="button button-quiet" data-action="retry">${esc(t('retry'))}</button></div>`
         : '';
-    const noticeText = enumMemberNotice || aliasRepairNotice || aliasObjectNotice;
+    const noticeText = enumMemberNotice || aliasRepairNotice;
     const notice = noticeText ? `<div class="alert" role="status">${esc(noticeText)}</div>` : '';
     app.innerHTML = `<header class="topbar"><img class="brand-icon" src="${preview ? '../admin/icon.png' : 'icon.png'}" alt=""><div class="brand"><h1>${esc(t('title'))}</h1><p>${esc(t('subtitle'))}</p></div>${renderInstanceSelector()}<div class="top-status">${renderIntegrationSummary(r)}</div></header>
  ${err}${notice}<nav class="nav" aria-label="${esc(t('title'))}">${[
@@ -5281,7 +5225,7 @@ function render(): void {
      .join('')}</nav>
  ${activeView === 'scanSettings' ? `<section class="page-action-bar"><h2>${esc(t('scanSettings'))}</h2></section>` : activeView === 'findings' ? renderScanSummary() : activeView === 'targetUsage' ? renderTargetUsageActionBar() : activeView === 'referenceSearch' ? renderReferenceSearchActionBar() : renderHistoryActionBar()}
  ${activeView === 'findings' ? renderFindings() : activeView === 'targetUsage' ? renderTargetUsage() : activeView === 'referenceSearch' ? renderReferenceSearch() : activeView === 'history' ? renderHistory() : renderScanSettings()}
- ${aliasDeletionPreparing || aliasObjectStatus === 'aliasObjectRemoving' ? renderAliasWaitDialog() : aliasDeletionDialog ? renderAliasDeletionDialog() : modalFinding ? renderModal(modalFinding) : targetUsageDetailTarget ? renderTargetUsageDialog() : ''}`;
+ ${aliasDeletionPreparing ? renderAliasWaitDialog() : aliasDeletionDialog ? renderAliasDeletionDialog() : modalFinding ? renderModal(modalFinding) : targetUsageDetailTarget ? renderTargetUsageDialog() : ''}`;
     app.querySelectorAll<HTMLDetailsElement>('details[data-scope-node]').forEach(node => {
         node.open = openScopeNodes.has(node.dataset.scopeNode);
     });
@@ -5290,7 +5234,7 @@ function render(): void {
     }
     bind();
     bindFindingsObserver();
-    if (aliasDeletionPreparing || aliasObjectStatus === 'aliasObjectRemoving') {
+    if (aliasDeletionPreparing) {
         app.querySelector<HTMLElement>('#aliasWaitDialog')?.focus({ preventScroll: true });
     } else if (focusId) {
         const replacement = document.getElementById(focusId);
@@ -5522,7 +5466,7 @@ function clearAliasDeletionSelection(): void {
     aliasDeletionSelectionNotice = '';
 }
 function renderAliasWaitDialog(): string {
-    const label = t(aliasDeletionPreparing ? 'aliasBatchPreparing' : 'aliasObjectRemoving');
+    const label = t('aliasBatchPreparing');
     return `<div class="modal-backdrop"><section class="dialog alias-wait-dialog" id="aliasWaitDialog" role="dialog" aria-modal="true" aria-labelledby="aliasWaitTitle" tabindex="-1"><h2 id="aliasWaitTitle">${esc(label)}</h2><progress aria-label="${esc(label)}"></progress></section></div>`;
 }
 function renderAliasDeletionDialog(): string {
@@ -5828,7 +5772,7 @@ function renderModal(f: Finding): string {
         ? `<button class="button button-secondary" id="copyFindingId" data-action="copy">${esc(t('copy'))}</button>`
         : '';
     const ignoreActions = `<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button>`;
-    const destructiveActions = `${canRemoveEnumMember ? `<button class="button button-danger" id="removeEnumMember" data-action="removeEnumMember" ${currentStatus.running || enumMemberStatus === 'enumMemberRemoving' ? 'disabled' : ''}>${esc(t(enumMemberStatus === 'enumMemberRemoving' ? 'enumMemberRemoving' : 'removeEnumMember'))}</button>` : ''}${canRemoveAliasObject ? `<button class="button button-danger" id="removeAliasObject" data-action="removeAlias" ${currentStatus.running || aliasObjectStatus === 'aliasObjectRemoving' ? 'disabled' : ''}>${esc(t(aliasObjectStatus === 'aliasObjectRemoving' ? 'aliasObjectRemoving' : 'removeAliasObject'))}</button>` : ''}`;
+    const destructiveActions = `${canRemoveEnumMember ? `<button class="button button-danger" id="removeEnumMember" data-action="removeEnumMember" ${currentStatus.running || enumMemberStatus === 'enumMemberRemoving' ? 'disabled' : ''}>${esc(t(enumMemberStatus === 'enumMemberRemoving' ? 'enumMemberRemoving' : 'removeEnumMember'))}</button>` : ''}${canRemoveAliasObject ? `<button class="button button-danger" id="removeAliasObject" data-action="removeAlias" ${currentStatus.running ? 'disabled' : ''}>${esc(t('removeAliasObject'))}</button>` : ''}`;
     const actionGroup = (key: string, actions: string, className = ''): string =>
         actions
             ? `<div class="finding-action-group ${className}" role="group" aria-label="${esc(t(key))}">${actions}</div>`
@@ -5863,7 +5807,7 @@ function renderModal(f: Finding): string {
             ${auraFrontendError && destination?.label === 'openAuraFrontend' ? `<p class="copy-status failure" role="alert">${esc(t('auraFrontendUnavailable'))}</p>` : ''}
             ${aliasRepairStatus ? `<p class="copy-status ${aliasRepairError ? 'failure' : ''}" role="${aliasRepairError ? 'alert' : 'status'}">${esc(t(aliasRepairStatus))}</p>` : ''}
             ${enumMemberStatus ? `<p class="copy-status ${enumMemberError ? 'failure' : ''}" role="${enumMemberError ? 'alert' : 'status'}">${esc(t(enumMemberStatus))}</p>` : ''}
-            ${aliasObjectStatus ? `<p class="copy-status ${aliasObjectStatus === 'aliasObjectRemoving' ? '' : 'failure'}" role="${aliasObjectStatus === 'aliasObjectRemoving' ? 'status' : 'alert'}">${esc(t(aliasObjectStatus))}</p>` : ''}
+            ${aliasObjectStatus ? `<p class="copy-status failure" role="alert">${esc(t(aliasObjectStatus))}</p>` : ''}
             ${copyStatus ? `<p class="copy-status ${copyStatus}" role="${copyStatus === 'failure' ? 'alert' : 'status'}">${esc(t(copyStatus === 'success' ? 'copied' : 'copyFailed'))}</p>` : ''}
         </section>
     </div>`;
@@ -5976,7 +5920,9 @@ function bind(): void {
         }),
     );
     app.querySelectorAll<HTMLElement>('[data-action]').forEach(el =>
-        el.addEventListener('click', event => void action(el.dataset.action!, el, event as MouseEvent)),
+        el.addEventListener('click', event => {
+            void action(el.dataset.action!, el, event as MouseEvent).catch(() => showError(undefined));
+        }),
     );
     app.querySelector<HTMLInputElement>('#aliasBatchRiskAcknowledged')?.addEventListener('change', event => {
         aliasDeletionRiskAcknowledged = (event.target as HTMLInputElement).checked;
@@ -6441,7 +6387,6 @@ async function removeAliasObjectWithConfirmation(finding: Finding): Promise<void
     aliasDeletionSelectionReportId = reportId;
     aliasDeletionSelectionNotice = '';
     aliasObjectStatus = '';
-    aliasObjectNotice = '';
     modalFinding = undefined;
     sourceLineRevision++;
     sourceLineLoadingKey = '';
@@ -7236,7 +7181,6 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         const instance = selected;
         aliasRepairNotice = '';
         enumMemberNotice = '';
-        aliasObjectNotice = '';
         try {
             const result = await send<{ running: boolean; scanId?: string; alreadyRunning: boolean }>('start');
             if (instance !== selected) {
@@ -7764,7 +7708,6 @@ function selectInstance(instance: string): void {
     enumMemberStatus = '';
     enumMemberNotice = '';
     aliasObjectStatus = '';
-    aliasObjectNotice = '';
     clearAliasDeletionSelection();
     aliasDeletionDialog = undefined;
     aliasDeletionBusy = false;
@@ -7823,7 +7766,7 @@ async function discoverInstances(): Promise<void> {
 function init(): void {
     document.documentElement.lang = lang;
     window.addEventListener('keydown', event => {
-        if (aliasDeletionPreparing || aliasObjectStatus === 'aliasObjectRemoving') {
+        if (aliasDeletionPreparing) {
             if (event.key === 'Tab' || event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();

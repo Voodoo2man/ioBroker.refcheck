@@ -71,8 +71,6 @@ type AliasTargetUpdate = {
     targetId: string;
 };
 type AliasTargetUpdater = (update: AliasTargetUpdate) => Promise<void>;
-type AliasObjectRemoval = { aliasId: string; direction: AliasTargetDirection; expectedTargetId: string };
-type AliasObjectRemover = (removal: AliasObjectRemoval) => Promise<void>;
 type EnumMemberRemoval = { enumId: string; index: number; targetId: string };
 type EnumMemberRemover = (removal: EnumMemberRemoval) => Promise<void>;
 
@@ -504,7 +502,6 @@ export class ScanService {
     private usageCheck?: Promise<unknown>;
     private enumMemberRemovalInProgress = false;
     private aliasTargetUpdateInProgress = false;
-    private aliasObjectRemovalInProgress = false;
     private aliasDeletionPreparationInProgress = false;
     private aliasDeletionInProgress = false;
     private readonly aliasDeletionPreparations = new Map<string, AliasDeletionPreparation>();
@@ -520,7 +517,6 @@ export class ScanService {
         private readonly changed: () => Promise<void>,
         private readonly updateAliasTarget?: AliasTargetUpdater,
         private readonly removeEnumMember?: EnumMemberRemover,
-        private readonly removeAliasObject?: AliasObjectRemover,
         private readonly aliasDeletionAccess?: AliasDeletionAccess,
     ) {}
 
@@ -1270,11 +1266,7 @@ export class ScanService {
         if (this.enumMemberRemovalInProgress) {
             throw new Error('Enum member removal in progress');
         }
-        if (
-            this.aliasObjectRemovalInProgress ||
-            this.aliasDeletionPreparationInProgress ||
-            this.aliasDeletionInProgress
-        ) {
+        if (this.aliasDeletionPreparationInProgress || this.aliasDeletionInProgress) {
             throw new Error('Object change in progress');
         }
         if (this.closing) {
@@ -1420,9 +1412,6 @@ export class ScanService {
             case 'setAliasTarget':
                 return this.setAliasTarget(data);
             case 'removeAlias':
-                if (!this.removeAliasObject && !this.aliasDeletionAccess) {
-                    return badRequest('Alias deletion is unavailable');
-                }
                 return badRequest('Alias deletion requires verified preparation and confirmation');
             case 'aliasDeletionCandidates':
                 return this.aliasDeletionCandidates(data);
@@ -1496,7 +1485,6 @@ export class ScanService {
             badRequest('A scan is running');
         }
         if (
-            this.aliasObjectRemovalInProgress ||
             this.aliasTargetUpdateInProgress ||
             this.enumMemberRemovalInProgress ||
             this.aliasDeletionPreparationInProgress ||
@@ -1802,7 +1790,6 @@ export class ScanService {
             this.usageCheck ||
             this.aliasDeletionPreparationInProgress ||
             this.aliasDeletionInProgress ||
-            this.aliasObjectRemovalInProgress ||
             this.aliasTargetUpdateInProgress ||
             this.enumMemberRemovalInProgress
         ) {
@@ -1954,7 +1941,6 @@ export class ScanService {
             this.usageCheck ||
             this.aliasDeletionPreparationInProgress ||
             this.aliasDeletionInProgress ||
-            this.aliasObjectRemovalInProgress ||
             this.aliasTargetUpdateInProgress ||
             this.enumMemberRemovalInProgress
         ) {
@@ -2188,7 +2174,6 @@ export class ScanService {
             badRequest('A scan is running');
         }
         if (
-            this.aliasObjectRemovalInProgress ||
             this.aliasTargetUpdateInProgress ||
             this.enumMemberRemovalInProgress ||
             this.aliasDeletionPreparationInProgress ||

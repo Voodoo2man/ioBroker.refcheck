@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    AliasObjectChangedError,
     aliasDeletionEvidence,
     aliasDeletionObjectMatches,
-    deleteAliasObjectSafely,
     isAliasStateObject,
     isDeletableAliasId,
     isUnconfiguredAliasCandidate,
@@ -49,7 +47,7 @@ void test('accepts only safe, exact non-root alias.0 IDs with Unicode dot-separa
     }
 });
 
-void test('accepts safe alias IDs with internal spaces through evidence validation and deletion', async () => {
+void test('accepts safe alias IDs with internal spaces through evidence validation and live-object matching', () => {
     const aliasId = 'alias.0.Sensoren.Bewegungsmelder.Katzenklo Bewegungsmelder.occupancy_timeout';
     const targetId = 'device.0.missing';
     const evidence = aliasDeletionEvidence({
@@ -62,21 +60,23 @@ void test('accepts safe alias IDs with internal spaces through evidence validati
         location: { objectId: aliasId, path: ['common', 'alias', 'id'] },
     });
 
-    assert.equal(evidence?.aliasId, aliasId);
+    assert.ok(evidence);
+    assert.equal(evidence.aliasId, aliasId);
     assert.equal(isDeletableAliasId('alias.0.Sensoren.Bewegungsmelder. Katzenklo.occupancy_timeout'), false);
-
-    let deleted = false;
-    await deleteAliasObjectSafely(
-        aliasId,
-        'id',
-        targetId,
-        async id => ({ _id: id, type: 'state', common: { alias: { id: targetId } }, native: {} }),
-        async id => {
-            assert.equal(id, aliasId);
-            deleted = true;
-        },
+    assert.equal(
+        aliasDeletionObjectMatches(
+            { _id: aliasId, type: 'state', common: { alias: { id: targetId } }, native: {} },
+            evidence,
+        ),
+        true,
     );
-    assert.equal(deleted, true);
+    assert.equal(
+        aliasDeletionObjectMatches(
+            { _id: aliasId, type: 'state', common: { alias: { id: 'device.0.changed' } }, native: {} },
+            evidence,
+        ),
+        false,
+    );
 });
 
 void test('recognizes alias state objects, including empty config, and unconfigured candidates', () => {
@@ -243,154 +243,4 @@ void test('batch alias object revalidation supports unconfigured direct and dire
         aliasDeletionObjectMatches({ ...object, common: { alias: { id: { read: 'device.0.changed' } } } }, directional),
         false,
     );
-});
-
-void test('deletes only when a fresh direct alias target still matches, including unconfigured aliases', async () => {
-    const aliasId = 'alias.0.livingroom.light';
-    const cases: Array<{ alias: unknown; expectedTargetId: string }> = [
-        { alias: undefined, expectedTargetId: '' },
-        { alias: null, expectedTargetId: '' },
-        { alias: {}, expectedTargetId: '' },
-        { alias: { id: '' }, expectedTargetId: '' },
-        { alias: { id: '   ' }, expectedTargetId: '' },
-        { alias: { id: undefined }, expectedTargetId: '' },
-        { alias: { id: null }, expectedTargetId: '' },
-        { alias: { id: 42 }, expectedTargetId: '' },
-        { alias: { id: false }, expectedTargetId: '' },
-        { alias: { id: [] }, expectedTargetId: '' },
-        { alias: { id: 'device.0.source' }, expectedTargetId: 'device.0.source' },
-    ];
-    for (const { alias, expectedTargetId } of cases) {
-        const events: string[] = [];
-        await deleteAliasObjectSafely(
-            aliasId,
-            'id',
-            expectedTargetId,
-            async id => {
-                events.push('get');
-                assert.equal(id, aliasId);
-                return { _id: aliasId, type: 'state', common: alias === undefined ? {} : { alias }, native: {} };
-            },
-            async id => {
-                events.push('delete');
-                assert.equal(id, aliasId);
-            },
-        );
-        assert.deepEqual(events, ['get', 'delete']);
-    }
-});
-
-void test('nested alias directions require and compare the current alias.id record', async () => {
-    const aliasId = 'alias.0.livingroom.light';
-    const current = {
-        _id: aliasId,
-        type: 'state',
-        common: { alias: { id: { read: 'device.0.read', write: 'device.0.write' } } },
-        native: {},
-    };
-
-    for (const [direction, expectedTargetId] of [
-        ['read', 'device.0.read'],
-        ['write', 'device.0.write'],
-    ] as const) {
-        let deleted = false;
-        await deleteAliasObjectSafely(
-            aliasId,
-            direction,
-            expectedTargetId,
-            async () => current,
-            async () => {
-                deleted = true;
-            },
-        );
-        assert.equal(deleted, true, direction);
-    }
-
-    const missingDirectionTargets = {
-        _id: aliasId,
-        type: 'state',
-        common: { alias: { id: { read: null, write: 42 } } },
-        native: {},
-    };
-    for (const direction of ['read', 'write'] as const) {
-        let deleted = false;
-        await deleteAliasObjectSafely(
-            aliasId,
-            direction,
-            '',
-            async () => missingDirectionTargets,
-            async () => {
-                deleted = true;
-            },
-        );
-        assert.equal(deleted, true, direction);
-    }
-
-    let deleted = false;
-    await assert.rejects(
-        deleteAliasObjectSafely(
-            aliasId,
-            'read',
-            'device.0.read',
-            async () => ({ _id: aliasId, type: 'state', common: { alias: { id: 'device.0.read' } } }),
-            async () => {
-                deleted = true;
-            },
-        ),
-        AliasObjectChangedError,
-    );
-    assert.equal(deleted, false);
-});
-
-void test('rejects stale targets, mismatched object IDs, and unsafe alias IDs without deleting', async () => {
-    const cases: Array<{ aliasId: string; object: unknown; expectedTargetId: string }> = [
-        {
-            aliasId: 'alias.0.livingroom.light',
-            object: { _id: 'alias.0.livingroom.light', type: 'state', common: { alias: { id: 'device.0.new' } } },
-            expectedTargetId: 'device.0.old',
-        },
-        {
-            aliasId: 'alias.0.livingroom.light',
-            object: { _id: 'alias.0.other', type: 'state', common: { alias: { id: 'device.0.old' } } },
-            expectedTargetId: 'device.0.old',
-        },
-        {
-            aliasId: 'alias.0.livingroom.light',
-            object: {
-                _id: 'alias.0.livingroom.light',
-                type: 'state',
-                common: { alias: { id: { read: 'device.0.read', write: 'device.0.write' } } },
-            },
-            expectedTargetId: '',
-        },
-        {
-            aliasId: 'alias.0.livingroom.*',
-            object: { _id: 'alias.0.livingroom.*', type: 'state', common: { alias: { id: 'device.0.old' } } },
-            expectedTargetId: 'device.0.old',
-        },
-    ];
-
-    for (const item of cases) {
-        let read = false;
-        let deleted = false;
-        await assert.rejects(
-            deleteAliasObjectSafely(
-                item.aliasId,
-                'id',
-                item.expectedTargetId,
-                async () => {
-                    read = true;
-                    return item.object;
-                },
-                async () => {
-                    deleted = true;
-                },
-            ),
-            AliasObjectChangedError,
-        );
-        assert.equal(deleted, false);
-        if (item.aliasId.includes('*')) {
-            assert.equal(read, false);
-        }
-    }
 });

@@ -412,17 +412,14 @@ void test('dashboard header keeps only the integration status pill and preserves
 
 void test('alias deletion preparation exposes an indeterminate status and clears it on every outcome', () => {
     const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
-    assert.match(
-        dashboard,
-        /aliasDeletionPreparing \|\| aliasObjectStatus === 'aliasObjectRemoving' \? renderAliasWaitDialog\(\)/u,
-    );
+    assert.match(dashboard, /aliasDeletionPreparing \? renderAliasWaitDialog\(\)/u);
     const dialog = dashboard.slice(
         dashboard.indexOf('function renderAliasWaitDialog()'),
         dashboard.indexOf('function renderAliasDeletionDialog()'),
     );
     assert.match(dialog, /role="dialog" aria-modal="true" aria-labelledby="aliasWaitTitle" tabindex="-1"/u);
     assert.match(dialog, /<progress aria-label="\$\{esc\(label\)\}"><\/progress>/u);
-    assert.match(dialog, /aliasDeletionPreparing \? 'aliasBatchPreparing' : 'aliasObjectRemoving'/u);
+    assert.match(dialog, /t\('aliasBatchPreparing'\)/u);
     assert.match(dashboard, /event.key === 'Tab' \|\| event.key === 'Escape'[\s\S]*?aliasWaitDialog'\)\?\.focus\(\)/u);
     const single = dashboard.slice(
         dashboard.indexOf('async function removeAliasObjectWithConfirmation'),

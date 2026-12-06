@@ -1,6 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Adapter, getAbsoluteInstanceDataDir, type AdapterOptions as CoreAdapterOptions } from '@iobroker/adapter-core';
-import { deleteAliasObjectSafely } from './alias-deletion';
 import { removeEnumMemberSafely } from './enum-members';
 import { platformContext } from './scan-context';
 import { counts, RequestError, ScanService, type AliasDeletionAuthorization } from './service';
@@ -129,16 +128,6 @@ class Refcheck extends Adapter {
                             await this.extendForeignObjectAsync(id, {
                                 common: { members: members as string[] },
                             });
-                        },
-                    ),
-                async ({ aliasId, direction, expectedTargetId }) =>
-                    deleteAliasObjectSafely(
-                        aliasId,
-                        direction,
-                        expectedTargetId,
-                        async id => (await this.getForeignObjectAsync(id)) ?? null,
-                        async id => {
-                            await this.delForeignObjectAsync(id);
                         },
                     ),
                 {
