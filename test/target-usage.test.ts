@@ -62,6 +62,27 @@ void test('tracks explicitly discovered manually created States outside the buil
     assert.equal(isTargetUsageId(targetId), true);
 });
 
+void test('tracks custom data points beyond the former 5,000-target cap', () => {
+    const targetIds = Array.from({ length: 5_001 }, (_, index) => `javascript.0.custom-${index}`);
+    const targetId = 'javascript.0.custom-5000';
+    const index = new TargetReferenceIndex();
+    index.addCustomTargets(targetIds);
+    index.add(candidate(targetId));
+
+    const [item] = index.rows([state(targetId)]);
+    assert.equal(index.limitHit, false);
+    assert.equal(item?.status, 'used');
+});
+
+void test('marks unmatched targets unknown when the reference index is limited', () => {
+    const index = new TargetReferenceIndex();
+    index.add(candidate(`alias.0.${'x'.repeat(2048)}`));
+
+    const [item] = index.rows([state('alias.0.unmatched')]);
+    assert.equal(index.limitHit, true);
+    assert.equal(item?.status, 'unknown');
+});
+
 void test('deduplicates the same object field found by multiple scanners', () => {
     const index = new TargetReferenceIndex();
     const enumReference = {

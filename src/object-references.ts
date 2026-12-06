@@ -90,14 +90,14 @@ const DEFAULT_LIMITS = {
     maxDepth: 32,
     maxObjects: 10_000,
     maxNodes: 50_000,
-    maxCandidates: 5_000,
+    maxCandidates: 100_000,
 } as const;
 
 const HARD_LIMITS = {
     maxDepth: 64,
     maxObjects: 100_000,
     maxNodes: 1_000_000,
-    maxCandidates: 10_000,
+    maxCandidates: 100_000,
 } as const;
 
 function boundedLimit(value: number | undefined, defaultValue: number, hardLimit: number): number {

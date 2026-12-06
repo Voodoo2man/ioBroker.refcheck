@@ -44,9 +44,9 @@
             "license": "MIT"
         },
         "platform": "Javascript/Node.js",
-        "icon": "refcheck.svg",
+        "icon": "icon.png",
         "enabled": true,
-        "extIcon": "https://raw.githubusercontent.com/Voodoo2man/ioBroker.refcheck/main/admin/refcheck.svg",
+        "extIcon": "https://raw.githubusercontent.com/Voodoo2man/ioBroker.refcheck/main/admin/icon.png",
         "readme": "https://github.com/Voodoo2man/ioBroker.refcheck/blob/main/README.md",
         "loglevel": "info",
         "tier": 3,
@@ -62,17 +62,17 @@
         "adminTab": {
             "singleton": true,
             "name": {
-                "en": "Refcheck",
-                "de": "Refcheck",
-                "ru": "Refcheck",
-                "pt": "Refcheck",
-                "nl": "Refcheck",
-                "fr": "Refcheck",
-                "it": "Refcheck",
-                "es": "Refcheck",
-                "pl": "Refcheck",
-                "uk": "Refcheck",
-                "zh-cn": "Refcheck"
+                "en": "References",
+                "de": "Referenzen",
+                "ru": "Ссылки",
+                "pt": "Referências",
+                "nl": "Referenties",
+                "fr": "Références",
+                "it": "Riferimenti",
+                "es": "Referencias",
+                "pl": "Referencje",
+                "uk": "Посилання",
+                "zh-cn": "引用"
             },
             "link": "",
             "supportsLoadingMessage": true
@@ -167,8 +167,7 @@
                 "role": "value.time",
                 "def": 0,
                 "read": true,
-                "write": false,
-                "unit": "ms"
+                "write": false
             },
             "native": {}
         },

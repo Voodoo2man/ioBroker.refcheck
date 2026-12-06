@@ -74,7 +74,7 @@ tests.integration(join(__dirname, '..'), {
     loglevel: 'warn',
     defineAdditionalTests({ suite }) {
         suite('Scan with real controller states and objects', getHarness => {
-            it('acknowledges the button and reports an absent alias target', async function () {
+            it('acknowledges the button without lastScan units and reports an absent alias target', async function () {
                 this.timeout(40000);
                 const harness = getHarness();
                 const target = '0_userdata.0.refcheckIntegration';
@@ -96,6 +96,9 @@ tests.integration(join(__dirname, '..'), {
                 });
                 await harness.states.setStateAsync('refcheck.0.lastScan', { val: -1, ack: true });
                 await harness.startAdapterAndWait();
+                const lastScanObject = await harness.objects.getObjectAsync('refcheck.0.lastScan');
+                assert.ok(lastScanObject);
+                assert.equal(lastScanObject.common.unit, undefined);
                 await eventually(
                     async () => (await harness.states.getStateAsync('refcheck.0.lastScan'))?.val !== -1,
                     'Adapter did not publish its saved scan state',

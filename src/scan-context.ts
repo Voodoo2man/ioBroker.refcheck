@@ -1,7 +1,7 @@
 import { setMaxListeners } from 'node:events';
 import type { ScanContext } from './model';
 
-const maxObjects = 20_000;
+const maxObjects = 100_000;
 const maxFiles = 4000;
 const maxFileBytes = 8 * 1024 * 1024;
 const databaseTimeout = 10_000;
@@ -80,6 +80,23 @@ export function platformContext(adapter: ioBroker.Adapter, signal: AbortSignal):
             return result.rows.flatMap(({ id, value }) =>
                 id.startsWith(prefix) && value && (type === 'object' || value.type === type) ? [value] : [],
             );
+        },
+        async objectsBounded(type, prefix, limit) {
+            if (!prefix || prefix.length > 400 || !Number.isSafeInteger(limit) || limit < 1 || limit > maxObjects) {
+                throw new Error('Invalid bounded object query');
+            }
+            const params = { startkey: prefix, endkey: `${prefix}\u{10ffff}`, include_docs: true };
+            const result = systemViews.has(type)
+                ? await bounded(() => adapter.getObjectViewAsync('system', type, params))
+                : await bounded(() => adapter.getObjectListAsync(params));
+            return {
+                objects: result.rows
+                    .slice(0, limit)
+                    .flatMap(({ id, value }) =>
+                        id.startsWith(prefix) && value && (type === 'object' || value.type === type) ? [value] : [],
+                    ),
+                complete: result.rows.length <= limit,
+            };
         },
         async allObjects() {
             const result = await bounded(() =>

@@ -85,6 +85,27 @@ void test('allObjects returns every object when the database contains more than 
     assert.equal(result.complete, true);
 });
 
+void test('object queries accept up to the 100,000-row budget', async () => {
+    const rows = Array.from({ length: 100_001 }, (_, index) => ({
+        id: `fixture.0.${index}`,
+        value: { _id: `fixture.0.${index}`, type: 'state' },
+    }));
+    const adapter = {
+        setTimeout: () => undefined,
+        clearTimeout: () => undefined,
+        getObjectViewAsync: async () => ({ rows }),
+    } as unknown as ioBroker.Adapter;
+    const context = platformContext(adapter, new AbortController().signal);
+
+    await assert.rejects(context.objects('state', 'fixture.0.'), /Object collection limit/);
+    const bounded = await context.objectsBounded!('state', 'fixture.0.', 100_000);
+    assert.equal(bounded.objects.length, 100_000);
+    assert.equal(bounded.complete, false);
+    rows.pop();
+    assert.equal((await context.objects('state', 'fixture.0.')).length, 100_000);
+    assert.equal((await context.objectsBounded!('state', 'fixture.0.', 100_000)).complete, true);
+});
+
 void test('database timeouts use adapter timers and clear them after aborting an operation', async () => {
     let expire: (() => void) | undefined;
     let cleared = false;

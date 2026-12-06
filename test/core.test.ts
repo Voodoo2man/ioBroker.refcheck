@@ -44,6 +44,167 @@ function source(
     };
 }
 
+function auraWidgetCandidate(
+    targetId: string,
+    usage: 'read' | 'write',
+    path = ['state', 'layouts', 0, 'widgets', 0, 'datapoint'],
+): Candidate {
+    return candidate(targetId, {
+        sourceId: 'aura',
+        instanceId: 'aura.0',
+        usage,
+        kind: 'aura-widget-datapoint',
+        location: { objectId: 'aura.0.config.dashboard', path, label: 'Home / Switch' },
+    });
+}
+
+function auraSource(candidates: Candidate[]): Source {
+    return {
+        id: 'aura',
+        async *collect() {
+            yield { instanceId: 'aura.0', coverage: 'partial', candidates, diagnostics: [] };
+        },
+    };
+}
+
+void test('combines complementary Aura widget datapoint usages only for findings', async () => {
+    const candidates = [auraWidgetCandidate('missing.id', 'read'), auraWidgetCandidate('missing.id', 'write')];
+    const report = await scan(context({}), [auraSource(candidates)]);
+
+    assert.equal(report.findings.length, 1);
+    assert.equal(report.findings[0].usage, 'read/write');
+
+    const collected: Candidate[] = [];
+    await scan(context({}), [auraSource(candidates)], undefined, undefined, {
+        collectOnly: true,
+        referenceSearch: true,
+        onCandidate: item => collected.push(item),
+    });
+    assert.deepEqual(
+        collected.map(item => item.usage),
+        ['read', 'write'],
+    );
+});
+
+void test('deduplicates Aura widget datapoints shown by different hosts without changing reference collection', async () => {
+    const read = auraWidgetCandidate('missing.id', 'read');
+    const secondView: Candidate = { ...read, location: { ...read.location, label: 'Other / Switch' } };
+    const original = await scan(context({}), [auraSource([read])]);
+
+    for (const usage of ['read', 'write'] as const) {
+        const report = await scan(context({}), [auraSource([{ ...secondView, usage }, read])]);
+        assert.equal(report.findings.length, 1);
+        assert.equal(report.findings[0].usage, usage === 'read' ? 'read' : 'read/write');
+        assert.equal(report.findings[0].outcome, 'missing');
+        if (usage === 'write') {
+            assert.equal(report.findings[0].key, original.findings[0].key);
+        }
+    }
+
+    const collected: Candidate[] = [];
+    const candidates = [secondView, read, { ...secondView, usage: 'write' as const }];
+    const report = await scan(context({}), [auraSource(candidates)], undefined, undefined, {
+        collectOnly: true,
+        referenceSearch: true,
+        onCandidate: item => collected.push(item),
+    });
+    assert.deepEqual(collected, candidates);
+    assert.equal(report.sources[0].checked, 0);
+    assert.deepEqual(report.findings, []);
+});
+
+void test('combines Aura datapoints only when both target and location match', async () => {
+    const report = await scan(context({}), [
+        auraSource([
+            auraWidgetCandidate('missing.id', 'read'),
+            auraWidgetCandidate('missing.id', 'write'),
+            auraWidgetCandidate('missing.id', 'write', ['state', 'layouts', 1, 'widgets', 0, 'datapoint']),
+            auraWidgetCandidate('other.id', 'write'),
+        ]),
+    ]);
+
+    assert.deepEqual(report.findings.map(item => item.usage).sort(), ['read/write', 'write', 'write']);
+});
+
+void test('a partial Aura scan replaces renamed or reordered findings only for the checked field', async () => {
+    const read = auraWidgetCandidate('missing.id', 'read');
+    const previous = await scan(context({}), [
+        auraSource([
+            { ...read, location: { ...read.location, label: 'Previous / Switch' } },
+            auraWidgetCandidate('missing.id', 'read', ['state', 'layouts', 1, 'widgets', 0, 'datapoint']),
+        ]),
+    ]);
+    const old = previous.findings.find(item => item.location.path?.[2] === 0);
+    const distinct = previous.findings.find(item => item.location.path?.[2] === 1);
+    assert.ok(old);
+    assert.ok(distinct);
+    previous.findings.push({
+        ...old,
+        key: 'legacy-reordered',
+        location: { label: read.location.label, path: read.location.path, objectId: read.location.objectId },
+    });
+    const freshSource = auraSource([read]);
+
+    const missing = await scan(context({}), [freshSource], previous);
+    assert.deepEqual(
+        missing.findings.filter(item => !item.stale).map(item => item.location),
+        [read.location],
+    );
+    assert.deepEqual(
+        missing.findings.filter(item => item.stale),
+        [{ ...distinct, stale: true }],
+    );
+
+    const conflict = await scan(context({ 'missing.id': { type: 'channel' } }), [freshSource], previous);
+    assert.deepEqual(
+        conflict.findings.map(item => [item.location.path?.[2], item.outcome, item.actualType, item.stale]).sort(),
+        [
+            [0, 'type-conflict', 'channel', undefined],
+            [1, 'missing', undefined, true],
+        ],
+    );
+
+    const resolved = await scan(context({ 'missing.id': { type: 'state' } }), [freshSource], previous);
+    assert.deepEqual(resolved.findings, [{ ...distinct, stale: true }]);
+});
+
+void test('coalesces legacy Aura read/write findings during partial carry-forward', async () => {
+    const read = auraWidgetCandidate('missing.id', 'read');
+    const write = auraWidgetCandidate('missing.id', 'write');
+    const previous: Report = {
+        id: 'legacy',
+        startedAt: 0,
+        finishedAt: 1,
+        coverage: 'partial',
+        sources: [],
+        findings: [read, { ...write, location: { ...write.location, label: 'Previous / Switch' } }].map(
+            (item, index) => ({ ...item, key: `legacy-${index}`, outcome: 'missing' as const }),
+        ),
+    };
+
+    const stillReferenced = await scan(context({}), [auraSource([read, write])], previous);
+    assert.equal(stillReferenced.findings.length, 1);
+    assert.equal(stillReferenced.findings[0].usage, 'read/write');
+    assert.equal(stillReferenced.findings[0].stale, undefined);
+
+    const resolved = await scan(context({ 'missing.id': { type: 'state' } }), [auraSource([read, write])], previous);
+    assert.deepEqual(resolved.findings, []);
+
+    const lookupFailed = await scan(
+        context({}, { object: () => Promise.reject(new Error('lookup failed')) }),
+        [auraSource([read, write])],
+        previous,
+    );
+    assert.equal(lookupFailed.findings.length, 1);
+    assert.equal(lookupFailed.findings[0].usage, 'read/write');
+    assert.equal(lookupFailed.findings[0].stale, true);
+
+    const configUnavailable = await scan(context({}), [auraSource([])], previous);
+    assert.equal(configUnavailable.findings.length, 1);
+    assert.equal(configUnavailable.findings[0].usage, 'read/write');
+    assert.equal(configUnavailable.findings[0].stale, true);
+});
+
 void test('resolves existence and type, and keeps separate locations for duplicate targets', async () => {
     let calls = 0;
     const ctx = context(

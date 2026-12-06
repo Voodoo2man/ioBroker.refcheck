@@ -165,6 +165,26 @@ void test('marks JavaScript references inactive when their adapter instance is d
     assert.equal(extraction.candidates[0].inactive, true);
 });
 
+void test('JavaScript reports partial coverage when bounded script enumeration exceeds 100,000 rows', async () => {
+    const script = javascriptScript('script.js.unrelated', 'javascript.1', '');
+    const scripts = Array<ioBroker.Object>(100_000).fill(script);
+    const ctx = context({ instances: ['javascript.0', 'javascript.2'] });
+    ctx.objectsBounded = async (type, prefix, limit) => {
+        assert.equal(type, 'script');
+        assert.equal(prefix, 'script.js.');
+        assert.equal(limit, 100_000);
+        return { objects: scripts, complete: false };
+    };
+
+    const extractions = await collect(javascriptSource, ctx);
+
+    assert.equal(extractions.length, 2);
+    for (const extraction of extractions) {
+        assert.equal(extraction.coverage, 'partial');
+        assert.ok(extraction.diagnostics.some(item => item.code === 'script-list-limit'));
+    }
+});
+
 void test('JavaScript extracts supported foreign State and Object APIs without adding the instance prefix', async () => {
     const references = [
         { call: "getForeignState('alias.0.live');", target: 'alias.0.live', expected: 'state', usage: 'read' },
@@ -956,6 +976,45 @@ void test('text2command checks only declared ID argument positions and flags unk
     assert.equal(extraction.coverage, 'partial');
 });
 
+void test('Text2Command labels only rule references with their saved names, not trigger phrases', async () => {
+    const cfg = fixtureObject(
+        {
+            _id: 'system.adapter.text2command.0',
+            native: {
+                rules: [
+                    {
+                        template: 'userQuery',
+                        name: 'Living room temperature',
+                        words: 'How warm is the living room?',
+                        args: ['alias.0.temperature'],
+                    },
+                    { template: 'whatIsYourName', name: 'General answer' },
+                    { template: 'sendText', words: 'Send a message', args: ['alias.0.output'] },
+                    { template: 'sendText', name: '   ', args: ['alias.0.fallback'] },
+                ],
+                sayitInstance: 'sayit.0.tts.text',
+            },
+        },
+        'instance',
+    );
+    const [extraction] = await collect(
+        text2commandSource,
+        context({ instances: ['text2command.0'], objectMap: { 'system.adapter.text2command.0': cfg } }),
+    );
+
+    assert.deepEqual(
+        extraction.candidates.map(({ targetId, location }) => [targetId, location.label]),
+        [
+            ['alias.0.temperature', 'Living room temperature'],
+            ['alias.0.output', undefined],
+            ['alias.0.fallback', undefined],
+            ['sayit.0.tts.text', undefined],
+        ],
+    );
+    assert.equal(extraction.candidates.at(-1)?.kind, 'speech-output');
+    assert.deepEqual(extraction.candidates.at(-1)?.location.path, ['native', 'sayitInstance']);
+});
+
 void test('Matter reads direct and bridge mappings while retaining disabled flags', async () => {
     const [extraction] = await collect(
         matterSource,
@@ -1377,35 +1436,48 @@ void test('scheduler checks state references but ignores generated states, profi
     );
 });
 
-void test('eventlist uses only active custom state configurations and never scans history records', async () => {
-    const [extraction] = await collect(
-        eventlistSource,
-        context({
-            instances: ['eventlist.0'],
-            objects: [
-                fixtureObject(
-                    {
-                        _id: 'demo.0.active',
-                        common: { custom: { 'eventlist.0': { enabled: true, event: 'changed' } } },
-                    },
-                    'state',
-                ),
-                fixtureObject(
-                    { _id: 'demo.0.disabled', common: { custom: { 'eventlist.0': { enabled: false } } } },
-                    'state',
-                ),
-                fixtureObject(
-                    { _id: 'eventlist.0.eventListRaw', common: {}, native: { id: 'demo.0.deleted' } },
-                    'state',
-                ),
-            ],
-        }),
+void test('eventlist detects missing datapoints retained in its event history', async () => {
+    const activeState = fixtureObject(
+        {
+            _id: 'demo.0.active',
+            common: { custom: { 'eventlist.0': { enabled: true, event: 'changed' } } },
+        },
+        'state',
     );
-    assert.deepEqual(extraction.candidates.map(candidate => `${candidate.targetId}:${candidate.usage}`).sort(), [
-        'demo.0.active:read',
-        'demo.0.active:trigger',
+    const ctx = context({
+        instances: ['eventlist.0'],
+        objects: [
+            activeState,
+            fixtureObject(
+                { _id: 'demo.0.disabled', common: { custom: { 'eventlist.0': { enabled: false } } } },
+                'state',
+            ),
+            fixtureObject({ _id: 'eventlist.0.eventListRaw', common: {}, native: { id: 'demo.0.ignored' } }, 'state'),
+        ],
+        states: {
+            'eventlist.0.eventListRaw': JSON.stringify([
+                { ts: 3, id: 'demo.0.deleted', event: 'Deleted datapoint event' },
+                { ts: 2, id: 'demo.0.active', event: 'Active datapoint event' },
+                { ts: 1, id: 'demo.0.deleted', event: 'Older deleted datapoint event' },
+            ]),
+        },
+        objectMap: { 'demo.0.active': activeState },
+    });
+    const [extraction] = await collect(eventlistSource, ctx);
+
+    assert.deepEqual(extraction.candidates.map(candidate => `${candidate.targetId}:${candidate.kind}`).sort(), [
+        'demo.0.active:eventlist-history-state',
+        'demo.0.active:eventlist-observed-state',
+        'demo.0.active:eventlist-state-change',
+        'demo.0.deleted:eventlist-history-state',
     ]);
     assert.equal(extraction.coverage, 'complete');
+
+    const report = await scan(ctx, [eventlistSource]);
+    assert.deepEqual(
+        report.findings.map(({ targetId, kind, outcome }) => [targetId, kind, outcome]),
+        [['demo.0.deleted', 'eventlist-history-state', 'missing']],
+    );
 });
 
 void test('iQontrol checks explicit calculations and custom target fields but reports selector and consumer gaps', async () => {
@@ -1467,6 +1539,87 @@ void test('iQontrol checks explicit calculations and custom target fields but re
             .filter(candidate => candidate.targetId.startsWith('device.0.'))
             .every(candidate => candidate.uncertain),
     );
+});
+
+void test('iQontrol reports missing view and exact selector targets in the reference scan', async () => {
+    const viewTarget = 'sensor.0.deleted-manual-widget';
+    const arrayTarget = 'sensor.0.deleted-array-widget';
+    const selectorTarget = 'sensor.0.deleted-list-target';
+    const existingObject = fixtureObject({ _id: 'Sensor.0.Present', common: {} }, 'state');
+    const ctx = context({
+        instanceObjects: [
+            fixtureObject(
+                {
+                    _id: 'system.adapter.iqontrol.2',
+                    common: {},
+                    native: {
+                        views: [
+                            {
+                                commonName: 'Home',
+                                devices: [
+                                    {
+                                        commonName: 'Manual device',
+                                        states: [
+                                            { state: 'STATE', commonRole: 'linkedState', value: viewTarget },
+                                            {
+                                                state: 'URL',
+                                                commonRole: 'const',
+                                                value: 'https://example.invalid/widget',
+                                            },
+                                            {
+                                                state: 'INFO_A',
+                                                commonRole: 'array',
+                                                value: JSON.stringify([{ name: 'Temperature', value: arrayTarget }]),
+                                            },
+                                            {
+                                                state: 'INFO_B',
+                                                commonRole: 'linkedStateArray',
+                                                value: JSON.stringify([
+                                                    { name: 'Humidity', value: 'sensor.0.deleted-legacy-array-widget' },
+                                                ]),
+                                            },
+                                        ],
+                                    },
+                                ],
+                            },
+                        ],
+                        widgetsDatapoints: [{ id: 'sensor.0.widget-id-is-not-a-target' }],
+                        lists: [
+                            {
+                                active: true,
+                                name: 'Selected data points',
+                                selectors: [
+                                    {
+                                        type: 'id',
+                                        modifier: 'add',
+                                        operator: 'eq',
+                                        value: `${selectorTarget}, sensor.0.present`,
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                },
+                'instance',
+            ),
+        ],
+        objects: [existingObject],
+        objectMap: { [existingObject._id]: existingObject },
+    });
+
+    const report = await scan(ctx, [iqontrolSource]);
+
+    assert.deepEqual(
+        report.findings.map(({ targetId, kind, outcome }) => [targetId, kind, outcome]).sort(),
+        [
+            [arrayTarget, 'iqontrol-view-state', 'missing'],
+            ['sensor.0.deleted-legacy-array-widget', 'iqontrol-view-state', 'missing'],
+            [selectorTarget, 'iqontrol-id-selector', 'missing'],
+            [viewTarget, 'iqontrol-view-state', 'missing'],
+        ].sort(),
+    );
+    const viewFinding = report.findings.find(finding => finding.targetId === viewTarget);
+    assert.deepEqual(viewFinding?.location.path, ['native', 'views', 0, 'devices', 0, 'states', 0, 'value']);
 });
 
 void test('Aura scans persisted dashboards, group and popup widgets plus explicit conditions', async () => {
@@ -1622,4 +1775,184 @@ void test('target usage finds manually created IDs in script text and flags unsu
     );
     assert.equal(result.coverage, 'partial');
     assert.ok(result.diagnostics.some(item => item.code === 'unsupported-target-id'));
+});
+
+void test('script inclusion can override an excluded JavaScript instance without changing other scans', async () => {
+    const scripts = [
+        javascriptScript('script.js.global.shared', 'javascript.0', "getState('missing.global');"),
+        javascriptScript('script.js.folder.skip', 'javascript.0', "getState('missing.skip');"),
+        javascriptScript('script.js.folder2.keep', 'javascript.0', "getState('missing.keep');"),
+        javascriptScript('script.js.other.keep', 'javascript.1', "getState('missing.other');"),
+    ];
+    const ctx = context({ instances: ['javascript.0', 'javascript.1'], objects: scripts });
+    const unrestricted = await scan(ctx, [javascriptSource]);
+    const scoped = await scan(ctx, [javascriptSource], unrestricted, undefined, {
+        scope: {
+            excludedInstances: ['javascript.1'],
+            excludedScripts: { 'javascript.0': ['script.js.folder'] },
+            includedScripts: { 'javascript.1': ['script.js.other.keep'] },
+        },
+    });
+    assert.deepEqual(scoped.findings.map(f => f.targetId).sort(), ['missing.global', 'missing.keep', 'missing.other']);
+    assert.equal(scoped.coverage, 'partial');
+    assert.ok(
+        scoped.sources.some(
+            source =>
+                source.instanceId === 'javascript.1' &&
+                source.coverage === 'partial' &&
+                source.diagnostics.some(d => d.code === 'scripts-excluded'),
+        ),
+    );
+    assert.ok(
+        scoped.sources.some(
+            source =>
+                source.instanceId === 'javascript.0' && source.diagnostics.some(d => d.code === 'scripts-excluded'),
+        ),
+    );
+    const unrestrictedAgain = await scan(ctx, [javascriptSource]);
+    assert.ok(unrestrictedAgain.findings.some(f => f.targetId === 'missing.skip'));
+    assert.ok(unrestrictedAgain.findings.some(f => f.targetId === 'missing.other'));
+});
+
+void test('excluding a JavaScript instance without script inclusions still skips it', async () => {
+    const scripts = [
+        javascriptScript('script.js.keep', 'javascript.0', "getState('missing.keep');"),
+        javascriptScript('script.js.skip', 'javascript.1', "getState('missing.skip');"),
+    ];
+    const ctx = context({ instances: ['javascript.0', 'javascript.1'], objects: scripts });
+    const report = await scan(ctx, [javascriptSource], undefined, undefined, {
+        scope: { excludedInstances: ['javascript.1'], excludedScripts: {} },
+    });
+
+    assert.deepEqual(
+        report.findings.map(f => f.targetId),
+        ['missing.keep'],
+    );
+    assert.ok(report.sources.some(source => source.instanceId === 'javascript.1' && source.coverage === 'skipped'));
+});
+
+void test('included JavaScript child overrides its excluded ancestor and instance but not siblings', async () => {
+    const scripts = [
+        javascriptScript('script.js.global', 'javascript.0', "getState('missing.ancestor');"),
+        javascriptScript('script.js.global.shared', 'javascript.0', "getState('missing.shared');"),
+        javascriptScript('script.js.global.shared.deep', 'javascript.0', "getState('missing.deep');"),
+        javascriptScript('script.js.global.sibling', 'javascript.0', "getState('missing.sibling');"),
+    ];
+    const ctx = context({ instances: ['javascript.0', 'javascript.1'], objects: scripts });
+    const report = await scan(ctx, [javascriptSource], undefined, undefined, {
+        scope: {
+            excludedInstances: ['javascript.1'],
+            excludedScripts: {
+                'javascript.0': ['script.js.global'],
+                'javascript.1': ['script.js.global'],
+            },
+            includedScripts: {
+                'javascript.0': ['script.js.global.shared'],
+                'javascript.1': ['script.js.global.shared'],
+            },
+        },
+    });
+    assert.deepEqual(report.findings.map(f => `${f.instanceId}:${f.targetId}`).sort(), [
+        'javascript.0:missing.deep',
+        'javascript.0:missing.shared',
+        'javascript.1:missing.deep',
+        'javascript.1:missing.shared',
+    ]);
+    assert.ok(
+        report.sources.some(
+            source =>
+                source.instanceId === 'javascript.1' &&
+                source.coverage === 'partial' &&
+                source.diagnostics.some(d => d.code === 'scripts-excluded'),
+        ),
+    );
+});
+
+void test('an included script in an excluded instance can still resolve its previous findings', async () => {
+    const instanceId = 'javascript.1';
+    const shared = javascriptScript('script.js.global.shared', instanceId, "getState('missing.shared');");
+    const sibling = javascriptScript('script.js.global.sibling', instanceId, "getState('missing.sibling');");
+    const ctx = context({ instances: [instanceId], objects: [shared, sibling] });
+    const previous = await scan(ctx, [javascriptSource]);
+    const scope = {
+        excludedInstances: [instanceId],
+        excludedScripts: {},
+        includedScripts: { [instanceId]: ['script.js.global.shared'] },
+    };
+    const report = await scan(
+        context({
+            instances: [instanceId],
+            objects: [javascriptScript('script.js.global.shared', instanceId, 'const noReference = true;'), sibling],
+        }),
+        [javascriptSource],
+        previous,
+        undefined,
+        { scope },
+    );
+
+    assert.deepEqual(report.findings, []);
+});
+
+void test('JavaScript exclusions apply per instance to shared scripts and skip parsing excluded scripts', async () => {
+    const scripts = [
+        javascriptScript('script.js.global.shared', 'javascript.0', "getState('missing.shared');"),
+        javascriptScript('script.js.bad', 'javascript.0', 'this is not valid !!!'),
+    ];
+    const ctx = context({ instances: ['javascript.0', 'javascript.1'], objects: scripts });
+    const report = await scan(ctx, [javascriptSource], undefined, undefined, {
+        scope: {
+            excludedInstances: [],
+            excludedScripts: { 'javascript.0': ['script.js.global.shared', 'script.js.bad'] },
+        },
+    });
+    assert.deepEqual(
+        report.findings.map(f => f.instanceId),
+        ['javascript.1'],
+    );
+    assert.equal(report.findings[0].targetId, 'missing.shared');
+    assert.ok(!report.sources.some(source => source.diagnostics.some(d => d.code === 'script-parse-error')));
+});
+
+void test('excluding the alias namespace skips the alias source and reports limited coverage', async () => {
+    const ctx = context({ objects: [fixtureObject(aliases[0])] });
+    const report = await scan(ctx, [aliasSource], undefined, undefined, {
+        scope: { excludedInstances: ['alias.0'], excludedScripts: {} },
+    });
+    assert.equal(report.coverage, 'skipped');
+    assert.equal(report.sources[0].diagnostics[0].code, 'instance-excluded');
+    assert.equal(report.findings.length, 0);
+});
+
+void test('intentional script exclusions do not make successfully checked scripts stale', async () => {
+    const instanceId = 'javascript.0';
+    const ignored = javascriptScript('script.js.excluded.one', instanceId, "getState('missing.excluded');");
+    const before = javascriptScript('script.js.checked.one', instanceId, "getState('missing.removed');");
+    const scope = { excludedInstances: [], excludedScripts: { [instanceId]: ['script.js.excluded'] } };
+    const previous = await scan(context({ instances: [instanceId], objects: [ignored, before] }), [javascriptSource]);
+    const after = javascriptScript('script.js.checked.one', instanceId, 'const noReference = true;');
+    const report = await scan(
+        context({ instances: [instanceId], objects: [ignored, after] }),
+        [javascriptSource],
+        previous,
+        undefined,
+        { scope },
+    );
+    assert.equal(report.coverage, 'partial');
+    assert.ok(report.sources[0].diagnostics.some(d => d.code === 'scripts-excluded'));
+    assert.deepEqual(report.findings, []);
+
+    const broken = javascriptScript('script.js.checked.broken', instanceId, 'this is not valid !!!');
+    const incomplete = await scan(
+        context({ instances: [instanceId], objects: [ignored, after, broken] }),
+        [javascriptSource],
+        previous,
+        undefined,
+        { scope },
+    );
+    assert.equal(incomplete.coverage, 'partial');
+    assert.ok(incomplete.sources[0].diagnostics.some(d => d.code === 'script-parse-error'));
+    assert.deepEqual(
+        incomplete.findings.map(f => [f.targetId, f.stale]),
+        [['missing.removed', true]],
+    );
 });

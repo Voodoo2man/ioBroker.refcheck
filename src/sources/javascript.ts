@@ -3,6 +3,7 @@ import type { Candidate, Diagnostic, Extraction, Source, SourceCollectionOptions
 import { diagnostic, enabled, isRecord, makeCandidate, markInstanceInactive, type Obj } from './shared';
 
 const sourceId = 'javascript';
+const MAX_SCRIPT_OBJECTS = 100_000;
 const MAX_SCRIPT_SOURCE_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_SCRIPT_SOURCE_BYTES = 8 * 1024 * 1024;
 const MAX_JAVASCRIPT_CANDIDATES = 80_000;
@@ -714,8 +715,15 @@ export const javascriptSource: Source = {
             return;
         }
         let scripts: Obj[];
+        let scriptsComplete = true;
         try {
-            scripts = await ctx.objects('script', 'script.js.');
+            if (ctx.objectsBounded) {
+                const collection = await ctx.objectsBounded('script', 'script.js.', MAX_SCRIPT_OBJECTS);
+                scripts = collection.objects;
+                scriptsComplete = collection.complete;
+            } else {
+                scripts = await ctx.objects('script', 'script.js.');
+            }
         } catch {
             for (const obj of activeInstances) {
                 yield {
@@ -734,7 +742,11 @@ export const javascriptSource: Source = {
             }
             const instanceId = instance._id.slice('system.adapter.'.length);
             const eligible = scripts.filter(o => {
-                if (o.type !== 'script' || !o._id.startsWith('script.js.')) {
+                if (
+                    o.type !== 'script' ||
+                    !o._id.startsWith('script.js.') ||
+                    options?.scriptExcluded?.(instanceId, o._id)
+                ) {
                     return false;
                 }
                 const engine = o.common?.engine;
@@ -746,7 +758,7 @@ export const javascriptSource: Source = {
                 );
             });
             try {
-                yield markInstanceInactive(
+                const extraction = markInstanceInactive(
                     extractJavascript(
                         instanceId,
                         eligible,
@@ -758,6 +770,13 @@ export const javascriptSource: Source = {
                     ),
                     instance,
                 );
+                yield scriptsComplete
+                    ? extraction
+                    : {
+                          ...extraction,
+                          coverage: extraction.coverage === 'error' ? 'error' : 'partial',
+                          diagnostics: [...extraction.diagnostics, diagnostic('script-list-limit')],
+                      };
             } catch {
                 yield {
                     instanceId,

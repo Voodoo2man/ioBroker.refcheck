@@ -8,10 +8,13 @@ import {
     enumMemberDetails,
     enumMemberRemovable,
     findingAdminDestination,
+    findingDetailAdminDestination,
     findingId,
     findingSecondaryField,
     opensAdminDestinationInNewTab,
     renderPreservingPageScroll,
+    resolveAuraFrontendUrl,
+    resolveVis2EditorUrl,
 } from '../src-admin/finding-actions';
 
 function finding(overrides: Partial<Finding> = {}): Finding {
@@ -153,6 +156,20 @@ void test('non-alias and unconfigured-alias ID and location behavior is retained
     });
     assert.equal(findingId(unconfiguredAlias), 'alias.0.livingroom.light');
     assert.deepEqual(findingSecondaryField(unconfiguredAlias), { label: 'location' });
+});
+
+void test('Text2Command source settings open the matching per-instance Admin tab', () => {
+    assert.deepEqual(
+        findingAdminDestination(
+            finding({
+                sourceId: 'text2command',
+                instanceId: 'text2command.3',
+                kind: 'command-argument',
+                location: { objectId: 'system.adapter.text2command.3', path: ['native', 'rules', 0, 'args', 0] },
+            }),
+        ),
+        { hash: '#tab-text2command-3', label: 'openSourceSettings' },
+    );
 });
 
 void test('JavaScript findings open the script object while Blockly findings open the matching Scripts tab', () => {
@@ -335,6 +352,201 @@ void test('alias findings can jump to their own object rather than the target', 
             }),
         ),
         { hash: '#tab-objects/edit/alias.0.livingroom.light', label: 'openFindingObject' },
+    );
+});
+
+void test('vis-2 finding details open the editor for their source instance, not adapter settings', () => {
+    const vis2Finding = finding({
+        sourceId: 'vis-2',
+        instanceId: 'vis-2.2',
+        kind: 'vis-binding',
+        location: { objectId: 'system.adapter.vis-2.2', path: ['native', 'config'] },
+    });
+
+    assert.deepEqual(findingDetailAdminDestination(vis2Finding), {
+        label: 'openVis2Editor',
+        openInNewTab: true,
+    });
+    assert.equal(findingDetailAdminDestination({ ...vis2Finding, instanceId: 'vis-2.invalid' }), undefined);
+});
+
+void test('Aura finding details open the frontend for their source instance', () => {
+    const auraFinding = finding({
+        sourceId: 'aura',
+        instanceId: 'aura.2',
+        kind: 'aura-widget-datapoint',
+        location: { objectId: 'aura.2.config.dashboard' },
+    });
+
+    assert.deepEqual(findingDetailAdminDestination(auraFinding), {
+        label: 'openAuraFrontend',
+        openInNewTab: true,
+    });
+    assert.equal(findingDetailAdminDestination({ ...auraFinding, instanceId: 'aura.invalid' }), undefined);
+});
+
+void test('Aura frontend links resolve the selected instance local link for own-port and web-extension routes', async () => {
+    const getHostAddresses = async (host: string): Promise<string[]> => {
+        assert.fail(`Unexpected host lookup for ${host}`);
+    };
+    const auraInstances = [
+        {
+            _id: 'system.adapter.aura.0',
+            common: {
+                enabled: true,
+                host: 'aura-host',
+                localLinks: { frontend: { link: 'https://other.example.test/' } },
+            },
+            native: { bind: '10.0.0.10', port: 8100, secure: true, ownPort: true },
+        },
+        {
+            _id: 'system.adapter.aura.2',
+            common: {
+                enabled: true,
+                host: 'aura-host',
+                localLinks: { frontend: { link: '%protocol%://%ip%:%port%/' } },
+            },
+            native: { bind: '10.0.0.22', port: 8122, secure: true, ownPort: true },
+        },
+    ];
+
+    assert.equal(
+        await resolveAuraFrontendUrl('aura.2', auraInstances, [], 'admin-host', 'admin.example.test', getHostAddresses),
+        'https://10.0.0.22:8122/',
+    );
+
+    const auraUsingWeb = {
+        _id: 'system.adapter.aura.3',
+        common: {
+            enabled: true,
+            host: 'aura-host',
+            localLinks: { frontend: { link: 'http://%ip%:8083/aura/' } },
+        },
+        native: { bind: '', port: 8095, secure: true, ownPort: false, webInstance: 'web.1' },
+    };
+    const webInstances = [
+        {
+            _id: 'system.adapter.web.0',
+            common: { enabled: true, host: 'other-host' },
+            native: { bind: '10.0.0.30', port: 8082, secure: true },
+        },
+        {
+            _id: 'system.adapter.web.1',
+            common: { enabled: true, host: 'admin-host' },
+            native: { bind: '', port: 8083, secure: false },
+        },
+    ];
+    assert.equal(
+        await resolveAuraFrontendUrl(
+            'aura.3',
+            [auraUsingWeb],
+            webInstances,
+            'admin-host',
+            'admin.example.test',
+            getHostAddresses,
+        ),
+        'http://admin.example.test:8083/aura/',
+    );
+});
+
+void test('Aura web-extension links resolve only a unique address for the selected web host', async () => {
+    const auraInstance = {
+        _id: 'system.adapter.aura.4',
+        common: {
+            enabled: true,
+            host: 'aura-host',
+            localLinks: { frontend: { link: 'http://%ip%:8083/aura/' } },
+        },
+        native: { ownPort: false, webInstance: 'web.1' },
+    };
+    const webInstances = [
+        {
+            _id: 'system.adapter.web.0',
+            common: { enabled: true, host: 'other-web-host' },
+            native: { bind: '', port: 8082, secure: false },
+        },
+        {
+            _id: 'system.adapter.web.1',
+            common: { enabled: true, host: 'web-host' },
+            native: { bind: '', port: 8083, secure: false },
+        },
+    ];
+    const lookedUpHosts: string[] = [];
+    const getHostAddresses = async (host: string): Promise<string[]> => {
+        lookedUpHosts.push(host);
+        return ['10.0.0.44'];
+    };
+
+    assert.equal(
+        await resolveAuraFrontendUrl(
+            'aura.4',
+            [auraInstance],
+            webInstances,
+            'admin-host',
+            'admin.example.test',
+            getHostAddresses,
+        ),
+        'http://10.0.0.44:8083/aura/',
+    );
+    assert.deepEqual(lookedUpHosts, ['web-host']);
+    assert.equal(
+        await resolveAuraFrontendUrl(
+            'aura.4',
+            [auraInstance],
+            webInstances,
+            'admin-host',
+            'admin.example.test',
+            async () => ['10.0.0.44', '10.0.0.45'],
+        ),
+        undefined,
+    );
+});
+
+void test('vis-2 editor URLs use the enabled web instance on the finding instance host', () => {
+    const url = resolveVis2EditorUrl(
+        '%web_protocol%://%ip%:%web_port%/vis-2/edit.html',
+        [
+            {
+                common: { enabled: true, host: 'vis-host' },
+                native: { bind: '10.0.0.22', port: '8082', protocol: 'https' },
+            },
+            {
+                common: { enabled: true, host: 'other-host' },
+                native: { bind: '10.0.0.33', port: '8083', protocol: 'http' },
+            },
+        ],
+        'vis-host',
+        'admin-host',
+        'admin.example.test',
+    );
+
+    assert.equal(url, 'https://10.0.0.22:8082/vis-2/edit.html');
+});
+
+void test('vis-2 editor URLs reject ambiguous web instances and unresolved link placeholders', () => {
+    const webInstance = {
+        common: { enabled: true, host: 'vis-host' },
+        native: { bind: '10.0.0.22', port: 8082, secure: false },
+    };
+    assert.equal(
+        resolveVis2EditorUrl(
+            '%web_protocol%://%ip%:%web_port%/vis-2/edit.html',
+            [webInstance, webInstance],
+            'vis-host',
+            'admin-host',
+            'admin.example.test',
+        ),
+        undefined,
+    );
+    assert.equal(
+        resolveVis2EditorUrl(
+            '%web_protocol%://%ip%:%web_port%/%unknown%/edit.html',
+            [webInstance],
+            'vis-host',
+            'admin-host',
+            'admin.example.test',
+        ),
+        undefined,
     );
 });
 

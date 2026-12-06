@@ -1,6 +1,7 @@
 import type { Candidate, Location } from './model';
 
-const maxTrackedTargets = 5000;
+export const maxTargetStatesPerFamily = 100_000;
+const maxTrackedTargets = maxTargetStatesPerFamily * 3;
 const maxTargetIdLength = 2048;
 const maxLocationsPerTarget = 2;
 function isConcreteStateId(value: string): boolean {
@@ -209,6 +210,7 @@ export class TargetReferenceIndex {
     private readonly uncertain = new Set<string>();
     private uncertainSource = false;
     private limited = false;
+    private incomplete = false;
 
     get limitHit(): boolean {
         return this.limited;
@@ -233,6 +235,10 @@ export class TargetReferenceIndex {
 
     markUncertainSource(): void {
         this.uncertainSource = true;
+    }
+
+    markIncomplete(): void {
+        this.incomplete = true;
     }
 
     add(candidate: Candidate): void {
@@ -313,7 +319,7 @@ export class TargetReferenceIndex {
                 const references = entry?.items ?? [];
                 const status: TargetUsageStatus = references.length
                     ? 'used'
-                    : this.uncertain.has(object._id)
+                    : this.uncertain.has(object._id) || this.limited || this.incomplete
                       ? 'unknown'
                       : 'not-referenced';
                 return [

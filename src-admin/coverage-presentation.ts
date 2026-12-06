@@ -11,7 +11,26 @@ export interface CoverageDiagnostic {
 
 export type IntegrationCoverage = 'complete' | 'partial' | 'not-installed' | 'skipped' | 'error';
 
-export function integrationStatusCounts(sources: readonly { coverage: IntegrationCoverage }[]): {
+export interface IntegrationSourceStatus {
+    coverage: IntegrationCoverage;
+    diagnostics?: readonly Pick<CoverageDiagnostic, 'code'>[];
+}
+
+export type IntegrationStatus = 'succeeded' | 'failed' | 'skipped';
+
+export function integrationStatus(source: IntegrationSourceStatus): IntegrationStatus {
+    if (source.coverage === 'complete') {
+        return 'succeeded';
+    }
+    const diagnostics = source.diagnostics ?? [];
+    const intentionallyExcluded =
+        diagnostics.length > 0 &&
+        ((source.coverage === 'skipped' && diagnostics.every(diagnostic => diagnostic.code === 'instance-excluded')) ||
+            (source.coverage === 'partial' && diagnostics.every(diagnostic => diagnostic.code === 'scripts-excluded')));
+    return intentionallyExcluded ? 'skipped' : 'failed';
+}
+
+export function integrationStatusCounts(sources: readonly IntegrationSourceStatus[]): {
     succeeded: number;
     failed: number;
 } {
@@ -20,9 +39,10 @@ export function integrationStatusCounts(sources: readonly { coverage: Integratio
             if (source.coverage === 'not-installed') {
                 return counts;
             }
-            if (source.coverage === 'complete') {
+            const status = integrationStatus(source);
+            if (status === 'succeeded') {
                 counts.succeeded++;
-            } else {
+            } else if (status === 'failed') {
                 counts.failed++;
             }
             return counts;

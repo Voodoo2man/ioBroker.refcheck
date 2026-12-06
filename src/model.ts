@@ -3,7 +3,7 @@ import '@iobroker/types';
 export type TargetType =
     'state' | 'channel' | 'device' | 'instance' | 'chart' | 'folder' | 'enum' | 'config' | 'object';
 
-export type Usage = 'read' | 'write' | 'trigger' | 'link';
+export type Usage = 'read' | 'write' | 'read/write' | 'trigger' | 'link';
 
 export interface Location {
     objectId?: string;
@@ -47,6 +47,7 @@ export interface Extraction {
 }
 
 export interface SourceCollectionOptions {
+    scriptExcluded?: (instanceId: string, scriptId: string) => boolean;
     targetUsage?: boolean;
     targetUsageIds?: readonly string[];
     referenceSearch?: boolean;
@@ -67,6 +68,8 @@ export interface ScanContext {
     signal: AbortSignal;
     timeout(callback: () => void, milliseconds: number): () => void;
     objects(type: string, prefix: string): Promise<ioBroker.Object[]>;
+    /** Limits returned rows; the controller API may still materialize the full query result. */
+    objectsBounded?(type: string, prefix: string, limit: number): Promise<ObjectCollection>;
     allObjects(): Promise<ObjectCollection>;
     object(id: string): Promise<ioBroker.Object | null>;
     objectIds?(type: string, prefix: string, limit: number): Promise<string[]>;

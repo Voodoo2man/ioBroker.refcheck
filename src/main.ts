@@ -159,10 +159,13 @@ class Refcheck extends Adapter {
                     }
                 }, minutes * 60_000);
             }
-        } catch {
+        } catch (error) {
             this.service = undefined;
             if (!this.stopping) {
-                this.log.error('Refcheck could not initialize; existing report data was not replaced.');
+                const detail = (error instanceof Error ? error.message : String(error))
+                    .replace(/[\r\n]/gu, ' ')
+                    .slice(0, 240);
+                this.log.error(`Refcheck could not initialize; existing report data was not replaced: ${detail}`);
                 await this.setStateAsync('status', 'error', true).catch(() => undefined);
             }
         }
@@ -265,11 +268,20 @@ class Refcheck extends Adapter {
                 reply({ ok: true, data: await this.service.request(message.message, authorization) });
             }
         } catch (error) {
-            reply(
-                error instanceof RequestError
-                    ? { ok: false, error: 'invalid', detail: error.message }
-                    : { ok: false, error: 'failed' },
-            );
+            if (error instanceof RequestError) {
+                reply({ ok: false, error: 'invalid', detail: error.message });
+            } else {
+                const request = isRecord(message.message) ? message.message : undefined;
+                const action =
+                    typeof request?.action === 'string'
+                        ? request.action.replace(/[^a-zA-Z0-9_-]/gu, '').slice(0, 64) || 'unknown'
+                        : 'unknown';
+                const detail = (error instanceof Error ? error.message : String(error))
+                    .replace(/[\r\n]/gu, ' ')
+                    .slice(0, 240);
+                this.log.warn(`Dashboard request ${action} failed: ${detail}`);
+                reply({ ok: false, error: 'failed', detail });
+            }
         } finally {
             this.pendingRequests--;
         }

@@ -130,11 +130,9 @@ void test('dashboard translations cover every required locale with matching non-
     for (const [locale, label] of Object.entries(targetUsageTabLabels)) {
         assert.equal(locales.get(locale)?.get('targetUsage'), label, `${locale} custom data points tab`);
     }
-    assert.equal(locales.get('en')?.get('targetUsageGraphShow'), 'Show dependency graph');
-    assert.equal(locales.get('en')?.get('targetUsageGraphHide'), 'Hide dependency graph');
-    assert.equal(locales.get('de')?.get('targetUsageGraphShow'), 'Abhängigkeitsdiagramm anzeigen');
-    assert.equal(locales.get('de')?.get('targetUsageGraphHide'), 'Abhängigkeitsdiagramm ausblenden');
     assert.equal(locales.get('en')?.get('targetUsageReview'), 'Review candidates');
+    assert.equal(locales.get('en')?.get('aliasBatchPreparing'), 'Preparing alias deletion…');
+    assert.equal(locales.get('de')?.get('aliasBatchPreparing'), 'Alias-Löschung wird vorbereitet…');
     assert.match(locales.get('en')?.get('aliasBatchBackupRestore') ?? '', /same ID may be overwritten/);
     assert.match(locales.get('de')?.get('aliasBatchBackupRestore') ?? '', /derselben ID kann überschrieben werden/);
     const adminLoginInstructions: Record<string, string> = {
@@ -222,8 +220,16 @@ void test('dashboard translations cover every required locale with matching non-
     assert.match(usageIntro, /Partial coverage may miss matches/);
     const incompleteUsage = locales.get('en')?.get('targetUsageIncomplete') ?? '';
     assert.match(incompleteUsage, /Overall coverage is partial/);
-    assert.match(incompleteUsage, /No reference found/);
-    assert.match(incompleteUsage, /confirmed unused/);
+    assert.match(incompleteUsage, /“Unknown”/);
+    assert.match(incompleteUsage, /“No reference found”/);
+    assert.match(incompleteUsage, /does not prove they are unused/);
+    assert.equal(locales.get('de')?.get('targetUsageIncompleteSummary'), 'Hinweis zur Teilabdeckung');
+    for (const locale of requiredLocales) {
+        assert.ok(
+            locales.get(locale)?.get('targetUsageIncompleteSummary')?.trim(),
+            `${locale}.targetUsageIncompleteSummary is not empty`,
+        );
+    }
     const dynamicTargetUsage = locales.get('en')?.get('targetUsageDynamicTargetUsage') ?? '';
     assert.match(dynamicTargetUsage, /runtime/);
     assert.match(dynamicTargetUsage, /targetless dynamic candidate stays unknown/);
@@ -240,7 +246,10 @@ void test('dashboard translations cover every required locale with matching non-
     );
     assert.equal(targetUsageSourceDiagnostic('source-limit', dynamicTargetUsage), 'source-limit');
     const stateListLimit = locales.get('en')?.get('targetUsageStateListLimit') ?? '';
-    assert.match(stateListLimit, /2,000/);
+    assert.match(stateListLimit, /100,000/);
+    for (const locale of requiredLocales) {
+        assert.match(locales.get(locale)?.get('targetUsageStateListLimit') ?? '', /100[,. ]000/, locale);
+    }
     assert.match(stateListLimit, /only returned items/);
     assert.equal(targetUsageFamilyDiagnostic('state-list-limit', stateListLimit), stateListLimit);
     assert.equal(targetUsageFamilyDiagnostic('object-collection-error', stateListLimit), 'object-collection-error');
@@ -253,6 +262,27 @@ void test('dashboard translations cover every required locale with matching non-
             assert.ok(value.trim(), `${locale}.${key} is not empty`);
         }
     }
+});
+
+void test('Admin tab name is localized for every supported language', () => {
+    const ioPackage = JSON.parse(readFileSync(join(process.cwd(), 'io-package.json'), 'utf8')) as {
+        common: { adminTab: { name: Record<string, string> } };
+    };
+    const names = ioPackage.common.adminTab.name;
+    assert.deepEqual(Object.keys(names).sort(), [...requiredLocales].sort());
+    assert.deepEqual(names, {
+        en: 'References',
+        de: 'Referenzen',
+        ru: 'Ссылки',
+        pt: 'Referências',
+        nl: 'Referenties',
+        fr: 'Références',
+        it: 'Riferimenti',
+        es: 'Referencias',
+        pl: 'Referencje',
+        uk: 'Посилання',
+        'zh-cn': '引用',
+    });
 });
 
 void test('custom data point result rows use compact badges and keep full labels in counters and filters', () => {
@@ -373,7 +403,40 @@ void test('dashboard header keeps only the integration status pill and preserves
         'findings export remains available',
     );
     assert.match(dashboard, /instances = await connection\.getAdapterInstances\('refcheck', true\);/u);
-    assert.match(dashboard, /connection\.sendTo<Envelope<T>>\(selected, 'refcheck'/u);
+    assert.match(dashboard, /connection\.sendTo<Envelope<T>>\(target, 'refcheck'/u);
+});
+
+void test('alias deletion preparation exposes an indeterminate status and clears it on every outcome', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    assert.match(
+        dashboard,
+        /aliasDeletionPreparing \|\| aliasObjectStatus === 'aliasObjectRemoving' \? renderAliasWaitDialog\(\)/u,
+    );
+    const dialog = dashboard.slice(
+        dashboard.indexOf('function renderAliasWaitDialog()'),
+        dashboard.indexOf('function renderAliasDeletionDialog()'),
+    );
+    assert.match(dialog, /role="dialog" aria-modal="true" aria-labelledby="aliasWaitTitle" tabindex="-1"/u);
+    assert.match(dialog, /<progress aria-label="\$\{esc\(label\)\}"><\/progress>/u);
+    assert.match(dialog, /aliasDeletionPreparing \? 'aliasBatchPreparing' : 'aliasObjectRemoving'/u);
+    assert.match(dashboard, /event.key === 'Tab' \|\| event.key === 'Escape'[\s\S]*?aliasWaitDialog'\)\?\.focus\(\)/u);
+    const single = dashboard.slice(
+        dashboard.indexOf('async function removeAliasObjectWithConfirmation'),
+        dashboard.indexOf('async function openAliasPicker'),
+    );
+    assert.match(single, /aliasObjectStatus = 'aliasObjectRemoving';\s*render\(\);[\s\S]*?await send\('removeAlias'/u);
+    assert.match(single, /aliasObjectStatus = ' ';|aliasObjectStatus = '';/u);
+    const preparation = dashboard.slice(
+        dashboard.indexOf('async function prepareAliasDeletionBatch()'),
+        dashboard.indexOf('async function confirmAliasDeletionBatch()'),
+    );
+    assert.match(preparation, /aliasDeletionPreparing = true;[\s\S]*await send<AliasDeletionBatchPreparation>/u);
+    assert.match(preparation, /if \(!isCurrent\(\)\) \{\s*await send\('cancelAliasDeletion'/u);
+    assert.match(preparation, /catch \(error\) \{\s*if \(!isCurrent\(\)\) \{\s*return;/u);
+    assert.match(
+        preparation,
+        /finally \{\s*aliasDeletionPreparing = false;\s*aliasDeletionBusy = false;\s*render\(\);/u,
+    );
 });
 
 void test('Findings page explains checkbox selection for eligible aliases only', () => {
@@ -387,6 +450,26 @@ void test('Findings page explains checkbox selection for eligible aliases only',
     const listRenderer = dashboard.slice(listStart, listEnd);
     assert.match(
         findingsRenderer,
+        /\$\{selectedCount \? `<button class="button button-danger alias-batch-review" data-action="prepareAliasDeletion" \$\{currentStatus\.running \|\| aliasDeletionBusy \? 'disabled' : ''\}>\$\{esc\(aliasDeletionBusy \? t\('aliasBatchPreparing'\) : t\('aliasBatchPrepare'\)\)\}<\/button>` : ''\}/u,
+    );
+    for (const [action, label] of [
+        ['selectFilteredAliasFindings', 'aliasBatchSelectAll'],
+        ['clearAliasDeletionSelection', 'aliasBatchClear'],
+    ]) {
+        const button = findingsRenderer.match(
+            new RegExp(`<button[^>]*data-action="${action}"[^>]*>.*?</button>`, 'u'),
+        )?.[0];
+        assert.ok(button, `${action} exists`);
+        assert.ok(button.includes(`title="\${esc(t('${label}'))}"`));
+        assert.ok(button.includes(`aria-label="\${esc(t('${label}'))}"`));
+        assert.doesNotMatch(button, /<span aria-hidden="true">/u, `${action} is compact`);
+        assert.match(button, /<svg [^>]*aria-hidden="true"/u);
+    }
+    assert.doesNotMatch(findingsRenderer, /selectVisibleAliasFindings/u);
+    assert.match(dashboard, /result\.eligibleKeys\.slice\(0, 25\)/u);
+    assert.match(dashboard, /result\.eligibleCount > 25[\s\S]*?aliasBatchFirst25Selected/u);
+    assert.match(
+        findingsRenderer,
         /class="alias-batch-instruction">\$\{esc\(t\('aliasBatchSelectHint'\)\)\}/u,
         'the selection instructions are visible above the action controls',
     );
@@ -394,6 +477,7 @@ void test('Findings page explains checkbox selection for eligible aliases only',
     assert.match(listRenderer, /id="alias-batch-finding-\$\{esc\(f\.key\)\}"/u);
     assert.match(dashboard, /replacement\?\.focus\(\{ preventScroll: true \}\)/u);
     assert.match(listRenderer, /data-action="toggleAliasDeletionFinding"/u);
+    assert.match(listRenderer, /aria-label="\$\{esc\(t\('aliasBatchSelectOne'\)\)\}: \$\{esc\(name\)\}"/u);
     assert.match(listRenderer, /aliasDeletionSelection\.size >= 25 \? 'disabled' : ''/u);
     assert.match(dashboard, /aliasDeletionSelection\.size < 25/u);
 });
@@ -406,6 +490,9 @@ void test('alias batch confirmation displays the count and requires risk acknowl
     const dialog = dashboard.slice(start, end);
     assert.match(dialog, /<strong>\$\{preparation\.count\}<\/strong>/u);
     assert.match(dialog, /aliasDeletionRiskAcknowledged/u);
+    assert.match(dialog, /aliasBatchBackupPreview/u);
+    assert.doesNotMatch(dialog, /t\('cancel'\)/u);
+    assert.match(dashboard, /alias-deletion-2026-11-29_12-34-56\.json/u);
     assert.doesNotMatch(dialog, /aliasBatchCount|aliasDeletionConfirmedCount/u);
     const confirmStart = dashboard.indexOf('async function confirmAliasDeletionBatch()');
     const confirmEnd = dashboard.indexOf('async function downloadAliasDeletionBackup()', confirmStart);
@@ -445,7 +532,7 @@ void test('all dashboard tabs use a common page header with view-specific action
         "the integration pill is the header's only status indicator",
     );
     const tabEnd = renderer.indexOf('</nav>');
-    const actionSlot = renderer.indexOf("${activeView === 'findings' ? renderScanSummary()", tabEnd);
+    const actionSlot = renderer.indexOf("${activeView === 'scanSettings' ?", tabEnd);
     const pageSlot = renderer.indexOf("${activeView === 'findings' ? renderFindings()", actionSlot);
     assert.ok(tabEnd >= 0 && actionSlot > tabEnd && pageSlot > actionSlot, 'page action area follows the tabs');
     assert.match(
@@ -455,7 +542,7 @@ void test('all dashboard tabs use a common page header with view-specific action
     );
     assert.match(
         renderer,
-        /activeView === 'findings' \? renderFindings\(\) : activeView === 'targetUsage' \? renderTargetUsage\(\) : activeView === 'referenceSearch' \? renderReferenceSearch\(\) : renderHistory\(\)/,
+        /activeView === 'findings' \? renderFindings\(\) : activeView === 'targetUsage' \? renderTargetUsage\(\) : activeView === 'referenceSearch' \? renderReferenceSearch\(\) : activeView === 'history' \? renderHistory\(\) : renderScanSettings\(\)/,
         'each view retains its own page content',
     );
 
@@ -527,6 +614,204 @@ void test('all dashboard tabs use a common page header with view-specific action
     assert.match(styles, /\.page-action-bar > div\s*\{[^}]*width:\s*100%/s);
     assert.match(styles, /\.page-action-bar \.button\s*\{[^}]*align-self:\s*flex-start/s);
     assert.doesNotMatch(styles, /\.page-action-bar \.button\s*\{[^}]*width:\s*100%/s);
+});
+
+void test('saving scan settings preserves edits made while the request is pending', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const start = dashboard.indexOf('async function saveScanSettings(): Promise<void> {');
+    const end = dashboard.indexOf('async function action(', start);
+    assert.ok(start >= 0 && end > start);
+    let resolve!: () => void;
+    let sent: { scope: { excludedInstances: string[] } } | undefined;
+    const context = {
+        scanSettings: { scope: { excludedInstances: ['javascript.0'], excludedScripts: {}, includedScripts: {} } },
+        scanSettingsSaving: false,
+        scanSettingsQueue: [],
+        scanSettingsIdle: Promise.resolve(),
+        scanSettingsMessage: '',
+        selected: 'refcheck.0',
+        structuredClone,
+        send: (_action: string, args: typeof sent) => {
+            sent = args;
+            return new Promise<void>(done => (resolve = done));
+        },
+        t: (key: string) => key,
+        render: () => undefined,
+    };
+    runInNewContext(ts.transpile(dashboard.slice(start, end)), context);
+    const save = (context as typeof context & { saveScanSettings(): Promise<void> }).saveScanSettings();
+    context.scanSettings.scope.excludedInstances = [];
+    assert.deepEqual(sent?.scope.excludedInstances, ['javascript.0']);
+    resolve();
+    await save;
+    assert.deepEqual(context.scanSettings.scope.excludedInstances, []);
+    assert.equal(context.scanSettingsMessage, '');
+    assert.equal(context.scanSettingsSaving, false);
+});
+
+void test('a second save during a pending scan settings request saves the latest edits', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const start = dashboard.indexOf('async function saveScanSettings(): Promise<void> {');
+    const end = dashboard.indexOf('async function action(', start);
+    assert.ok(start >= 0 && end > start);
+    const requests: { scope: { excludedInstances: string[] }; resolve: () => void }[] = [];
+    const context = {
+        scanSettings: { scope: { excludedInstances: ['javascript.0'], excludedScripts: {}, includedScripts: {} } },
+        scanSettingsSaving: false,
+        scanSettingsQueue: [],
+        scanSettingsIdle: Promise.resolve(),
+        scanSettingsMessage: '',
+        selected: 'refcheck.0',
+        structuredClone,
+        send: (_action: string, args: { scope: { excludedInstances: string[] } }) =>
+            new Promise<void>(resolve => requests.push({ scope: args.scope, resolve })),
+        t: (key: string) => key,
+        render: () => undefined,
+    };
+    runInNewContext(ts.transpile(dashboard.slice(start, end)), context);
+    const save = (context as typeof context & { saveScanSettings(): Promise<void> }).saveScanSettings;
+    const first = save();
+    context.scanSettings = { scope: { excludedInstances: [], excludedScripts: {}, includedScripts: {} } };
+    await save();
+    assert.equal(requests.length, 1);
+    requests[0].resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[1].scope.excludedInstances, []);
+    requests[1].resolve();
+    await first;
+    assert.equal(context.scanSettingsMessage, 'scanSettingsSaved');
+});
+
+void test('reloading scan settings waits until the pending save completes', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const start = dashboard.indexOf('async function loadScanSettings(): Promise<void> {');
+    const end = dashboard.indexOf('type ScriptTree', start);
+    assert.ok(start >= 0 && end > start);
+    let markIdle!: () => void;
+    let reads = 0;
+    const context = {
+        selected: 'refcheck.0',
+        scanSettings: undefined,
+        scanSettingsIdle: new Promise<void>(resolve => (markIdle = resolve)),
+        scanSettingsMessage: '',
+        activeView: 'scanSettings',
+        send: async () => {
+            reads++;
+            return { scope: { excludedInstances: ['javascript.0'], excludedScripts: {} } };
+        },
+        render: () => undefined,
+    };
+    runInNewContext(ts.transpile(dashboard.slice(start, end)), context);
+    const loading = (context as typeof context & { loadScanSettings(): Promise<void> }).loadScanSettings();
+    assert.equal(reads, 0);
+    markIdle();
+    await loading;
+    assert.equal(reads, 1);
+});
+
+void test('Text2Command finding locations show only the rule name or the global setting label', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const start = dashboard.indexOf('function locationLabel(');
+    const end = dashboard.indexOf('function compareFindings(', start);
+    assert.ok(start >= 0 && end > start, 'finding location helpers exist');
+    const detailLocation = runInNewContext(`${ts.transpile(dashboard.slice(start, end))}\nfindingDetailLocation`, {
+        t: (key: string) => (key === 'text2commandGlobalSetting' ? 'Globale Einstellung' : key),
+    }) as (finding: {
+        sourceId: string;
+        kind: string;
+        location: { objectId: string; label?: string; path: readonly (string | number)[] };
+    }) => string;
+
+    const location = { objectId: 'system.adapter.text2command.0', path: ['native', 'rules', 0, 'args', 0] };
+    const ruleFinding = { sourceId: 'text2command', kind: 'command-argument', location };
+    assert.equal(detailLocation({ ...ruleFinding, location: { ...location, label: 'Türöffner' } }), 'Türöffner');
+    assert.equal(detailLocation(ruleFinding), '—');
+    assert.equal(
+        detailLocation({
+            ...ruleFinding,
+            kind: 'speech-output',
+            location: { ...location, path: ['native', 'sayitInstance'], label: 'Old, unrelated rule names' },
+        }),
+        'Globale Einstellung',
+    );
+});
+
+void test('scene finding details show nested folders and names without technical IDs or member paths', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const helperStart = dashboard.indexOf('function locationLabel(');
+    const helperEnd = dashboard.indexOf('function compareFindings(', helperStart);
+    assert.ok(helperStart >= 0 && helperEnd > helperStart, 'finding location helpers exist');
+    const detailLocation = runInNewContext(
+        `${ts.transpile(dashboard.slice(helperStart, helperEnd))}\nfindingDetailLocation`,
+        { t: (key: string) => key, formatJavaScriptScriptPath: () => undefined },
+    ) as (finding: {
+        sourceId: string;
+        instanceId: string;
+        location: {
+            objectId?: string;
+            label?: string;
+            path?: readonly (string | number)[];
+            project?: string;
+            view?: string;
+            widget?: string;
+            file?: string;
+            line?: number;
+            column?: number;
+        };
+    }) => string;
+
+    const memberPath = ['native', 'members', 0, 'id'];
+    const nested = detailLocation({
+        sourceId: 'scenes',
+        instanceId: 'scenes.0',
+        location: {
+            objectId: 'scene.0.house.groundfloor.living-room',
+            label: 'Living room',
+            path: memberPath,
+            project: 'technical-project',
+            view: 'technical-view',
+            widget: 'technical-widget',
+            file: 'technical-file',
+            line: 42,
+            column: 7,
+        },
+    });
+    assert.equal(nested, 'house / groundfloor / Living room');
+    assert.doesNotMatch(nested, /scene\.0|living-room|native|members/u);
+
+    const noFolder = detailLocation({
+        sourceId: 'scenes',
+        instanceId: 'scenes.0',
+        location: {
+            objectId: 'scene.0.hall',
+            label: 'Hall',
+            path: memberPath,
+            project: 'technical-project',
+            view: 'technical-view',
+            file: 'technical-file',
+            line: 42,
+        },
+    });
+    assert.equal(noFolder, 'Hall');
+    assert.doesNotMatch(noFolder, /scene\.0|native|members|technical/u);
+
+    const unnamedScene = detailLocation({
+        sourceId: 'scenes',
+        instanceId: 'scenes.0',
+        location: { objectId: 'scene.0.unnamed', file: 'technical-file' },
+    });
+    assert.equal(unnamedScene, '—');
+
+    const modalStart = dashboard.indexOf('function renderModal(');
+    const modalEnd = dashboard.indexOf('function bind():', modalStart);
+    assert.ok(modalStart >= 0 && modalEnd > modalStart, 'finding details modal renderer exists');
+    assert.match(dashboard.slice(modalStart, modalEnd), /const location = findingDetailLocation\(f\);/u);
 });
 
 void test('finding rows keep aligned columns and finding details are emphasized', () => {
@@ -603,6 +888,82 @@ void test('finding-details modal status badge shares the title row and preserves
     assert.match(styles, /\.finding-dialog-header > h2\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/s);
     assert.match(styles, /\.finding-dialog-status\s*\{\s*white-space:\s*nowrap;/);
     assert.match(styles, /\.finding-dialog h2\s*\{\s*font-size:\s*22px;/);
+});
+
+void test('custom data point reference search action stays hidden while loading and sits with the page controls', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const renderStart = dashboard.indexOf('function renderTargetUsageDialog(): string {');
+    const renderEnd = dashboard.indexOf('function renderOutcomeFilter(): string {', renderStart);
+    const source = dashboard.slice(renderStart, renderEnd);
+    const context = {
+        targetUsageDetailResponse: {
+            reportId: 'report-1',
+            maxOffset: 200_000,
+            referenceCount: 1,
+            references: [],
+            sources: [],
+            coverage: 'complete',
+            diagnostics: [],
+        },
+        targetUsageDetailTarget: 'alias.0.target',
+        targetUsageDetailPage: 0,
+        TARGET_USAGE_REFERENCE_PAGE_SIZE: 50,
+        targetUsageDetailLoading: true,
+        targetUsageDetailError: '',
+        targetUsageReport: { items: [{ targetId: 'alias.0.target', referenceCount: 1 }] },
+        esc: String,
+        t: String,
+        coverageBadge: () => '',
+    };
+    runInNewContext(ts.transpile(source), context);
+    const render = (context as typeof context & { renderTargetUsageDialog(): string }).renderTargetUsageDialog;
+
+    let html = render();
+    assert.doesNotMatch(html, /data-action="targetUsageReferenceSearch"/);
+    context.targetUsageDetailLoading = false;
+    html = render();
+    assert.doesNotMatch(html, /targetUsageGraphToggle|targetUsageGraphShow|Abhängigkeitsdiagramm anzeigen/);
+    const headerEnd = html.indexOf('</div>', html.indexOf('class="dialog-header target-usage-dialog-header"'));
+    assert.doesNotMatch(html.slice(0, headerEnd), /data-action="targetUsageReferenceSearch"/);
+
+    const paginationStart = html.indexOf('<div class="card-heading target-usage-reference-pagination"');
+    const paginationEnd = html.indexOf('</div></div>', paginationStart);
+    const pagination = html.slice(paginationStart, paginationEnd);
+    assert.ok(paginationStart >= 0 && paginationEnd > paginationStart, 'pagination row exists');
+    assert.match(pagination, /data-action="targetUsageReferencePage" data-page="-1"/);
+    assert.match(pagination, /data-action="targetUsageReferencePage" data-page="1"/);
+    assert.match(pagination, /data-action="targetUsageReferenceSearch"/);
+
+    context.targetUsageDetailResponse = {
+        reportId: 'report-1',
+        maxOffset: 200_000,
+        referenceCount: 1_000_000,
+        references: [],
+        sources: [],
+        coverage: 'complete',
+        diagnostics: [],
+    };
+    context.targetUsageDetailPage = 4_000;
+    html = render();
+    assert.match(html, /4001\/4001/);
+    const nextPageButton = html.match(/<button[^>]*data-action="targetUsageReferencePage"[^>]*data-page="1"[^>]*>/);
+    assert.ok(nextPageButton);
+    assert.match(nextPageButton[0], /disabled/);
+
+    context.targetUsageDetailResponse = {
+        reportId: 'report-1',
+        maxOffset: 200_000,
+        referenceCount: 0,
+        references: [],
+        sources: [],
+        coverage: 'complete',
+        diagnostics: [],
+    };
+    html = render();
+    assert.doesNotMatch(html, /data-action="targetUsageReferenceSearch"/);
+    const styles = readFileSync(join(process.cwd(), 'admin', 'dashboard.css'), 'utf8');
+    assert.match(styles, /\.target-usage-reference-controls\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;/s);
 });
 
 void test('Reference search exposes the Admin object list and selection does not run the search', () => {
@@ -683,4 +1044,282 @@ void test('review filters preserve confirmed references as a selectable result',
     assert.equal(targetUsageFilterMatches('used', 'used'), true);
     assert.equal(targetUsageFilterMatches('not-referenced', 'used'), false);
     assert.equal(targetUsageFilterMatches('unknown', 'unknown'), true);
+});
+
+void test('custom data point results render bounded server pages and filtered totals', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const source = dashboard.slice(
+        dashboard.indexOf('function renderTargetUsage(): string {'),
+        dashboard.indexOf('function renderTargetUsageDialog('),
+    );
+    const items = Array.from({ length: 101 }, (_, index) => ({
+        targetId: `state.${index}`,
+        family: 'alias',
+        status: index === 100 ? 'used' : 'not-referenced',
+        references: [],
+        referenceCount: 0,
+    }));
+    const family = { diagnostics: [], coverage: 'complete' };
+    const counts = { used: 1, notReferenced: 100, unknown: 0 };
+    const context = {
+        targetUsageReport: {
+            reportId: 'report-1',
+            offset: 0,
+            limit: 50,
+            total: 101,
+            matchedTotal: 101,
+            counts,
+            items: items.slice(0, 50),
+            families: { alias: family, 'user-data': family, 'custom-data': family },
+            sources: [],
+            diagnostics: [],
+            coverage: 'complete',
+        },
+        targetUsageQuery: '',
+        targetUsageStatus: 'review',
+        targetUsagePage: 0,
+        TARGET_USAGE_PAGE_SIZE: 50,
+        currentStatus: { running: false },
+        targetUsageError: '',
+        targetUsageLoading: false,
+        esc: String,
+        t: String,
+        coverageBadge: () => '',
+    };
+    runInNewContext(ts.transpile(source), context);
+    const render = (context as typeof context & { renderTargetUsage(): string }).renderTargetUsage;
+    let html = render();
+    assert.equal((html.match(/data-action="targetUsageDetails"/gu) ?? []).length, 50);
+    assert.match(html, /1-50 \/ 101/);
+    assert.match(html, /data-action="targetUsageMore"/);
+    assert.match(html, /<strong>1<\/strong><span>targetUsageUsed<\/span>/);
+
+    context.targetUsageReport = { ...context.targetUsageReport, offset: 50, items: items.slice(50, 100) };
+    context.targetUsagePage = 1;
+    html = render();
+    assert.equal((html.match(/data-action="targetUsageDetails"/gu) ?? []).length, 50);
+    assert.match(html, /2\/3 · 51-100 \/ 101/);
+    assert.match(html, /data-action="targetUsageMore"/);
+
+    context.targetUsageReport = { ...context.targetUsageReport, offset: 100, items: items.slice(100) };
+    context.targetUsagePage = 2;
+    html = render();
+    assert.equal((html.match(/data-action="targetUsageDetails"/gu) ?? []).length, 1);
+    assert.match(html, /3\/3 · 101-101 \/ 101/);
+    assert.doesNotMatch(html, /data-action="targetUsageMore"/);
+
+    context.targetUsageReport = { ...context.targetUsageReport, offset: 0, matchedTotal: 1, items: items.slice(100) };
+    context.targetUsageStatus = 'used';
+    context.targetUsagePage = 0;
+    html = render();
+    assert.equal((html.match(/data-action="targetUsageDetails"/gu) ?? []).length, 1);
+    assert.match(html, /state\.100/);
+    assert.doesNotMatch(html, /data-action="targetUsageMore"/);
+});
+
+void test('custom data point page requests discard stale responses after a newer request', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const start = dashboard.indexOf('async function loadTargetUsagePage(page: number): Promise<void> {');
+    const end = dashboard.indexOf('function scheduleTargetUsagePage(): void {', start);
+    assert.ok(start >= 0 && end > start);
+    const requests: { action: string; args: Record<string, unknown>; resolve: (value: unknown) => void }[] = [];
+    const context = {
+        targetUsageReport: { reportId: 'report-1', items: [{ targetId: 'initial' }], matchedTotal: 1 },
+        targetUsagePage: 0,
+        targetUsagePageTimer: undefined,
+        targetUsageRevision: 0,
+        targetUsageLoading: false,
+        targetUsageError: '',
+        targetUsageQuery: '',
+        targetUsageStatus: 'review',
+        selected: 'refcheck.0',
+        TARGET_USAGE_PAGE_SIZE: 50,
+        clearTimeout: () => undefined,
+        render: () => undefined,
+        t: (key: string) => key,
+        send: (action: string, args: Record<string, unknown>) =>
+            new Promise(resolve => requests.push({ action, args, resolve })),
+    };
+    runInNewContext(ts.transpile(dashboard.slice(start, end)), context);
+    const loadPage = (context as typeof context & { loadTargetUsagePage(page: number): Promise<void> })
+        .loadTargetUsagePage;
+    const stale = loadPage(1);
+    const current = loadPage(0);
+    assert.deepEqual(
+        requests.map(request => request.action),
+        ['targetUsagePage', 'targetUsagePage'],
+    );
+    assert.equal(requests[0].args.offset, 50);
+    assert.equal(requests[1].args.offset, 0);
+    requests[1].resolve({ reportId: 'report-1', matchedTotal: 1, items: [{ targetId: 'current-page' }] });
+    await current;
+    requests[0].resolve({ reportId: 'report-1', matchedTotal: 2, items: [{ targetId: 'stale-page' }] });
+    await stale;
+    assert.equal(context.targetUsageReport.items[0].targetId, 'current-page');
+});
+
+void test('custom data point filter changes during the initial request load the current filtered page', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const pageStart = dashboard.indexOf('async function loadTargetUsagePage(page: number): Promise<void> {');
+    const pageEnd = dashboard.indexOf(
+        'async function loadTargetUsageReferences(page: number): Promise<void> {',
+        pageStart,
+    );
+    const actionStart = dashboard.indexOf("    if (name === 'targetUsage') {");
+    const actionEnd = dashboard.indexOf("    if (name === 'toggleOutcomeFilter')", actionStart);
+    assert.ok(pageStart >= 0 && pageEnd > pageStart && actionStart >= 0 && actionEnd > actionStart);
+    const pageRequests: Record<string, unknown>[] = [];
+    let resolveInitial!: (value: unknown) => void;
+    const initialRequest = new Promise<unknown>(resolve => {
+        resolveInitial = resolve;
+    });
+    type TargetUsagePageReport = { reportId: string; items: { targetId: string }[]; matchedTotal: number };
+    const context = {
+        targetUsageReport: undefined as TargetUsagePageReport | undefined,
+        targetUsagePage: 0,
+        targetUsagePageTimer: undefined,
+        targetUsageRevision: 0,
+        targetUsageLoading: false,
+        targetUsageError: '',
+        targetUsageQuery: 'initial query',
+        targetUsageStatus: 'review',
+        selected: 'refcheck.0',
+        TARGET_USAGE_PAGE_SIZE: 50,
+        clearTimeout: () => undefined,
+        render: () => undefined,
+        t: (key: string) => key,
+        send: (action: string, args: Record<string, unknown>) => {
+            if (action === 'targetUsage') {
+                assert.equal(args.query, 'initial query');
+                assert.equal(args.status, 'review');
+                return initialRequest;
+            }
+            pageRequests.push(args);
+            return Promise.resolve({
+                reportId: 'report-1',
+                matchedTotal: 1,
+                items: [{ targetId: 'latest-filter' }],
+            });
+        },
+    };
+    const source = `${dashboard.slice(pageStart, pageEnd)}\nasync function runTargetUsage() { const name = 'targetUsage'; ${dashboard.slice(actionStart, actionEnd)} }`;
+    runInNewContext(ts.transpile(source), context);
+    const runTargetUsage = (context as typeof context & { runTargetUsage(): Promise<void> }).runTargetUsage;
+    const loadPage = (context as typeof context & { loadTargetUsagePage(page: number): Promise<void> })
+        .loadTargetUsagePage;
+    const schedulePage = (context as typeof context & { scheduleTargetUsagePage(): void }).scheduleTargetUsagePage;
+
+    const pending = runTargetUsage();
+    assert.equal(context.targetUsageLoading, true);
+    context.targetUsageQuery = 'latest query';
+    context.targetUsageStatus = 'used';
+    await loadPage(0);
+    schedulePage();
+    assert.equal(context.targetUsageRevision, 1);
+    assert.equal(context.targetUsageLoading, true);
+
+    resolveInitial({ reportId: 'report-1', matchedTotal: 2, items: [{ targetId: 'initial-filter' }] });
+    await pending;
+
+    assert.equal(pageRequests.length, 1);
+    assert.equal(pageRequests[0].reportId, 'report-1');
+    assert.equal(pageRequests[0].offset, 0);
+    assert.equal(pageRequests[0].query, 'latest query');
+    assert.equal(pageRequests[0].status, 'used');
+    assert.equal(context.targetUsageReport?.items[0].targetId, 'latest-filter');
+    assert.equal(context.targetUsageLoading, false);
+});
+
+void test('custom data point results reset when a new saved scan starts', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const start = dashboard.indexOf('async function refresh(): Promise<void> {');
+    const end = dashboard.indexOf('function watchStatus(): void {', start);
+    assert.ok(start >= 0 && end > start);
+    const context = {
+        selected: 'refcheck.0',
+        statusRevision: 0,
+        currentStatus: { running: false, scanId: 'scan-1', report: { id: 'report-1' } },
+        targetUsageReport: { reportId: 'usage-1' },
+        targetUsagePage: 2,
+        targetUsagePageTimer: undefined,
+        targetUsageRevision: 4,
+        targetUsageLoading: true,
+        targetUsageError: 'stale error',
+        aliasDeletionDialog: undefined,
+        activeView: 'targetUsage',
+        errorMessage: '',
+        send: async () => ({ running: true, scanId: 'scan-2', report: { id: 'report-1' } }),
+        clearAliasDeletionSelection: () => undefined,
+        closeAliasDeletionBatch: async () => undefined,
+        clearTimeout: () => undefined,
+        render: () => undefined,
+        watchStatus: () => undefined,
+    };
+    runInNewContext(ts.transpile(dashboard.slice(start, end)), context);
+    await (context as typeof context & { refresh(): Promise<void> }).refresh();
+    assert.equal(context.targetUsageReport, undefined);
+    assert.equal(context.targetUsagePage, 0);
+    assert.equal(context.targetUsageLoading, false);
+    assert.equal(context.targetUsageError, '');
+    assert.equal(context.targetUsageRevision, 5);
+});
+
+void test('custom data point observer loads only visible current-view results and supports a manual fallback', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const source = dashboard.slice(
+        dashboard.indexOf('function bindFindingsObserver(): void {'),
+        dashboard.indexOf('function render(): void {'),
+    );
+    let callback: ((entries: { isIntersecting: boolean }[]) => void) | undefined;
+    let clicks = 0;
+    const button = { isConnected: true, click: () => clicks++ };
+    const context = {
+        activeView: 'targetUsage',
+        findingsAutoLoadBlocked: false,
+        findingsObserver: undefined,
+        app: { querySelector: (selector: string) => (selector === '[data-action="targetUsageMore"]' ? button : null) },
+        IntersectionObserver: class {
+            constructor(handler: typeof callback) {
+                callback = handler;
+            }
+            observe(): void {}
+        },
+    };
+    runInNewContext(ts.transpile(source), context);
+    (context as typeof context & { bindFindingsObserver(): void }).bindFindingsObserver();
+    assert.ok(callback);
+    callback([{ isIntersecting: false }]);
+    assert.equal(clicks, 0);
+    callback([{ isIntersecting: true }]);
+    assert.equal(clicks, 1);
+    button.isConnected = false;
+    callback([{ isIntersecting: true }]);
+    context.activeView = 'findings';
+    button.isConnected = true;
+    callback([{ isIntersecting: true }]);
+    assert.equal(clicks, 1);
+    assert.match(dashboard, /if \(typeof IntersectionObserver === 'undefined'\)\s*\{\s*return;/u);
+    assert.match(
+        dashboard,
+        /targetUsageQuery = \(e\.target as HTMLInputElement\)\.value;\s*scheduleTargetUsagePage\(\);/u,
+    );
+    assert.match(dashboard, /targetUsageStatus = value;\s*void loadTargetUsagePage\(0\);/u);
+});
+
+void test('preview candidate lookup shares findings filters and returns a bounded selection', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src-admin', 'dashboard.ts'), 'utf8');
+    const start = dashboard.indexOf("if (action === 'findings' || action === 'aliasDeletionCandidates')");
+    const end = dashboard.indexOf("if (action === 'prepareAliasDeletion')", start);
+    assert.ok(start >= 0 && end > start);
+    const preview = dashboard.slice(start, end);
+    assert.match(preview, /args\.reportId !== previewFixtures\.status\.report\?\.id/u);
+    assert.match(preview, /args\.sourceId[\s\S]*args\.instanceId[\s\S]*args\.outcomes[\s\S]*args\.status/u);
+    assert.match(preview, /aliasBatchSelectable\(finding\)/u);
+    assert.match(preview, /eligibleCount: eligibleKeys\.length/u);
+    assert.match(preview, /eligibleKeys: eligibleKeys\.slice\(0, 25\)/u);
 });

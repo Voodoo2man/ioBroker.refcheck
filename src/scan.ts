@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { scopedContext, scriptExcluded, type ScanScope } from './scan-scope';
 import type {
     Candidate,
     Coverage,
@@ -18,6 +19,7 @@ const MAX_LOOKUPS_TOTAL = 50_000;
 const MAX_FINDINGS = 50_000;
 
 export interface ScanOptions {
+    scope?: ScanScope;
     collectOnly?: boolean;
     targetUsage?: boolean;
     targetUsageIds?: readonly string[];
@@ -27,12 +29,19 @@ export interface ScanOptions {
 }
 
 function stableKey(candidate: Candidate): string {
+    // Keep the read-side key stable when Aura findings are combined.
+    const usage =
+        candidate.sourceId === 'aura' &&
+        candidate.kind === 'aura-widget-datapoint' &&
+        (candidate.usage === 'write' || candidate.usage === 'read/write')
+            ? 'read'
+            : candidate.usage;
     const material = JSON.stringify([
         candidate.sourceId,
         candidate.instanceId,
         candidate.targetId,
         candidate.expected,
-        candidate.usage,
+        usage,
         candidate.kind,
         candidate.location,
     ]);
@@ -69,6 +78,44 @@ function normalizeExpected(
     return [...new Set(expected)].sort();
 }
 
+function auraDatapointIdentity(candidate: Candidate): string | undefined {
+    const { objectId, path } = candidate.location;
+    if (candidate.sourceId !== 'aura' || candidate.kind !== 'aura-widget-datapoint' || !objectId || !path) {
+        return undefined;
+    }
+    return JSON.stringify([
+        candidate.instanceId,
+        candidate.targetId,
+        normalizeExpected(candidate.expected),
+        objectId,
+        path,
+    ]);
+}
+
+function combineAuraWidgetDatapoints<T extends Candidate>(candidates: readonly T[]): T[] {
+    const combined: T[] = [];
+    const indices = new Map<string, number>();
+    for (const candidate of candidates) {
+        const identity = auraDatapointIdentity(candidate);
+        if (identity === undefined || candidate.usage === 'trigger' || candidate.usage === 'link') {
+            combined.push(candidate);
+            continue;
+        }
+        const index = indices.get(identity);
+        if (index === undefined) {
+            indices.set(identity, combined.length);
+            combined.push(candidate);
+            continue;
+        }
+        const existing = combined[index];
+        if (existing.usage !== candidate.usage && existing.usage !== 'read/write') {
+            const readSide = existing.usage === 'read' ? existing : candidate;
+            combined[index] = { ...readSide, usage: 'read/write' };
+        }
+    }
+    return combined;
+}
+
 function finding(candidate: Candidate, outcome: FindingKind, stale = false, actualType?: string): Finding {
     return {
         ...candidate,
@@ -100,7 +147,9 @@ export async function scan(
     const id = createHash('sha256').update(`${startedAt}:${Math.random()}`).digest('hex').slice(0, 24);
     const sourceReports: SourceReport[] = [];
     const findings = new Map<string, Finding>();
-    const resolved = new Set<string>();
+    const checkedReferences = new Set<string>();
+    const auraIdentity = (candidate: Candidate): string | undefined =>
+        options.referenceSearch ? undefined : auraDatapointIdentity(candidate);
     const selected = new Set(sources.map(source => source.id));
     const completeness = new Map<string, Coverage>();
     const candidateCounts = new Map<string, number>();
@@ -143,9 +192,25 @@ export async function scan(
             return;
         }
         findings.set(key, finding(candidate, outcome, stale, actualType));
+        const identity = stale ? undefined : auraIdentity(candidate);
+        if (identity !== undefined) {
+            checkedReferences.add(identity);
+        }
     };
 
+    const scope = options.scope;
+    const sourceContext = scope ? scopedContext(ctx, scope) : ctx;
     for (const source of sources) {
+        if (scope && source.id === 'alias' && scope.excludedInstances.includes('alias.0')) {
+            sourceReports.push({
+                sourceId: source.id,
+                instanceId: 'alias.0',
+                coverage: 'skipped',
+                checked: 0,
+                diagnostics: [{ code: 'instance-excluded' }],
+            });
+            continue;
+        }
         if (ctx.signal.aborted) {
             sourceReports.push({
                 sourceId: source.id,
@@ -160,7 +225,10 @@ export async function scan(
         onProgress?.(source.id);
         let produced = false;
         try {
-            for await (const extraction of source.collect(ctx, {
+            for await (const extraction of source.collect(sourceContext, {
+                ...(scope
+                    ? { scriptExcluded: (instanceId: string, id: string) => scriptExcluded(scope, instanceId, id) }
+                    : {}),
                 targetUsage: options.targetUsage ?? options.collectOnly === true,
                 targetUsageIds: options.targetUsageIds,
                 referenceSearch: options.referenceSearch === true,
@@ -180,6 +248,13 @@ export async function scan(
                     completeness.set(scopeKey(source.id, ''), 'skipped');
                     break;
                 }
+                if (
+                    scope &&
+                    extraction.coverage === 'not-installed' &&
+                    scope.excludedInstances.some(id => id.startsWith(`${source.id}.`))
+                ) {
+                    continue;
+                }
                 const usageUncertain = options.collectOnly && extraction.usageUncertain;
                 const report: SourceReport = {
                     sourceId: source.id,
@@ -197,8 +272,20 @@ export async function scan(
                 if (usageUncertain) {
                     report.diagnostics.push({ code: 'dynamic-target-usage' });
                 }
-                sourceReports.push(report);
                 completeness.set(scopeKey(source.id, extraction.instanceId), report.coverage);
+                if (
+                    scope &&
+                    source.id === 'javascript' &&
+                    ((scope.excludedScripts[extraction.instanceId]?.length ?? 0) > 0 ||
+                        (scope.excludedInstances.includes(extraction.instanceId) &&
+                            (scope.includedScripts?.[extraction.instanceId]?.length ?? 0) > 0))
+                ) {
+                    if (report.coverage === 'complete') {
+                        report.coverage = 'partial';
+                    }
+                    report.diagnostics.push({ code: 'scripts-excluded' });
+                }
+                sourceReports.push(report);
 
                 const sourceCount = candidateCounts.get(source.id) ?? 0;
                 const allowedCount = Math.max(
@@ -214,33 +301,43 @@ export async function scan(
                     addDiagnostic(report, 'candidate-limit');
                 }
 
-                const actionable: Candidate[] = [];
-                for (const candidate of candidates) {
-                    const normalized = { ...candidate, expected: normalizeExpected(candidate.expected) };
+                const normalizedCandidates = candidates.map(candidate => ({
+                    ...candidate,
+                    expected: normalizeExpected(candidate.expected),
+                }));
+                for (const candidate of normalizedCandidates) {
                     if (
                         options.collectOnly &&
-                        !normalized.targetId &&
-                        (normalized.uncertain || normalized.kind.toLowerCase().includes('dynamic'))
+                        !candidate.targetId &&
+                        (candidate.uncertain || candidate.kind.toLowerCase().includes('dynamic'))
                     ) {
                         report.coverage = 'partial';
                         completeness.set(scopeKey(source.id, extraction.instanceId), 'partial');
                         addDiagnostic(report, 'dynamic-target-usage');
                     }
-                    options.onCandidate?.(normalized);
-                    if (options.collectOnly) {
-                        continue;
-                    }
+                    options.onCandidate?.(candidate);
+                }
+                if (options.collectOnly) {
+                    continue;
+                }
+
+                const candidatesToCheck =
+                    source.id === 'aura' && !options.referenceSearch
+                        ? combineAuraWidgetDatapoints(normalizedCandidates)
+                        : normalizedCandidates;
+                const actionable: Candidate[] = [];
+                for (const candidate of candidatesToCheck) {
                     if (candidate.invalid) {
-                        recordFinding(normalized, 'invalid', report);
+                        recordFinding(candidate, 'invalid', report);
                     } else if (
                         !candidate.targetId &&
                         (candidate.kind === 'dynamic' || candidate.kind.toLowerCase().includes('dynamic'))
                     ) {
-                        recordFinding(normalized, 'dynamic', report);
+                        recordFinding(candidate, 'dynamic', report);
                     } else if (!candidate.targetId) {
-                        recordFinding(normalized, 'unresolved', report);
+                        recordFinding(candidate, 'unresolved', report);
                     } else {
-                        actionable.push(normalized);
+                        actionable.push(candidate);
                     }
                 }
 
@@ -294,7 +391,7 @@ export async function scan(
                                 result.candidate.uncertain ? undefined : result.object.type,
                             );
                         } else {
-                            resolved.add(stableKey(result.candidate));
+                            checkedReferences.add(auraIdentity(result.candidate) ?? stableKey(result.candidate));
                         }
                     }
                 }
@@ -323,25 +420,69 @@ export async function scan(
         }
     }
 
+    if (scope) {
+        for (const instanceId of scope.excludedInstances) {
+            const sourceId = instanceId.slice(0, instanceId.lastIndexOf('.'));
+            if (
+                selected.has(sourceId) &&
+                !sourceReports.some(report => report.sourceId === sourceId && report.instanceId === instanceId)
+            ) {
+                sourceReports.push({
+                    sourceId,
+                    instanceId,
+                    coverage: 'skipped',
+                    checked: 0,
+                    diagnostics: [{ code: 'instance-excluded' }],
+                });
+            }
+        }
+    }
     if (previous) {
+        const unverifiedAuraFindings: Finding[] = [];
+        const carryForward = (old: Finding): void => {
+            const report =
+                sourceReports.find(item => item.sourceId === old.sourceId && item.instanceId === old.instanceId) ??
+                sourceReports.find(item => item.sourceId === old.sourceId && item.instanceId === '');
+            recordFinding(old, old.outcome, report, true, old.actualType);
+        };
         for (const old of previous.findings) {
+            if (scope) {
+                const excluded =
+                    old.sourceId === 'javascript'
+                        ? old.location.objectId
+                            ? scriptExcluded(scope, old.instanceId, old.location.objectId)
+                            : scope.excludedInstances.includes(old.instanceId)
+                        : scope.excludedInstances.includes(old.instanceId);
+                if (excluded) {
+                    continue;
+                }
+            }
             if (old.sourceId === 'javascript' && old.outcome === 'dynamic') {
                 continue;
             }
             const sourceCoverage = completeness.get(scopeKey(old.sourceId, ''));
             const instanceCoverage = completeness.get(scopeKey(old.sourceId, old.instanceId));
+            const key = stableKey(old);
+            const identity = auraIdentity(old);
             if (
-                selected.has(old.sourceId) &&
-                ((sourceCoverage !== undefined && sourceCoverage !== 'complete') ||
-                    (instanceCoverage !== undefined && instanceCoverage !== 'complete')) &&
-                !findings.has(old.key) &&
-                !resolved.has(old.key)
+                !selected.has(old.sourceId) ||
+                !(
+                    (sourceCoverage !== undefined && sourceCoverage !== 'complete') ||
+                    (instanceCoverage !== undefined && instanceCoverage !== 'complete')
+                ) ||
+                findings.has(key) ||
+                checkedReferences.has(identity ?? key)
             ) {
-                const report =
-                    sourceReports.find(item => item.sourceId === old.sourceId && item.instanceId === old.instanceId) ??
-                    sourceReports.find(item => item.sourceId === old.sourceId && item.instanceId === '');
-                recordFinding(old, old.outcome, report, true);
+                continue;
             }
+            if (identity === undefined) {
+                carryForward(old);
+            } else {
+                unverifiedAuraFindings.push(old);
+            }
+        }
+        for (const old of combineAuraWidgetDatapoints(unverifiedAuraFindings)) {
+            carryForward(old);
         }
     }
 
