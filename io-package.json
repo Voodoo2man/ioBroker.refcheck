@@ -62,17 +62,17 @@
         "adminTab": {
             "singleton": true,
             "name": {
-                "en": "Reference Check",
-                "de": "Reference Check",
-                "ru": "Reference Check",
-                "pt": "Reference Check",
-                "nl": "Reference Check",
-                "fr": "Reference Check",
-                "it": "Reference Check",
-                "es": "Reference Check",
-                "pl": "Reference Check",
-                "uk": "Reference Check",
-                "zh-cn": "Reference Check"
+                "en": "Refcheck – Reference Check",
+                "de": "Refcheck – Reference Check",
+                "ru": "Refcheck – Reference Check",
+                "pt": "Refcheck – Reference Check",
+                "nl": "Refcheck – Reference Check",
+                "fr": "Refcheck – Reference Check",
+                "it": "Refcheck – Reference Check",
+                "es": "Refcheck – Reference Check",
+                "pl": "Refcheck – Reference Check",
+                "uk": "Refcheck – Reference Check",
+                "zh-cn": "Refcheck – Reference Check"
             },
             "link": "",
             "supportsLoadingMessage": true

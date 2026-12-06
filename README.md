@@ -16,7 +16,7 @@ Refcheck finds references to missing, incompatible, or uncertain objects in save
 
 ## Using Refcheck
 
-Open **Reference Check** in the Admin navigation and start a scan from **Reference issues**. Refcheck initially selects an available instance; use the instance selector to switch between enabled Refcheck instances. Set **Scan interval (minutes)** to a positive number for periodic scans; `0` disables the schedule.
+Open **Refcheck – Reference Check** in the Admin navigation and start a scan from **Reference issues**. Refcheck initially selects an available instance; use the instance selector to switch between enabled Refcheck instances. Set **Scan interval (minutes)** to a positive number for periodic scans; `0` disables the schedule.
 
 The dedicated Admin tab provides cross-adapter searches, dependency graphs, and scan comparisons without crowding the instance settings. It contains **Custom data points**, **Reference search**, and **History**:
 
@@ -75,6 +75,12 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 </a>
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- (@Voodoo2man) Renamed the Admin tab to Refcheck – Reference Check.
+- (@Voodoo2man) Removed nine unused dashboard translation keys across all supported languages.
+
 ### 0.0.4 (2026-12-06)
 
 - (@Voodoo2man) Added all supported adapters to the global reference search filter and made unexpected dashboard action errors visible.
