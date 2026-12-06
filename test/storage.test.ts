@@ -360,7 +360,7 @@ void test('creates and verifies alias deletion backups with platform-supported p
     }
 });
 
-void test('concurrent backups have distinct names and retain their own contents; legacy IDs remain readable', async t => {
+void test('concurrent backups and reads share private storage without collisions; legacy IDs remain readable', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-concurrent-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const storage = new Storage(directory);
@@ -374,7 +374,16 @@ void test('concurrent backups have distinct names and retain their own contents;
                 native: {},
             }) as unknown as ioBroker.Object,
     );
-    const backups = await Promise.all(objects.map(object => storage.saveAliasDeletionBackup([object])));
+    const otherStorage = new Storage(directory);
+    const existing = await storage.saveAliasDeletionBackup([objects[0]]);
+    const [backups, original] = await Promise.all([
+        Promise.all(
+            objects.map((object, index) => (index % 2 ? storage : otherStorage).saveAliasDeletionBackup([object])),
+        ),
+        otherStorage.readAliasDeletionBackup(existing.backupId),
+    ]);
+    assert.deepEqual(JSON.parse(original.contents), { [objects[0]._id]: objects[0] });
+    assert.ok(backups.every(backup => backup.backupId !== existing.backupId));
     assert.equal(new Set(backups.map(backup => backup.fileName)).size, objects.length);
     for (const [index, backup] of backups.entries()) {
         const result = await storage.readAliasDeletionBackup(backup.backupId);
