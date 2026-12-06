@@ -43,7 +43,7 @@ void test('intentional scan-scope exclusions are not reported as failed sources'
         'failed',
         'failed',
         'failed',
-        'failed',
+        'skipped',
     ]);
     assert.deepEqual(integrationStatusCounts(sources), { succeeded: 1, failed: 3 });
 });

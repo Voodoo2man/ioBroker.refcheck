@@ -22,6 +22,9 @@ export function integrationStatus(source: IntegrationSourceStatus): IntegrationS
     if (source.coverage === 'complete') {
         return 'succeeded';
     }
+    if (source.coverage === 'not-installed') {
+        return 'skipped';
+    }
     const diagnostics = source.diagnostics ?? [];
     const intentionallyExcluded =
         diagnostics.length > 0 &&

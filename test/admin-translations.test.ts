@@ -264,24 +264,24 @@ void test('dashboard translations cover every required locale with matching non-
     }
 });
 
-void test('Admin tab name is localized for every supported language', () => {
+void test('Admin tab name uses the Reference Check label in every supported language', () => {
     const ioPackage = JSON.parse(readFileSync(join(process.cwd(), 'io-package.json'), 'utf8')) as {
         common: { adminTab: { name: Record<string, string> } };
     };
     const names = ioPackage.common.adminTab.name;
     assert.deepEqual(Object.keys(names).sort(), [...requiredLocales].sort());
     assert.deepEqual(names, {
-        en: 'Refcheck – References',
-        de: 'Refcheck – Referenzen',
-        ru: 'Refcheck – Ссылки',
-        pt: 'Refcheck – Referências',
-        nl: 'Refcheck – Referenties',
-        fr: 'Refcheck – Références',
-        it: 'Refcheck – Riferimenti',
-        es: 'Refcheck – Referencias',
-        pl: 'Refcheck – Referencje',
-        uk: 'Refcheck – Посилання',
-        'zh-cn': 'Refcheck – 引用',
+        en: 'Reference Check',
+        de: 'Reference Check',
+        ru: 'Reference Check',
+        pt: 'Reference Check',
+        nl: 'Reference Check',
+        fr: 'Reference Check',
+        it: 'Reference Check',
+        es: 'Reference Check',
+        pl: 'Reference Check',
+        uk: 'Reference Check',
+        'zh-cn': 'Reference Check',
     });
 });
 

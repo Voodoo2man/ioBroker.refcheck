@@ -54,6 +54,9 @@ button {
     gap: 16px;
     margin-bottom: 24px;
 }
+.instance-picker {
+    margin-left: auto;
+}
 .top-status {
     display: flex;
     flex-wrap: wrap;
