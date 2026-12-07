@@ -81,6 +81,7 @@ Dependabot npm updates wait at least seven days before normal version-update PRs
 ## Changelog
 ### **WORK IN PROGRESS**
 
+- (@Voodoo2man) Resolve Windows backup tools from the operating system’s system directory without reading process environment variables.
 - (@Voodoo2man) Aligned Dependabot, Node.js 22 typings, and editor schemas with the repository checker; archived the oldest changelog entry.
 
 ### 0.0.5 (2026-12-06)

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { constants as fsConstants, renameSync } from 'node:fs';
+import { constants as fsConstants, realpathSync, renameSync } from 'node:fs';
 import { chmod, link, lstat, mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
@@ -66,12 +66,24 @@ function windowsBackupFailure(
     return failure;
 }
 
-function windowsToolPath(name: string, operation: WindowsBackupOperation): string {
-    const systemRoot = process.env.SystemRoot;
-    if (!systemRoot) {
+let windowsSystemDirectory: string | undefined;
+
+function windowsToolPath(name: 'whoami.exe' | 'icacls.exe', operation: WindowsBackupOperation): string {
+    if (!windowsSystemDirectory) {
+        try {
+            // Resolve the operating system's own namespace, not a process variable or PATH.
+            const directory = realpathSync.native('\\\\?\\GLOBALROOT\\SystemRoot\\System32');
+            if (/^[A-Za-z]:\\/u.test(directory)) {
+                windowsSystemDirectory = directory;
+            }
+        } catch {
+            // Refuse to continue if Windows cannot resolve the trusted system directory.
+        }
+    }
+    if (!windowsSystemDirectory) {
         throw windowsBackupFailure(operation, 'initialization', undefined, 1, '-1');
     }
-    return join(systemRoot, 'System32', name);
+    return join(windowsSystemDirectory, name);
 }
 
 function runWindowsTool(
