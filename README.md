@@ -79,7 +79,7 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 Dependabot npm updates wait at least seven days before normal version-update PRs are opened. Major Node type updates are blocked. To opt in to an automated merge after review, approve the exact commit, apply the `dependabot-automerge` label, and run or rerun **Test and Release**. The workflow only merges successful npm Dependabot PRs targeting `main` that change only the manifest or lockfile. Actions updates always require a manual merge.
 
 ## Changelog
-### **WORK IN PROGRESS**
+### 0.0.6 (2026-12-07)
 
 - (@Voodoo2man) Resolve Windows backup tools from the operating system’s system directory without reading process environment variables.
 - (@Voodoo2man) Aligned Dependabot, Node.js 22 typings, and editor schemas with the repository checker; archived the oldest changelog entry.

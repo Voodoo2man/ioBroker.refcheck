@@ -1,7 +1,7 @@
 {
     "common": {
         "name": "refcheck",
-        "version": "0.0.5",
+        "version": "0.0.6",
         "titleLang": {
             "en": "Refcheck",
             "de": "Refcheck",
@@ -90,6 +90,19 @@
         "nogit": true,
         "messagebox": true,
         "news": {
+            "0.0.6": {
+                "en": "Resolve Windows backup tools from the operating system’s system directory without reading process environment variables.\nAligned Dependabot, Node.js 22 typings, and editor schemas with the repository checker; archived the oldest changelog entry.",
+                "de": "Refcheck findet die Windows-Backup-Programme direkt im Systemverzeichnis, ohne Umgebungsvariablen zu lesen.\nDependabot, Node.js-22-Typdefinitionen und VS-Code-Schemas an die RepoChecker-Vorgaben angepasst. Der älteste Changelog-Eintrag wurde archiviert.",
+                "ru": "Refcheck находит системные инструменты резервного копирования Windows без чтения переменных окружения.\nНастройки Dependabot, типы Node.js 22 и схемы VS Code приведены в соответствие с требованиями RepoChecker. Самая старая запись журнала изменений перенесена в архив.",
+                "pt": "O Refcheck localiza as ferramentas de cópia de segurança do Windows diretamente no diretório do sistema, sem ler variáveis de ambiente.\nA configuração do Dependabot, os tipos do Node.js 22 e os esquemas do VS Code seguem as regras do RepoChecker. A entrada mais antiga do histórico de alterações foi arquivada.",
+                "nl": "Refcheck vindt Windows-back-uptools rechtstreeks in de systeemmap, zonder omgevingsvariabelen te lezen.\nDe Dependabot-instellingen, Node.js 22-typen en VS Code-schema’s volgen de RepoChecker-regels. De oudste changelogvermelding is gearchiveerd.",
+                "fr": "Refcheck localise les outils de sauvegarde Windows directement dans le répertoire système, sans lire les variables d’environnement.\nLa configuration de Dependabot, les types Node.js 22 et les schémas VS Code respectent les règles du RepoChecker. La plus ancienne entrée du journal des modifications a été archivée.",
+                "it": "Refcheck individua gli strumenti di backup di Windows direttamente nella directory di sistema, senza leggere le variabili d’ambiente.\nConfigurazione di Dependabot, tipi di Node.js 22 e schemi di VS Code allineati alle regole di RepoChecker. La voce più vecchia del changelog è stata archiviata.",
+                "es": "Refcheck localiza las herramientas de copia de seguridad de Windows directamente en el directorio del sistema, sin leer variables de entorno.\nLa configuración de Dependabot, los tipos de Node.js 22 y los esquemas de VS Code se ajustan a las reglas de RepoChecker. Se archivó la entrada más antigua del registro de cambios.",
+                "pl": "Refcheck znajduje narzędzia do tworzenia kopii zapasowych systemu Windows bezpośrednio w katalogu systemowym, bez odczytywania zmiennych środowiskowych.\nKonfigurację Dependabota, typy Node.js 22 i schematy VS Code dostosowano do reguł RepoCheckera. Najstarszy wpis dziennika zmian przeniesiono do archiwum.",
+                "uk": "Refcheck знаходить засоби резервного копіювання Windows безпосередньо в системному каталозі, не читаючи змінні середовища.\nНалаштування Dependabot, типи Node.js 22 і схеми VS Code узгоджено з вимогами RepoChecker. Найстаріший запис журналу змін перенесено до архіву.",
+                "zh-cn": "Refcheck 直接在 Windows 系统目录中查找备份工具，无需读取环境变量。\nDependabot 配置、Node.js 22 类型定义和 VS Code 架构已按 RepoChecker 的要求调整；最早的更新日志条目已归档。"
+            },
             "0.0.5": {
                 "en": "Renamed the Admin tab to Refcheck – Reference Check.\nRemoved nine unused dashboard translation keys in all supported languages.\nAdded Dependabot for npm and GitHub Actions, and JSON schema validation in VS Code.",
                 "de": "Der Admin-Tab heißt jetzt „Refcheck – Reference Check“.\nNeun ungenutzte Dashboard-Übersetzungsschlüssel wurden in allen unterstützten Sprachen entfernt.\nDependabot für npm und GitHub Actions sowie die JSON-Schema-Prüfung in VS Code ergänzt.",
