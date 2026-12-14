@@ -22,7 +22,7 @@ The dedicated Admin tab provides cross-adapter searches, dependency graphs, and 
 
 - **Custom data points** checks `alias.0.*`, `0_userdata.0.*`, and State objects marked with an ioBroker Admin manual-creation description. The description identifies candidates but does not prove their origin or use. Refcheck searches exact IDs in stored object configuration, including enum members, and in supported script sources. A match means the ID appears in stored data; it does not prove that automation uses it at runtime. Plain-text matches can include comments or string literals. **No reference found** does not prove a data point is unused; **Unclear** marks a candidate whose reference could not be verified.
 - **Reference search** finds incoming references to an exact object ID across stored configuration and supported sources. You can browse for an object or enter its ID. The **Dependency explorer** shows known incoming references; it is not a complete runtime dependency graph.
-- **History** compares saved scans. Refcheck reports a finding as new or resolved only when both scans have complete, comparable coverage; otherwise the change is not verifiable.
+- **History** compares saved scans. Each new history entry retains compact per-source coverage reasons and intentional exclusions; older entries may not contain reasons. Refcheck reports a finding as new or resolved only when both scans have complete, comparable coverage; otherwise the change is not verifiable.
 
 ### Scan settings
 
@@ -33,6 +33,8 @@ Scan settings do not restrict **Reference search**, **Custom data points**, or d
 ## Coverage and findings
 
 Built-in sources include JavaScript, TypeScript, Blockly, vis-2, text2command, Matter, iot, Yahka, Alexa2, ECharts, aliases, scenes, scheduler, eventlist, iQontrol, and Aura. Refcheck checks stored configuration, not runtime behavior; scripts are never executed. JavaScript source processing is capped at 100,000 script objects; larger lists are reported as partial. The supported controller object-query APIs have no per-query row limit, so this cap may not prevent the database client from materializing all matching rows. Some dynamic IDs and source formats cannot be verified completely, and Aura is always partial because PIN-protected content is not readable. The dashboard reports incomplete or limited coverage; see the [source matrix](doc/en/sources.md) for support and limitations by source. A missing match is not proof that an object is unused.
+
+Supported adapters that are not installed are listed separately in the scan coverage. They do not make a **Reference issues** scan partial; exclusions and failures still affect overall coverage. After a partial reference-issues scan, the ioBroker log reports deliberate exclusions at info level and warns about other incomplete sources and common causes; check the dashboard's scan coverage for further details. The warning limits the number of entries and avoids logging configuration values. Failed scans log whether a source failed, the scan timed out, or the report could not be saved; recognized filesystem error codes can help diagnose storage permissions or capacity. Error messages and configuration values are not included in these failure logs.
 
 | Finding         | Meaning                                                                                                     |
 | --------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -79,6 +81,11 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 Dependabot npm updates wait at least seven days before normal version-update PRs are opened. Major Node type updates are blocked. To opt in to an automated merge after review, approve the exact commit, apply the `dependabot-automerge` label, and run or rerun **Test and Release**. The workflow only merges successful npm Dependabot PRs targeting `main` that change only the manifest or lockfile. Actions updates always require a manual merge.
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- (Voodoo2man) Fixed scan coverage so uninstalled adapters no longer made reference issue scans appear partial, recorded partial coverage reasons and intentional exclusions in scan history, and improved scan failure diagnostics.
+
 ### 0.0.6 (2026-12-07)
 
 - (@Voodoo2man) Resolve Windows backup tools from the operating system’s system directory without reading process environment variables.

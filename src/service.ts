@@ -8,9 +8,10 @@ import {
     type AliasTargetDirection,
 } from './alias-deletion';
 import { EnumMemberChangedError } from './enum-members';
+import { historyDiagnosticCategory, historyDiagnosticLimit } from './history-diagnostics';
 import { findCustomDataPointCandidates, findObjectReferences } from './object-references';
 import type { Candidate, Coverage, Finding, Report, ScanContext, Source } from './model';
-import { scan } from './scan';
+import { partialCoverageMessages, scan } from './scan';
 import { defaultScanScope, validScanScope } from './scan-scope';
 import {
     historyFindingLimit,
@@ -480,7 +481,17 @@ function summarize(report: Report, previous: Report | undefined): HistoryItem {
     }
     return {
         ...header,
-        sources: sources.map(({ diagnostics: _diagnostics, ...source }) => source),
+        sources: sources.map(({ diagnostics, ...source }) => ({
+            ...source,
+            historyReasons: diagnostics.length
+                ? [...new Set(diagnostics.map(({ code }) => historyDiagnosticCategory(code)))].slice(
+                      0,
+                      historyDiagnosticLimit,
+                  )
+                : ['partial', 'error', 'skipped'].includes(source.coverage)
+                  ? ['incomplete']
+                  : [],
+        })),
         count: issues.length,
         findingSummaries: issues.slice(0, historyFindingLimit).map(finding => ({
             key: finding.key,
@@ -518,7 +529,18 @@ export class ScanService {
         private readonly updateAliasTarget?: AliasTargetUpdater,
         private readonly removeEnumMember?: EnumMemberRemover,
         private readonly aliasDeletionAccess?: AliasDeletionAccess,
+        private readonly warn?: (message: string) => void,
+        private readonly info?: (message: string) => void,
+        private readonly error?: (message: string) => void,
     ) {}
+
+    private logScanError(message: string): void {
+        try {
+            this.error?.(message);
+        } catch {
+            // Logging must not interrupt scan cleanup or status updates.
+        }
+    }
 
     status(): object {
         const report = this.storage.current.report;
@@ -1289,6 +1311,7 @@ export class ScanService {
     private async run(job: Job, waitForUsage?: Promise<unknown>): Promise<void> {
         const { signal } = job.abort;
         let clearTimer: (() => void) | undefined;
+        let saving = false;
         try {
             const ctx = this.context(signal);
             clearTimer = ctx.timeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
@@ -1321,9 +1344,24 @@ export class ScanService {
             signal.throwIfAborted();
             if (result.coverage === 'error') {
                 this.lastError = 'source-failure';
+                const failedSources = result.sources
+                    .filter(source => source.coverage === 'error')
+                    .slice(0, 10)
+                    .map(source => {
+                        const id = /^[a-z0-9_-]{1,64}$/i.test(source.sourceId) ? source.sourceId : 'unknown-source';
+                        const reasons = source.diagnostics
+                            .map(({ code }) => code)
+                            .slice(0, 3)
+                            .join(', ');
+                        return reasons ? `${id} (${reasons})` : id;
+                    });
+                this.logScanError(
+                    `Reference scan failed because no source could be checked${failedSources.length ? `: ${failedSources.join('; ')}` : ''}. The previous report was retained.`,
+                );
                 return;
             }
             const report = { ...result, id: job.scanId, startedAt: job.startedAt };
+            saving = true;
             await this.storage.update(
                 current => ({
                     ...current,
@@ -1332,9 +1370,48 @@ export class ScanService {
                 }),
                 job.abort.signal,
             );
-        } catch {
+            saving = false;
+            const messages = partialCoverageMessages(report);
+            if (messages.warning) {
+                this.warn?.(messages.warning);
+            }
+            if (messages.info) {
+                this.info?.(messages.info);
+            }
+        } catch (error) {
             if (!this.closing) {
                 this.lastError = job.abort.signal.aborted ? 'scan-timeout' : 'scan-failed';
+                if (job.abort.signal.aborted) {
+                    this.logScanError('Reference scan timed out; the previous report was retained.');
+                } else if (saving) {
+                    let code = '';
+                    try {
+                        const value = (error as NodeJS.ErrnoException | null)?.code;
+                        if (
+                            typeof value === 'string' &&
+                            [
+                                'EACCES',
+                                'EPERM',
+                                'ENOSPC',
+                                'EROFS',
+                                'EDQUOT',
+                                'EMFILE',
+                                'ENFILE',
+                                'ENOENT',
+                                'EIO',
+                            ].includes(value)
+                        ) {
+                            code = ` (${value})`;
+                        }
+                    } catch {
+                        // Error objects can contain untrusted properties.
+                    }
+                    this.logScanError(
+                        `Reference scan result could not be saved${code}; check the instance data directory. The previous report was retained.`,
+                    );
+                } else {
+                    this.logScanError('Reference scan failed unexpectedly; the previous report was retained.');
+                }
             }
         } finally {
             clearTimer?.();

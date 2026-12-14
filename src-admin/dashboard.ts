@@ -1,3 +1,4 @@
+import { validHistoryReasons } from '../src/history-diagnostics';
 import { AdminConnection, isPermissionError } from '@iobroker/socket-client';
 import { REFERENCE_SOURCE_IDS } from './reference-search-filters';
 import { branchExcluded, hasMixedBranchState, setBranchExcluded, setBranchState } from './scan-scope-selection';
@@ -301,6 +302,25 @@ const TEXT: Record<string, Record<string, string>> = {
         referenceSearchZoomFit: 'Fit width',
         referenceSuggestionsLimited: 'Showing at most 20 object ID suggestions.',
         referenceSearchTargetMissing: 'This object ID does not currently resolve to an object.',
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         historyCompare: 'Compare scans',
         historyCompareFrom: 'Earlier scan',
         historyCompareTo: 'Later scan',
@@ -597,6 +617,25 @@ const TEXT: Record<string, Record<string, string>> = {
         referenceSearchZoomFit: 'Breite einpassen',
         referenceSuggestionsLimited: 'Es werden höchstens 20 Objekt-ID-Vorschläge angezeigt.',
         referenceSearchTargetMissing: 'Unter dieser Objekt-ID ist derzeit kein Objekt vorhanden.',
+        historySources: 'Abdeckung nach Quelle',
+        historyOldReasons: 'Für diesen Scan wurden keine Gründe gespeichert.',
+        historyNoReasons: 'Für diese Quelle wurde kein Grund gemeldet.',
+        historyReasoninstanceExcluded: 'Instanz in den Scan-Einstellungen ausgeschlossen',
+        historyReasonscriptsExcluded: 'Skripte in den Scan-Einstellungen ausgeschlossen',
+        historyReasonauraProtected: 'PIN-geschützte Aura-Inhalte können nicht geprüft werden',
+        historyReasonscriptParse: 'Skript konnte nicht analysiert werden; Syntax prüfen',
+        historyReasonscriptSize: 'Skript überschreitet die Größenbegrenzung',
+        historyReasonscriptCount: 'Skriptanzahl überschreitet die Scanbegrenzung',
+        historyReasonprotectedScript: 'Geschütztes Skript kann nicht geprüft werden',
+        historyReasonlistFailed: 'Instanzen oder Quellobjekte konnten nicht aufgelistet werden',
+        historyReasonreadFailed: 'Quelldaten konnten nicht gelesen werden',
+        historyReasonlimit: 'Eine Scanbegrenzung wurde erreicht',
+        historyReasoninterrupted: 'Scan wurde unterbrochen',
+        historyReasonfailed: 'Prüfung der Quelle fehlgeschlagen',
+        historyReasonincomplete: 'Quelldaten konnten nicht vollständig geprüft werden',
+        historyReasondynamic: 'Dynamische Referenzen können nicht vollständig geprüft werden',
+        historyReasoninvalid: 'Quellkonfiguration enthält ungültige oder nicht unterstützte Daten',
+        historyReasonother: 'Sonstige Einschränkung der Quelle',
         historyCompare: 'Scans vergleichen',
         historyCompareFrom: 'Früherer Scan',
         historyCompareTo: 'Späterer Scan',
@@ -875,6 +914,25 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Unbekannt',
     },
     ru: {
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         scanSettings: 'Настройки сканирования',
         scanSettingsHelp:
             'Исключите экземпляры и папки или скрипты JavaScript из поиска проблем. Другие проверки не изменятся.',
@@ -1175,6 +1233,25 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Неизвестно',
     },
     pt: {
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         scanSettings: 'Configurações de análise',
         scanSettingsHelp:
             'Exclua instâncias e pastas ou scripts JavaScript da análise de problemas. Outras verificações não são afetadas.',
@@ -1482,6 +1559,25 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Desconhecido',
     },
     nl: {
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         scanSettings: 'Scaninstellingen',
         scanSettingsHelp:
             'Sluit instanties en JavaScript-mappen of scripts uit van de probleemanalyse. Andere controles blijven ongewijzigd.',
@@ -1789,6 +1885,25 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Onbekend',
     },
     fr: {
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         scanSettings: 'Paramètres du scan',
         scanSettingsHelp:
             'Exclure des instances et des dossiers ou scripts JavaScript du scan des problèmes. Les autres contrôles ne sont pas modifiés.',
@@ -2096,6 +2211,25 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Inconnu',
     },
     it: {
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         scanSettings: 'Impostazioni scansione',
         scanSettingsHelp:
             'Escludi istanze e cartelle o script JavaScript dalla ricerca dei problemi. Gli altri controlli non cambiano.',
@@ -2400,6 +2534,25 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Sconosciuto',
     },
     es: {
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         scanSettings: 'Ajustes de escaneo',
         scanSettingsHelp:
             'Excluya instancias y carpetas o scripts JavaScript del análisis de problemas. Las demás comprobaciones no cambian.',
@@ -2710,6 +2863,25 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Desconocido',
     },
     pl: {
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         scanSettings: 'Ustawienia skanowania',
         scanSettingsHelp:
             'Wyklucz instancje oraz foldery lub skrypty JavaScript ze skanowania problemów. Pozostałe kontrole pozostają bez zmian.',
@@ -3011,6 +3183,25 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Nieznany',
     },
     uk: {
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         scanSettings: 'Налаштування сканування',
         scanSettingsHelp:
             'Виключіть екземпляри та папки або скрипти JavaScript з пошуку проблем. Інші перевірки не зміняться.',
@@ -3309,6 +3500,25 @@ const TEXT: Record<string, Record<string, string>> = {
         unknown: 'Невідомо',
     },
     'zh-cn': {
+        historySources: 'Source coverage',
+        historyOldReasons: 'Reasons were not saved for this scan.',
+        historyNoReasons: 'No reason was reported for this source.',
+        historyReasoninstanceExcluded: 'Instance excluded in scan settings',
+        historyReasonscriptsExcluded: 'Scripts excluded in scan settings',
+        historyReasonauraProtected: 'PIN-protected Aura content cannot be scanned',
+        historyReasonscriptParse: 'Script could not be parsed; check its syntax',
+        historyReasonscriptSize: 'Script exceeds the size limit',
+        historyReasonscriptCount: 'Script count exceeds the scan limit',
+        historyReasonprotectedScript: 'Protected script cannot be scanned',
+        historyReasonlistFailed: 'Could not list instances or source objects',
+        historyReasonreadFailed: 'Could not read source data',
+        historyReasonlimit: 'A scan limit was reached',
+        historyReasoninterrupted: 'Scan was interrupted',
+        historyReasonfailed: 'Source scan failed',
+        historyReasonincomplete: 'Source data could not be scanned completely',
+        historyReasondynamic: 'Dynamic references cannot be verified completely',
+        historyReasoninvalid: 'Source configuration contains unsupported or invalid data',
+        historyReasonother: 'Other source limitation',
         scanSettings: '扫描设置',
         scanSettingsHelp: '从引用问题扫描中排除实例及 JavaScript 文件夹或脚本。其他检查不受影响。',
         excludeInstance: '排除实例',
@@ -3712,7 +3922,7 @@ let historyRows: {
     startedAt: number;
     finishedAt: number;
     coverage: Coverage;
-    sources: SourceReport[];
+    sources: (Omit<SourceReport, 'diagnostics'> & { historyReasons?: string[] })[];
     count: number;
     newCount?: number;
     resolvedCount?: number;
@@ -5466,7 +5676,21 @@ function renderHistory(): string {
                 ? esc(t('incomparable'))
                 : `${report.newCount} ${esc(t('new'))} · ${report.resolvedCount} ${esc(t('resolved'))}`;
         const seconds = ((report.finishedAt - report.startedAt) / 1000).toFixed(1);
-        return `<div class="history-row"><div><strong>${esc(date(report.finishedAt))}</strong><div class="muted">${report.count} ${esc(t('found'))} · ${delta} · ${esc(seconds)}${esc(t('durationSeconds'))}</div></div><div>${coverageBadge(report.coverage)}</div></div>`;
+        const sources = report.sources
+            .map(source => {
+                const reasons = !validHistoryReasons(source.historyReasons)
+                    ? source.coverage === 'partial' || source.coverage === 'error' || source.coverage === 'skipped'
+                        ? esc(t('historyOldReasons'))
+                        : ''
+                    : source.historyReasons.length
+                      ? source.historyReasons.map(reason => esc(t(`historyReason${reason}`))).join('; ')
+                      : source.coverage === 'partial' || source.coverage === 'error' || source.coverage === 'skipped'
+                        ? esc(t('historyNoReasons'))
+                        : '';
+                return `<li>${esc(source.sourceId)} · ${esc(source.instanceId)} · ${esc(t(coverageKey(source.coverage)))}${reasons ? ` — ${reasons}` : ''}</li>`;
+            })
+            .join('');
+        return `<div class="history-row"><div><strong>${esc(date(report.finishedAt))}</strong><div class="muted">${report.count} ${esc(t('found'))} · ${delta} · ${esc(seconds)}${esc(t('durationSeconds'))}</div><details><summary>${esc(t('historySources'))}</summary><ul>${sources}</ul></details></div><div>${coverageBadge(report.coverage)}</div></div>`;
     });
     const options = (selectedId: string): string =>
         historyRows

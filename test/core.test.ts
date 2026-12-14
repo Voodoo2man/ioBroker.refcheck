@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Candidate, Report, ScanContext, Source } from '../src/model';
-import { scan } from '../src/scan';
+import { partialCoverageMessages, scan } from '../src/scan';
 
 function context(objects: Record<string, { type: string } | null>, overrides: Partial<ScanContext> = {}): ScanContext {
     return {
@@ -31,7 +31,11 @@ function candidate(targetId: string, extra: Partial<Candidate> = {}): Candidate 
 }
 
 function source(
-    extractions: Array<{ instanceId: string; coverage: 'complete' | 'partial' | 'error'; candidates: Candidate[] }>,
+    extractions: Array<{
+        instanceId: string;
+        coverage: 'complete' | 'partial' | 'skipped' | 'error';
+        candidates: Candidate[];
+    }>,
 ): Source {
     return {
         id: 'fixture',
@@ -399,6 +403,128 @@ void test('reports aggregate partial when one source fails but another is usable
     assert.equal(report.findings[0].outcome, 'missing');
     const onlyFailure = await scan(context({}), [broken]);
     assert.equal(onlyFailure.coverage, 'error');
+});
+
+void test('does not count uninstalled adapters as incomplete scan coverage', async t => {
+    const absent = { ...source([]), id: 'absent' };
+    const cases = [
+        [[], 'not-installed'],
+        [['complete'], 'complete'],
+        [['partial'], 'partial'],
+        [['skipped'], 'skipped'],
+        [['complete', 'skipped'], 'partial'],
+        [['error'], 'error'],
+    ] as const;
+
+    for (const [coverages, expected] of cases) {
+        await t.test(`not-installed + ${coverages.join(' + ') || 'no other sources'}`, async () => {
+            const extractions = coverages.map((coverage, index) => ({
+                instanceId: `fixture.${index}`,
+                coverage,
+                candidates: [],
+            }));
+            const report = await scan(context({}), extractions.length ? [absent, source(extractions)] : [absent]);
+
+            assert.equal(report.coverage, expected);
+            assert.equal(report.sources.find(entry => entry.sourceId === 'absent')?.coverage, 'not-installed');
+        });
+    }
+});
+
+void test('formats bounded and safe partial coverage reasons', async () => {
+    const javascript: Source = {
+        id: 'javascript',
+        async *collect() {
+            yield {
+                instanceId: 'javascript.0',
+                coverage: 'partial',
+                candidates: [],
+                diagnostics: [
+                    {
+                        code: 'script-parse-error',
+                        location: { objectId: 'script.js.test', line: 12, label: 'secret value' },
+                    },
+                    { code: 'unexpected-code' },
+                    { code: 'secret\nvalue' },
+                    { code: 'omitted-code' },
+                ],
+            };
+        },
+    };
+    const report = await scan(context({}), [
+        javascript,
+        { ...source([]), id: 'absent' },
+        source([
+            { instanceId: 'fixture.0', coverage: 'error', candidates: [] },
+            { instanceId: 'fixture.1', coverage: 'skipped', candidates: [] },
+        ]),
+    ]);
+    const warning = partialCoverageMessages(report).warning!;
+    assert.match(warning, /javascript javascript\.0 \[partial\]/);
+    assert.match(warning, /Script could not be parsed.*script-parse-error.*script\.js\.test:12/);
+    assert.match(warning, /unexpected-code/);
+    assert.match(warning, /source-diagnostic/);
+    assert.match(warning, /fixture\.0 \[error\]: No diagnostic available/);
+    assert.match(warning, /fixture\.1 \[skipped\]: No diagnostic available/);
+    assert.match(warning, /additional diagnostics omitted/);
+    assert.doesNotMatch(warning, /secret|omitted-code|absent/);
+    assert.equal(
+        partialCoverageMessages(
+            await scan(context({}), [
+                source([{ instanceId: 'fixture.0', coverage: 'complete', candidates: [] }]),
+                { ...source([]), id: 'absent' },
+            ]),
+        ).warning,
+        undefined,
+    );
+    assert.equal(
+        partialCoverageMessages(await scan(context({}), [{ ...source([]), id: 'absent' }])).warning,
+        undefined,
+    );
+    const many = await scan(context({}), [
+        source(
+            Array.from({ length: 12 }, (_, index) => ({
+                instanceId: `fixture.${index}`,
+                coverage: 'partial' as const,
+                candidates: [],
+            })),
+        ),
+    ]);
+    assert.match(partialCoverageMessages(many).warning!, /2 additional source entries omitted/);
+    const reasons = {
+        ...report,
+        sources: [
+            {
+                sourceId: 'aura',
+                instanceId: 'aura.0',
+                coverage: 'partial' as const,
+                checked: 0,
+                diagnostics: [
+                    { code: 'instance-excluded' },
+                    { code: 'scripts-excluded' },
+                    { code: 'aura-pin-vault-not-scanned' },
+                ],
+            },
+        ],
+    };
+    const messages = partialCoverageMessages(reasons);
+    assert.match(messages.info!, /Instance excluded.*Scripts excluded/);
+    assert.match(messages.warning!, /PIN-protected Aura content/);
+    assert.doesNotMatch(messages.warning!, /excluded/);
+    const error = { ...reasons, sources: [{ ...reasons.sources[0], coverage: 'error' as const }] };
+    assert.equal(partialCoverageMessages(error).info, undefined);
+    assert.match(partialCoverageMessages(error).warning!, /instance-excluded/);
+    assert.match(partialCoverageMessages({ ...reasons, sources: [] }).warning!, /No diagnostic available/);
+
+    const missingDiagnostic = await scan(
+        context({}),
+        [{ ...source([{ instanceId: 'javascript.0', coverage: 'partial', candidates: [] }]), id: 'javascript' }],
+        undefined,
+        undefined,
+        { scope: { excludedInstances: [], excludedScripts: { 'javascript.0': ['script.js.test'] } } },
+    );
+    assert.match(partialCoverageMessages(missingDiagnostic).info!, /scripts-excluded/);
+    assert.match(partialCoverageMessages(missingDiagnostic).warning!, /source-coverage-incomplete/);
 });
 
 void test('bounds source candidates and object lookups with visible partial coverage', async () => {

@@ -10,6 +10,7 @@ import { scenesSource } from '../src/sources/scenes';
 import { scan } from '../src/scan';
 import { platformContext } from '../src/scan-context';
 import { EnumMemberChangedError, removeEnumMemberSafely } from '../src/enum-members';
+import { validHistoryReasons } from '../src/history-diagnostics';
 import { counts, RequestError, ScanService } from '../src/service';
 import { Storage, type HistoryItem, type Snapshot } from '../src/storage';
 
@@ -1166,6 +1167,61 @@ void test('persists ignore decisions and reports across restart without profile 
         total: 0,
     });
     await restarted.stop();
+});
+
+void test('logs exclusions and other partial reasons at appropriate levels after saving', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-scan-log-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    let diagnostics = [{ code: 'scripts-excluded' }];
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield {
+                instanceId: 'fixture.0',
+                coverage: diagnostics.length ? 'partial' : 'complete',
+                candidates: [],
+                diagnostics,
+            };
+        },
+    };
+    const store = new Storage(directory);
+    const warnings: string[] = [];
+    const infos: string[] = [];
+    const service = new ScanService(
+        store,
+        [source],
+        context,
+        async () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        message => {
+            assert.equal(store.current.report?.coverage, 'partial');
+            warnings.push(message);
+        },
+        message => {
+            assert.equal(store.current.report?.coverage, 'partial');
+            infos.push(message);
+        },
+    );
+    service.start();
+    await complete(service);
+    assert.equal(warnings.length, 0);
+    assert.match(infos[0], /fixture\.0.*scripts-excluded/);
+    diagnostics = [{ code: 'scripts-excluded' }, { code: 'source-read-failed' }];
+    service.start();
+    await complete(service);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /source-read-failed/);
+    assert.doesNotMatch(warnings[0], /scripts-excluded/);
+    assert.equal(infos.length, 2);
+    diagnostics = [];
+    service.start();
+    await complete(service);
+    assert.equal(store.current.report?.coverage, 'complete');
+    assert.equal(warnings.length, 1);
+    assert.equal(infos.length, 2);
+    await service.stop();
 });
 
 void test('on-demand target usage includes built-in sources without persisting scan data', async t => {
@@ -2990,6 +3046,108 @@ void test('a failed or stopped run does not replace a valid saved report', { tim
     assert.equal(store.current.history.length, 1);
 });
 
+void test('logs scan failures safely and preserves the previous report', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-failure-log-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const store = new Storage(directory);
+    let mode: 'ok' | 'source' | 'wait' = 'ok';
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            if (mode === 'source') {
+                throw new Error('secret source credentials');
+            }
+            if (mode === 'wait') {
+                await new Promise<void>(() => undefined);
+            }
+            yield { instanceId: 'fixture.0', coverage: 'complete', candidates: [], diagnostics: [] };
+        },
+    };
+    const errors: string[] = [];
+    let timeout = false;
+    const service = new ScanService(
+        store,
+        [source],
+        signal => ({
+            ...context(signal),
+            timeout(callback, milliseconds) {
+                const timer = setTimeout(callback, timeout ? 5 : milliseconds);
+                return () => clearTimeout(timer);
+            },
+        }),
+        async () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        message => errors.push(message),
+    );
+    const baseline = service.start();
+    await complete(service);
+    mode = 'source';
+    service.start();
+    await complete(service);
+    const sourceError = errors.pop()!;
+    assert.match(sourceError, /fixture \(source-error\)/i);
+    assert.doesNotMatch(sourceError, /secret|credentials/i);
+    assert.equal((service.status() as { lastError: string }).lastError, 'source-failure');
+    mode = 'wait';
+    timeout = true;
+    service.start();
+    await complete(service);
+    assert.match(errors.pop()!, /timed out/i);
+    assert.equal((service.status() as { lastError: string }).lastError, 'scan-timeout');
+    mode = 'ok';
+    timeout = false;
+    store.update = async () => {
+        throw Object.assign(new Error('secret path and token'), { code: 'ENOSPC' });
+    };
+    service.start();
+    await complete(service);
+    const message = errors.pop()!;
+    assert.match(message, /saved.*ENOSPC/i);
+    assert.doesNotMatch(message, /secret|token/i);
+    assert.equal((service.status() as { lastError: string }).lastError, 'scan-failed');
+    assert.equal(store.current.report?.id, baseline.scanId);
+    store.update = async () => {
+        throw Object.assign(new Error('secret'), { code: 'secret-code' });
+    };
+    service.start();
+    await complete(service);
+    assert.doesNotMatch(errors.pop()!, /secret/);
+    mode = 'wait';
+    service.start();
+    await wait(5);
+    await service.stop();
+    assert.deepEqual(errors, []);
+
+    let generalMessage = '';
+    const general = new ScanService(
+        store,
+        [source],
+        () => {
+            throw new Error('secret');
+        },
+        async () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        message => {
+            generalMessage = message;
+            throw new Error('logger failed');
+        },
+    );
+    general.start();
+    await complete(general);
+    assert.match(generalMessage, /failed unexpectedly/);
+    assert.doesNotMatch(generalMessage, /secret/);
+    assert.equal(general.state, 'error');
+    await general.stop();
+});
+
 void test('global reference search returns exact and uncertain hits with stable cached pagination', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-global-search-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
@@ -3275,6 +3433,48 @@ void test('scan comparison orders reversed requests chronologically', async t =>
     assert.equal(result.counts.new, 1);
     assert.equal(result.counts.resolved, 1);
     await service.stop();
+});
+
+void test('history reasons reject malformed or unknown optional data', () => {
+    assert.equal(validHistoryReasons(undefined), false);
+    assert.equal(validHistoryReasons(null), false);
+    assert.equal(validHistoryReasons('scriptsExcluded'), false);
+    assert.equal(validHistoryReasons(['secret']), false);
+    assert.equal(validHistoryReasons(Array(17).fill('other')), false);
+    assert.equal(validHistoryReasons(['scriptsExcluded', 'scriptParse']), true);
+});
+
+void test('scan history persists bounded safe reasons without source details', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-history-reasons-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'partial',
+                candidates: [],
+                diagnostics: [
+                    { code: 'scripts-excluded', location: { label: 'secret-location' } },
+                    { code: 'script-parse-error', location: { objectId: 'secret-object' } },
+                    { code: 'secret-value' },
+                ],
+            };
+            yield { instanceId: 'fixture.1', coverage: 'partial', candidates: [], diagnostics: [] };
+        },
+    };
+    const storage = new Storage(directory);
+    const service = new ScanService(storage, [source], context, async () => undefined);
+    t.after(() => service.stop());
+    service.start();
+    await complete(service);
+    const restored = new Storage(directory);
+    await restored.load();
+    const item = restored.current.history[0];
+    assert.deepEqual(item.sources[0].historyReasons, ['scriptsExcluded', 'scriptParse', 'other']);
+    assert.deepEqual(item.sources[1].historyReasons, ['incomplete']);
+    assert.equal(item.sources[0].coverage, 'partial');
+    assert.doesNotMatch(JSON.stringify(item), /secret/);
 });
 
 void test('scan history comparison marks findings from changed coverage as not verifiable', async t => {

@@ -135,6 +135,9 @@ class Refcheck extends Adapter {
                     getObject: (id, user) => this.getForeignObjectAsync(id, { user }),
                     deleteObject: (id, user) => this.delForeignObjectAsync(id, { recursive: false, user }),
                 },
+                message => this.log.warn(message),
+                message => this.log.info(message),
+                message => this.log.error(message),
             );
             await this.subscribeStatesAsync('scan');
             await this.publish();

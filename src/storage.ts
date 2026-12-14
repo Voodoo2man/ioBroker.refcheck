@@ -323,7 +323,10 @@ function validateAliasDeletionBackup(value: unknown): Record<string, ioBroker.Ob
 }
 
 export interface HistoryItem extends Omit<Report, 'findings' | 'sources'> {
-    sources: Omit<SourceReport, 'diagnostics'>[];
+    sources: (Omit<SourceReport, 'diagnostics'> & {
+        diagnostics?: SourceReport['diagnostics'];
+        historyReasons?: string[];
+    })[];
     count: number;
     newCount?: number;
     resolvedCount?: number;
