@@ -342,6 +342,23 @@ export async function scan(
                     expected: normalizeExpected(candidate.expected),
                 }));
                 if (source.id === 'javascript' && !options.collectOnly) {
+                    // A whole-script failure does not invalidate identity matching in other scripts.
+                    // Instance-wide failures and truncated candidate streams still require a conservative match.
+                    const skippedScripts = new Set<string>();
+                    const onlyWholeScriptFailures =
+                        extraction.coverage === 'partial' &&
+                        candidates.length === extraction.candidates.length &&
+                        extraction.diagnostics.length > 0 &&
+                        extraction.diagnostics.every(({ code, location }) => {
+                            if (
+                                !location?.objectId ||
+                                !['protected-script', 'script-byte-limit', 'script-parse-error'].includes(code)
+                            ) {
+                                return false;
+                            }
+                            skippedScripts.add(location.objectId);
+                            return true;
+                        });
                     const groups = new Map<string, Candidate[]>();
                     for (const candidate of normalizedCandidates) {
                         const identity = javascriptIdentity(candidate);
@@ -350,8 +367,10 @@ export async function scan(
                         groups.set(identity, group);
                     }
                     for (const [identity, group] of groups) {
+                        const scriptId = group[0].location.objectId;
                         const identityComplete =
-                            completeness.get(scopeKey(source.id, extraction.instanceId)) === 'complete';
+                            completeness.get(scopeKey(source.id, extraction.instanceId)) === 'complete' ||
+                            (onlyWholeScriptFailures && !!scriptId && !skippedScripts.has(scriptId));
                         const active = previousJavascript.get(identity) ?? [];
                         const stale = staleJavascript.get(identity) ?? [];
                         const sameStaleContext =
