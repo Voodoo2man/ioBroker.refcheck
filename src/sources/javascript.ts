@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import ts from 'typescript';
 import type { Candidate, Diagnostic, Extraction, Source, SourceCollectionOptions, TargetType, Usage } from '../model';
 import { diagnostic, enabled, isRecord, makeCandidate, markInstanceInactive, type Obj } from './shared';
@@ -7,10 +8,13 @@ const MAX_SCRIPT_OBJECTS = 100_000;
 const MAX_SCRIPT_SOURCE_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_SCRIPT_SOURCE_BYTES = 8 * 1024 * 1024;
 const MAX_JAVASCRIPT_CANDIDATES = 80_000;
+const MAX_FALLBACK_LOOKUPS = 50_000;
+const FALLBACK_CONCURRENCY = 32;
 interface JavascriptBudget {
     parsedSourceBytes: number;
     candidateCount: number;
     candidateLimitReached: boolean;
+    fallbackLookups: number;
 }
 const stateRead = new Set([
     'getState',
@@ -297,20 +301,48 @@ function hasDirectBinding(scope: ts.Node, name: string): boolean {
         return false;
     });
 }
+const sourceBindings = new WeakMap<ts.SourceFile, Map<string, boolean>>();
 function isShadowed(name: string, node: ts.Node): boolean {
     for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
-        if (hasDirectBinding(current, name)) {
+        if (ts.isSourceFile(current)) {
+            let cache = sourceBindings.get(current);
+            if (!cache) {
+                cache = new Map();
+                sourceBindings.set(current, cache);
+            }
+            if (!cache.has(name)) {
+                cache.set(name, hasDirectBinding(current, name));
+            }
+            if (cache.get(name)) {
+                return true;
+            }
+        } else if (hasDirectBinding(current, name)) {
             return true;
         }
     }
     return false;
 }
-function resolvedId(id: string, api: string, instance: string): string {
-    if (foreignReferenceApis.has(api)) {
-        return id;
+function isAbsentCallback(callback: ts.Expression | undefined): boolean {
+    while (callback && ts.isParenthesizedExpression(callback)) {
+        callback = callback.expression;
     }
-    if (api === 'createState' || api === 'createStateAsync') {
-        return /^(?:javascript\.\d+\.|0_userdata\.0\.|alias\.0\.)/u.test(id) ? id : `${instance}.${id}`;
+    return (
+        !callback ||
+        callback.kind === ts.SyntaxKind.NullKeyword ||
+        ts.isVoidExpression(callback) ||
+        (ts.isIdentifier(callback) && callback.text === 'undefined' && !isShadowed('undefined', callback))
+    );
+}
+
+function resolvedId(id: string, api: string, instance: string): string {
+    if (
+        foreignReferenceApis.has(api) ||
+        api === 'existsState' ||
+        api === 'existsStateAsync' ||
+        api === 'getHistory' ||
+        api === 'getHistoryAsync'
+    ) {
+        return id;
     }
     if (id && !id.includes('.') && !objectRead.has(api) && !objectWrite.has(api)) {
         return `${instance}.${id}`;
@@ -341,11 +373,27 @@ function extractJavascript(
     referenceSearch: boolean,
     referenceSearchTargetId?: string,
     targetUsageIds: readonly string[] = [],
+    fallbackCandidates: Array<{
+        candidate: Candidate;
+        id: string;
+        state: boolean;
+        fallback: boolean;
+        creation?: string;
+    }> = [],
 ): Extraction {
     const candidates: Candidate[] = [];
     const diagnostics: Diagnostic[] = [];
     let coverage: Extraction['coverage'] = 'complete';
     let usageUncertain = false;
+    const dynamicHistoryScripts = new Set<string>();
+    const markDynamicHistory = (scriptId: string): void => {
+        if (!dynamicHistoryScripts.size) {
+            diagnostics.push({ ...diagnostic('javascript-history-dynamic'), affectedScriptIds: dynamicHistoryScripts });
+        }
+        dynamicHistoryScripts.add(scriptId);
+        coverage = 'partial';
+        usageUncertain = true;
+    };
     const listedTargets = new Set(targetUsageIds);
     if (targetUsageIds.some(id => !/^[\p{L}\p{N}_$-]+(?:\.[\p{L}\p{N}_$-]+)+$/u.test(id))) {
         coverage = 'partial';
@@ -490,22 +538,65 @@ function extractJavascript(
             addListedTargets();
             continue;
         }
-        const createdIds = new Set<string>();
-        const findCreated = (node: ts.Node): void => {
+        const identityContext =
+            !targetUsage && !referenceSearch
+                ? (() => {
+                      const hash = createHash('sha256');
+                      const contextTokens = new Map<number, ts.SyntaxKind>();
+                      const collectContextTokens = (node: ts.Node): void => {
+                          if (
+                              ts.isRegularExpressionLiteral(node) ||
+                              node.kind === ts.SyntaxKind.TemplateMiddle ||
+                              node.kind === ts.SyntaxKind.TemplateTail
+                          ) {
+                              contextTokens.set(node.getStart(sf), node.kind);
+                          }
+                          ts.forEachChild(node, collectContextTokens);
+                      };
+                      collectContextTokens(sf);
+                      const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, code);
+                      let token: ts.SyntaxKind;
+                      while ((token = scanner.scan()) !== ts.SyntaxKind.EndOfFileToken) {
+                          const contextToken = contextTokens.get(scanner.getTokenPos());
+                          if (contextToken === ts.SyntaxKind.RegularExpressionLiteral) {
+                              token = scanner.reScanSlashToken();
+                          } else if (
+                              contextToken === ts.SyntaxKind.TemplateMiddle ||
+                              contextToken === ts.SyntaxKind.TemplateTail
+                          ) {
+                              token = scanner.reScanTemplateToken(false);
+                          }
+                          const text = scanner.getTokenText();
+                          hash.update(`${token}:${text.length}:`).update(text);
+                      }
+                      return hash.digest('hex');
+                  })()
+                : undefined;
+        const guaranteedCreated = new Map<number, string>();
+        const createdBefore = new Map<ts.Statement, string>();
+        const createId = (id: string): string =>
+            /^(?:javascript\.\d+\.|0_userdata\.0\.|alias\.0\.)/u.test(id) ? id : `${instanceId}.${id}`;
+        for (const [index, statement] of sf.statements.entries()) {
+            if (!ts.isExpressionStatement(statement) || !ts.isAwaitExpression(statement.expression)) {
+                continue;
+            }
+            const call = statement.expression.expression;
             if (
-                ts.isCallExpression(node) &&
-                (methodName(node) === 'createState' || methodName(node) === 'createStateAsync') &&
-                isSandboxCall(node, methodName(node)!) &&
-                !isShadowed(methodName(node)!, node)
+                !ts.isCallExpression(call) ||
+                !isSandboxCall(call, 'createStateAsync') ||
+                isShadowed('createStateAsync', call)
             ) {
-                const id = node.arguments[0] && literal(node.arguments[0]);
-                if (id) {
-                    createdIds.add(resolvedId(id, methodName(node)!, instanceId));
+                continue;
+            }
+            const id = call.arguments[0] && literal(call.arguments[0]);
+            if (id && call.arguments.length === 1) {
+                guaranteedCreated.set(statement.end, createId(id));
+                const next = sf.statements[index + 1];
+                if (next) {
+                    createdBefore.set(next, createId(id));
                 }
             }
-            ts.forEachChild(node, findCreated);
-        };
-        findCreated(sf);
+        }
         const add = (
             id: string,
             node: ts.Node,
@@ -513,35 +604,66 @@ function extractJavascript(
             usage: Usage,
             kind: string,
             uncertain = false,
+            fallback?: 'state' | 'object',
         ): void => {
             if (budget.candidateLimitReached) {
                 return;
             }
             const targetId = resolvedId(id, kind, instanceId);
-            if (createdIds.has(targetId) || !reserveCandidate()) {
+            let creation: string | undefined;
+            const statement = createdBefore.size && node.parent ? ts.findAncestor(node, ts.isStatement) : undefined;
+            if (
+                !targetUsage &&
+                !referenceSearch &&
+                statement &&
+                ts.isExpressionStatement(statement) &&
+                statement.parent === sf
+            ) {
+                const expression = ts.isAwaitExpression(statement.expression)
+                    ? statement.expression.expression
+                    : statement.expression;
+                if (ts.isCallExpression(expression) && expression.arguments[0] === node) {
+                    const created = createdBefore.get(statement);
+                    if (created && (created === targetId || (fallback && created === `${instanceId}.${id}`))) {
+                        creation = created;
+                    }
+                }
+            }
+            if (!reserveCandidate()) {
                 return;
             }
             const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-            if (targetUsage) {
-                apiLiteralPositions.add(`${targetId}\u0000${line + 1}\u0000${character + 2}`);
+            if (targetUsage || (referenceSearch && fallback)) {
+                apiLiteralPositions.add(`${id}\u0000${line + 1}\u0000${character + 2}`);
             }
-            candidates.push(
-                makeCandidate(
-                    sourceId,
-                    instanceId,
-                    resolvedId(id, kind, instanceId),
-                    expected,
-                    usage,
-                    kind,
-                    {
-                        objectId: obj._id,
-                        line: line + 1,
-                        column: character + 1,
-                        label: isBlockly ? 'generated Blockly code' : undefined,
-                    },
-                    { inactive: !enabled(obj), uncertain },
-                ),
+            const candidate = makeCandidate(
+                sourceId,
+                instanceId,
+                targetId,
+                expected,
+                usage,
+                kind,
+                {
+                    objectId: obj._id,
+                    line: line + 1,
+                    column: character + 1,
+                    label: isBlockly ? 'generated Blockly code' : undefined,
+                },
+                { inactive: !enabled(obj), uncertain },
             );
+            if (identityContext) {
+                candidate.identityContext = identityContext;
+            }
+            candidates.push(candidate);
+            if (fallback || creation) {
+                fallbackCandidates.push({
+                    candidate,
+                    id,
+                    state: fallback === 'state',
+                    fallback: !!fallback,
+                    creation,
+                });
+            }
         };
         const addUnconfigured = (node: ts.Node, expected: readonly TargetType[], usage: Usage): void => {
             if (budget.candidateLimitReached || !reserveCandidate()) {
@@ -573,8 +695,28 @@ function extractJavascript(
             if (ts.isCallExpression(n)) {
                 const name = methodName(n);
                 if (name && isSandboxCall(n, name) && !isShadowed(name, n)) {
+                    if (name === 'createState' || name === 'createStateAsync') {
+                        const statement = ts.findAncestor(n, ts.isStatement);
+                        if (!statement || !guaranteedCreated.has(statement.end)) {
+                            addDiagnosticOnce('javascript-create-state-uncertain');
+                        }
+                    }
                     const args = [...n.arguments];
                     const locationExpr = args[0];
+                    const fallback =
+                        name === 'getState' && isAbsentCallback(args[1])
+                            ? 'state'
+                            : [
+                                    'setState',
+                                    'setStateAsync',
+                                    'setStateChanged',
+                                    'setStateChangedAsync',
+                                    'setStateDelayed',
+                                    'clearStateDelayed',
+                                    'getStateDelayed',
+                                ].includes(name)
+                              ? 'object'
+                              : undefined;
                     const isHistory = name === 'getHistory' || name === 'getHistoryAsync';
                     const isForeignSubscription = foreignStateSubscribe.has(name) || foreignObjectSubscribe.has(name);
                     const isSubscription =
@@ -614,11 +756,16 @@ function extractJavascript(
                     const expected: readonly TargetType[] = isObject ? ['object'] : ['state'];
 
                     if (isHistory) {
-                        if (!locationExpr) {
+                        const historyOptions =
+                            locationExpr && ts.isObjectLiteralExpression(locationExpr) ? locationExpr : args[1];
+                        if (!historyOptions) {
                             addUnconfigured(n, ['state'], 'read');
-                        } else if (ts.isObjectLiteralExpression(locationExpr)) {
-                            const result = getIds(locationExpr, referenceSearch);
+                        } else if (ts.isObjectLiteralExpression(historyOptions)) {
+                            const result = getIds(historyOptions, referenceSearch);
                             usageUncertain ||= result.hasDynamic;
+                            if (result.hasDynamic) {
+                                markDynamicHistory(obj._id);
+                            }
                             for (const item of result.ids) {
                                 add(item.id, item.node, ['state'], 'read', name);
                                 if (budget.candidateLimitReached) {
@@ -632,10 +779,10 @@ function extractJavascript(
                                 }
                             }
                             if (!result.ids.length && !result.unconfigured.length && !result.hasDynamic) {
-                                addUnconfigured(locationExpr, ['state'], 'read');
+                                addUnconfigured(historyOptions, ['state'], 'read');
                             }
-                        } else if (!isUnconfiguredId(locationExpr)) {
-                            usageUncertain = true;
+                        } else {
+                            markDynamicHistory(obj._id);
                         }
                     } else if (isReferenceCall) {
                         if (!locationExpr) {
@@ -648,7 +795,7 @@ function extractJavascript(
                         ) {
                             const id = literal(locationExpr);
                             if (id !== undefined && !/[*?]/.test(id) && (referenceSearch || !/[$()]/.test(id))) {
-                                add(id, locationExpr, expected, usage, name);
+                                add(id, locationExpr, expected, usage, name, false, fallback);
                             } else {
                                 usageUncertain = true;
                             }
@@ -659,7 +806,7 @@ function extractJavascript(
                             const result = getIds(locationExpr, referenceSearch);
                             usageUncertain ||= result.hasDynamic;
                             for (const item of result.ids) {
-                                add(item.id, item.node, expected, usage, name);
+                                add(item.id, item.node, expected, usage, name, false, fallback);
                                 if (budget.candidateLimitReached) {
                                     break;
                                 }
@@ -735,7 +882,12 @@ export const javascriptSource: Source = {
             }
             return;
         }
-        const budget: JavascriptBudget = { parsedSourceBytes: 0, candidateCount: 0, candidateLimitReached: false };
+        const budget: JavascriptBudget = {
+            parsedSourceBytes: 0,
+            candidateCount: 0,
+            candidateLimitReached: false,
+            fallbackLookups: 0,
+        };
         for (const instance of activeInstances) {
             if (ctx.signal.aborted) {
                 return;
@@ -758,25 +910,93 @@ export const javascriptSource: Source = {
                 );
             });
             try {
-                const extraction = markInstanceInactive(
-                    extractJavascript(
-                        instanceId,
-                        eligible,
-                        budget,
-                        options?.targetUsage === true,
-                        options?.referenceSearch === true,
-                        options?.referenceSearchTargetId,
-                        options?.targetUsageIds,
-                    ),
+                const fallbackCandidates: Array<{
+                    candidate: Candidate;
+                    id: string;
+                    state: boolean;
+                    fallback: boolean;
+                    creation?: string;
+                }> = [];
+                const extraction = extractJavascript(
+                    instanceId,
+                    eligible,
+                    budget,
+                    options?.targetUsage === true,
+                    options?.referenceSearch === true,
+                    options?.referenceSearchTargetId,
+                    options?.targetUsageIds,
+                    fallbackCandidates,
+                );
+                const lookupCache = new Map<string, Promise<boolean>>();
+                const exists = (id: string, state: boolean): Promise<boolean> => {
+                    const key = `${state ? 'state' : 'object'}:${id}`;
+                    let result = lookupCache.get(key);
+                    if (!result) {
+                        if (budget.fallbackLookups >= MAX_FALLBACK_LOOKUPS) {
+                            return Promise.reject(new Error('lookup-limit'));
+                        }
+                        budget.fallbackLookups++;
+                        result = (state ? ctx.state(id) : ctx.object(id)).then(value => value !== null);
+                        lookupCache.set(key, result);
+                    }
+                    return result;
+                };
+                const suppressed = new Set<Candidate>();
+                let nextFallback = 0;
+                const resolveFallbacks = async (): Promise<void> => {
+                    while (!ctx.signal.aborted && nextFallback < fallbackCandidates.length) {
+                        const { candidate, id, state, fallback, creation } = fallbackCandidates[nextFallback++];
+                        try {
+                            let found = false;
+                            if (fallback) {
+                                if (await exists(id, state)) {
+                                    candidate.targetId = id;
+                                    found = true;
+                                } else if (await exists(`${instanceId}.${id}`, state)) {
+                                    candidate.targetId = `${instanceId}.${id}`;
+                                    found = true;
+                                }
+                            }
+                            if (
+                                creation &&
+                                (!found || candidate.targetId === creation) &&
+                                !(await exists(creation, false))
+                            ) {
+                                suppressed.add(candidate);
+                            }
+                        } catch (error) {
+                            candidate.uncertain = true;
+                            extraction.coverage = 'partial';
+                            extraction.usageUncertain = true;
+                            const code =
+                                error instanceof Error && error.message === 'lookup-limit'
+                                    ? 'javascript-lookup-limit'
+                                    : 'javascript-lookup-failed';
+                            if (!extraction.diagnostics.some(item => item.code === code)) {
+                                extraction.diagnostics.push(diagnostic(code));
+                            }
+                        }
+                    }
+                };
+                await Promise.all(
+                    Array.from({ length: Math.min(FALLBACK_CONCURRENCY, fallbackCandidates.length) }, resolveFallbacks),
+                );
+                if (ctx.signal.aborted) {
+                    return;
+                }
+                if (suppressed.size) {
+                    extraction.candidates = extraction.candidates.filter(candidate => !suppressed.has(candidate));
+                }
+                yield markInstanceInactive(
+                    scriptsComplete
+                        ? extraction
+                        : {
+                              ...extraction,
+                              coverage: extraction.coverage === 'error' ? 'error' : 'partial',
+                              diagnostics: [...extraction.diagnostics, diagnostic('script-list-limit')],
+                          },
                     instance,
                 );
-                yield scriptsComplete
-                    ? extraction
-                    : {
-                          ...extraction,
-                          coverage: extraction.coverage === 'error' ? 'error' : 'partial',
-                          diagnostics: [...extraction.diagnostics, diagnostic('script-list-limit')],
-                      };
             } catch {
                 yield {
                     instanceId,

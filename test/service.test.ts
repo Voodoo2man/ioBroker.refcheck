@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -105,6 +106,8 @@ void test('ignored findings do not contribute to active issue or hint totals', (
             finding('ignored-issue', 'missing'),
             finding('ignored-hint', 'dynamic'),
             finding('active-issue', 'missing'),
+            { ...finding('stale-issue', 'missing'), stale: true },
+            { ...finding('stale-hint', 'dynamic'), stale: true },
         ],
     } satisfies NonNullable<Snapshot['report']>;
 
@@ -237,13 +240,23 @@ type BatchAliasInput = {
 
 function batchAliasDeletionFixture(
     directory: string,
-    options: { aliases?: BatchAliasInput[]; lookupFailure?: boolean; deleteFailureAt?: number } = {},
+    options: {
+        aliases?: BatchAliasInput[];
+        lookupFailure?: boolean;
+        deleteFailureAt?: number;
+        referenceAfterFirstDelete?: string;
+        targetAppearsOnCheck?: number;
+        crossReference?: boolean;
+        pauseSecondReferenceCheck?: () => Promise<void>;
+    } = {},
 ): {
     service: ScanService;
     storage: Storage;
     aliases: Map<string, ioBroker.Object | null>;
     targets: Map<string, ioBroker.Object>;
     deleteAttempts: number;
+    referenceChecks: number;
+    addReference: (aliasId: string) => void;
 } {
     const inputs = options.aliases ?? [{ aliasId: 'alias.0.room.lamp', targetId: 'device.0.missing' }];
     const aliases = new Map<string, ioBroker.Object | null>();
@@ -262,6 +275,8 @@ function batchAliasDeletionFixture(
         } as unknown as ioBroker.Object);
     }
     let deleteAttempts = 0;
+    let referenceChecks = 0;
+    const extraReferences: string[] = [];
     const aliasIds = new Set(inputs.map(input => input.aliasId));
     const storage = new Storage(directory);
     const scanContext = (signal: AbortSignal): ScanContext => ({
@@ -272,14 +287,31 @@ function batchAliasDeletionFixture(
                 : [];
         },
         async allObjects() {
+            referenceChecks++;
+            if (referenceChecks === 2 && options.pauseSecondReferenceCheck) {
+                await options.pauseSecondReferenceCheck();
+            }
+            if (referenceChecks === options.targetAppearsOnCheck) {
+                targets.set(inputs[0].targetId, {
+                    _id: inputs[0].targetId,
+                    type: 'state',
+                    common: {},
+                    native: {},
+                } as ioBroker.Object);
+            }
             return {
                 complete: true,
-                objects: inputs.map((input, index) => ({
-                    _id: `script.js.fixture.${index}`,
-                    type: 'script',
-                    common: { refs: [input.aliasId] },
-                    native: {},
-                })) as unknown as ioBroker.Object[],
+                objects: [
+                    ...[...inputs.map(input => input.aliasId), ...extraReferences].map((aliasId, index) => ({
+                        _id: `script.js.fixture.${index}`,
+                        type: 'script',
+                        common: { refs: [aliasId] },
+                        native: {},
+                    })),
+                    ...(options.crossReference && aliases.get(inputs[0].aliasId)
+                        ? [{ _id: inputs[0].aliasId, type: 'state', common: { refs: [inputs[1].aliasId] }, native: {} }]
+                        : []),
+                ] as unknown as ioBroker.Object[],
             };
         },
         async object(id) {
@@ -329,6 +361,9 @@ function batchAliasDeletionFixture(
                     throw new Error('delete failed');
                 }
                 aliases.set(id, null);
+                if (deleteAttempts === 1 && options.referenceAfterFirstDelete) {
+                    extraReferences.push(options.referenceAfterFirstDelete);
+                }
             },
         },
     );
@@ -337,8 +372,12 @@ function batchAliasDeletionFixture(
         storage,
         aliases,
         targets,
+        addReference: aliasId => extraReferences.push(aliasId),
         get deleteAttempts() {
             return deleteAttempts;
+        },
+        get referenceChecks() {
+            return referenceChecks;
         },
     };
 }
@@ -400,6 +439,222 @@ void test('deletes selected simple missing aliases only after a private Admin-im
     assert.equal(fixture.aliases.get('alias.0.room.lamp'), null);
     assert.equal(fixture.targets.has('device.0.missing'), false);
     assert.equal(fixture.deleteAttempts, 1);
+    await fixture.service.stop();
+});
+
+void test('requires a new preparation when incoming alias references change', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-inbound-change-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = batchAliasDeletionFixture(directory);
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: [finding.key] },
+        batchAuthorization,
+    )) as { preparationId: string };
+    fixture.addReference('alias.0.room.lamp');
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 1,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { status: string; reason?: string }[]; followUpScan?: unknown };
+    assert.equal(result.outcomes[0].reason, 'inbound-references-changed');
+    assert.equal(result.outcomes[0].status, 'skipped');
+    assert.equal(result.followUpScan, undefined);
+    assert.equal(fixture.deleteAttempts, 0);
+    assert.ok(fixture.aliases.get('alias.0.room.lamp'));
+    await fixture.service.stop();
+});
+
+void test('checks all incoming references before each batch deletion', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-recheck-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const aliases = [
+        { aliasId: 'alias.0.room.lamp1', targetId: 'device.0.missing1' },
+        { aliasId: 'alias.0.room.lamp2', targetId: 'device.0.missing2' },
+    ];
+    const fixture = batchAliasDeletionFixture(directory, { aliases });
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const findings = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items;
+    const prepare = async (): Promise<{ preparationId: string }> =>
+        (await fixture.service.request(
+            { version: 1, action: 'prepareAliasDeletion', reportId, keys: findings.map(item => item.key) },
+            batchAuthorization,
+        )) as { preparationId: string };
+    const confirm = async (preparationId: string): Promise<{ outcomes: { reason?: string }[] }> =>
+        (await fixture.service.request(
+            { version: 1, action: 'confirmAliasDeletion', preparationId, confirmedCount: 2, riskAcknowledged: true },
+            batchAuthorization,
+        )) as { outcomes: { reason?: string }[] };
+    const first = await prepare();
+    fixture.addReference(aliases[1].aliasId);
+    const changed = await confirm(first.preparationId);
+    assert.equal(fixture.deleteAttempts, 0);
+    assert.equal(changed.outcomes[0].reason, 'batch-stopped-after-reference-change');
+    assert.equal(changed.outcomes[1].reason, 'inbound-references-changed');
+    const second = await prepare();
+    const before = fixture.referenceChecks;
+    await confirm(second.preparationId);
+    assert.equal(fixture.deleteAttempts, 2);
+    assert.equal(fixture.referenceChecks - before, 2);
+    await fixture.service.stop();
+});
+
+void test('stops a batch when a reference appears after an earlier deletion', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-batch-race-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const aliases = [
+        { aliasId: 'alias.0.room.lamp1', targetId: 'device.0.missing1' },
+        { aliasId: 'alias.0.room.lamp2', targetId: 'device.0.missing2' },
+    ];
+    const fixture = batchAliasDeletionFixture(directory, { aliases, referenceAfterFirstDelete: aliases[1].aliasId });
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const findings = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items;
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: findings.map(item => item.key) },
+        batchAuthorization,
+    )) as { preparationId: string };
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 2,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { status: string; reason?: string }[] };
+    assert.equal(fixture.deleteAttempts, 1);
+    assert.equal(result.outcomes[0].status, 'deleted');
+    assert.equal(result.outcomes[1].reason, 'inbound-references-changed');
+    assert.ok(fixture.aliases.get(aliases[1].aliasId));
+    await fixture.service.stop();
+});
+
+void test('continues a batch when an earlier deleted alias was its own source of a reference', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-cross-reference-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const aliases = [
+        { aliasId: 'alias.0.room.lamp1', targetId: 'device.0.missing1' },
+        { aliasId: 'alias.0.room.lamp2', targetId: 'device.0.missing2' },
+    ];
+    const fixture = batchAliasDeletionFixture(directory, { aliases, crossReference: true });
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const findings = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items;
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: findings.map(item => item.key) },
+        batchAuthorization,
+    )) as { preparationId: string };
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 2,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { status: string }[] };
+    assert.deepEqual(
+        result.outcomes.map(item => item.status),
+        ['deleted', 'deleted'],
+    );
+    await fixture.service.stop();
+});
+
+void test('rejects ignore changes while an alias deletion is being verified', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-ignore-race-'));
+    let entered!: () => void;
+    const checkStarted = new Promise<void>(resolve => {
+        entered = resolve;
+    });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => {
+        release = resolve;
+    });
+    const fixture = batchAliasDeletionFixture(directory, {
+        pauseSecondReferenceCheck: () => {
+            entered();
+            return pending;
+        },
+    });
+    t.after(async () => {
+        // Confirmation can enqueue a scan. Drain that scan before removing its storage.
+        await fixture.service.stop();
+        await rm(directory, { recursive: true, force: true });
+    });
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: [finding.key] },
+        batchAuthorization,
+    )) as { preparationId: string };
+    const confirming = fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 1,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    );
+    try {
+        await Promise.race([
+            checkStarted,
+            confirming.then(() => assert.fail('Alias confirmation finished before the reference check paused')),
+        ]);
+        await assert.rejects(
+            request(fixture.service, 'ignore', { key: finding.key, ignored: true }),
+            /alias deletion is running/i,
+        );
+    } finally {
+        release();
+        await confirming;
+    }
+    assert.equal(fixture.deleteAttempts, 1);
+    await complete(fixture.service);
+});
+
+void test('does not delete an alias when its target appears during the reference check', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-target-race-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const fixture = batchAliasDeletionFixture(directory, { targetAppearsOnCheck: 2 });
+    fixture.service.start();
+    await complete(fixture.service);
+    const reportId = (fixture.service.status() as { report: { id: string } }).report.id;
+    const finding = ((await request(fixture.service, 'findings')) as { items: { key: string }[] }).items[0];
+    const prepared = (await fixture.service.request(
+        { version: 1, action: 'prepareAliasDeletion', reportId, keys: [finding.key] },
+        batchAuthorization,
+    )) as { preparationId: string };
+    const result = (await fixture.service.request(
+        {
+            version: 1,
+            action: 'confirmAliasDeletion',
+            preparationId: prepared.preparationId,
+            confirmedCount: 1,
+            riskAcknowledged: true,
+        },
+        batchAuthorization,
+    )) as { outcomes: { reason?: string }[] };
+    assert.equal(result.outcomes[0].reason, 'target-present');
+    assert.equal(fixture.deleteAttempts, 0);
     await fixture.service.stop();
 });
 
@@ -1222,6 +1477,230 @@ void test('logs exclusions and other partial reasons at appropriate levels after
     assert.equal(warnings.length, 1);
     assert.equal(infos.length, 2);
     await service.stop();
+});
+
+void test('preserves ignored JavaScript findings across comment-only line shifts', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-ignore-lines-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    let line = 1;
+    const source: Source = {
+        id: 'javascript',
+        async *collect() {
+            yield {
+                instanceId: 'javascript.0',
+                coverage: 'complete',
+                diagnostics: [],
+                candidates: [
+                    {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        targetId: 'missing.0.value',
+                        expected: ['state'],
+                        usage: 'read',
+                        kind: 'getState',
+                        location: { objectId: 'script.js.test', line, column: 1 },
+                        identityContext: 'a'.repeat(64),
+                    },
+                ],
+            };
+        },
+    };
+    const store = new Storage(directory);
+    const service = new ScanService(store, [source], context, async () => undefined);
+    t.after(() => service.stop());
+    service.start();
+    await complete(service);
+    const key = store.current.report!.findings[0].key;
+    await request(service, 'ignore', { key, ignored: true });
+    line++;
+    service.start();
+    await complete(service);
+    assert.equal(store.current.report!.findings[0].key, key);
+    assert.ok(store.current.ignored.includes(key));
+    assert.equal(store.current.history[0].newCount, 0);
+    assert.equal(store.current.history[0].resolvedCount, 0);
+});
+
+void test('migrates an ignored v0.0.7 finding when only another JavaScript script has incomplete coverage', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-ignore-partial-upgrade-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const store = new Storage(directory);
+    const targetId = '0_userdata.0.missing';
+    const scriptId = 'script.js.checked';
+    const code = `getStateAsync("${targetId}");`;
+    let scriptText = code;
+    let otherScript = { source: '', protected: true };
+    const instanceId = 'javascript.0';
+    const script = (id: string, source: string, protectedScript: boolean): ioBroker.Object =>
+        ({
+            _id: id,
+            type: 'script',
+            common: { engine: `system.adapter.${instanceId}`, enabled: true, source, engineType: 'Javascript/js' },
+            native: { protected: protectedScript },
+        }) as unknown as ioBroker.Object;
+    const instance = {
+        _id: `system.adapter.${instanceId}`,
+        type: 'instance',
+        common: { enabled: true },
+    } as unknown as ioBroker.Object;
+    const makeContext = (signal: AbortSignal, partial = true): ScanContext => ({
+        ...context(signal),
+        objects: async type =>
+            type === 'instance'
+                ? [instance]
+                : [
+                      script(scriptId, scriptText, false),
+                      ...(partial ? [script('script.js.other', otherScript.source, otherScript.protected)] : []),
+                  ],
+    });
+
+    const baseline = await scan(makeContext(new AbortController().signal, false), [javascriptSource]);
+    const finding = baseline.findings[0];
+    const { identityContext: _identityContext, ...legacyFinding } = finding;
+    const { sourceId, expected, usage, kind, location } = legacyFinding;
+    // v0.0.7 hashed positions, and did not store an identity context or retained references.
+    legacyFinding.key = createHash('sha256')
+        .update(JSON.stringify([sourceId, instanceId, targetId, expected, usage, kind, location]))
+        .digest('hex');
+    const key = legacyFinding.key;
+
+    const service = new ScanService(store, [javascriptSource], makeContext, async () => undefined);
+    t.after(() => service.stop());
+    for (const sample of [
+        { source: '', protected: true },
+        { source: 'getHistory("history.0", options, callback);', protected: false },
+    ]) {
+        otherScript = sample;
+        await store.update(current => ({
+            ...current,
+            report: { ...baseline, findings: [legacyFinding] },
+            ignored: [key],
+        }));
+        for (const [index, text] of [code, `// comment\n${code}`].entries()) {
+            scriptText = text;
+            service.start();
+            await complete(service);
+            assert.equal(store.current.report?.coverage, 'partial');
+            assert.equal(store.current.report?.findings.length, 1, JSON.stringify(sample));
+            assert.equal(store.current.report?.findings[0].key, key);
+            assert.equal(store.current.report?.findings[0].location.line, index + 1);
+            assert.equal(counts(store.current).findings, 0);
+            const ignored = (await request(service, 'findings', { status: 'ignored' })) as { total: number };
+            assert.equal(ignored.total, 1);
+        }
+    }
+});
+
+void test('retains the previous report when ignored JavaScript identities exceed the safe limit', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-ignore-overflow-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    let targetExists = false;
+    const source: Source = {
+        id: 'javascript',
+        async *collect() {
+            yield {
+                instanceId: 'javascript.0',
+                coverage: 'complete',
+                diagnostics: [],
+                candidates: Array.from({ length: 2001 }, (_, index) => ({
+                    sourceId: 'javascript',
+                    instanceId: 'javascript.0',
+                    targetId: 'missing.0.value',
+                    expected: ['state'] as const,
+                    usage: 'read' as const,
+                    kind: 'getState',
+                    location: { objectId: 'script.js.test', line: index + 1, column: 1 },
+                    identityContext: 'a'.repeat(64),
+                })),
+            };
+        },
+    };
+    const store = new Storage(directory);
+    const errors: string[] = [];
+    const service = new ScanService(
+        store,
+        [source],
+        signal => ({
+            ...context(signal),
+            object: async () => (targetExists ? ({ type: 'state' } as ioBroker.Object) : null),
+        }),
+        async () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        message => errors.push(message),
+    );
+    t.after(() => service.stop());
+    service.start();
+    await complete(service);
+    const previous = store.current.report!;
+    const key = previous.findings[0].key;
+    await request(service, 'ignore', { key, ignored: true });
+    targetExists = true;
+    service.start();
+    await complete(service);
+    assert.equal(service.state, 'error');
+    assert.equal(store.current.report?.id, previous.id);
+    assert.ok(store.current.ignored.includes(key));
+    assert.match(errors[0], /2000-reference limit/);
+    targetExists = false;
+    service.start();
+    await complete(service);
+    assert.equal(store.current.report?.id, previous.id);
+    assert.ok(store.current.report?.findings.some(item => item.key === key));
+    assert.ok(store.current.ignored.includes(key));
+});
+
+void test('rejects ignore changes while a scan is running', async t => {
+    const directory = await mkdtemp(join(testTempRoot, 'refcheck-ignore-running-'));
+    let release!: () => void;
+    let pause = false;
+    const pending = new Promise<void>(resolve => {
+        release = resolve;
+    });
+    const source: Source = {
+        id: 'fixture',
+        async *collect() {
+            if (pause) {
+                await pending;
+            }
+            yield {
+                instanceId: 'fixture.0',
+                coverage: 'complete',
+                diagnostics: [],
+                candidates: [
+                    {
+                        sourceId: 'fixture',
+                        instanceId: 'fixture.0',
+                        targetId: 'missing.id',
+                        expected: ['state'],
+                        usage: 'read',
+                        kind: 'literal',
+                        location: {},
+                    },
+                ],
+            };
+        },
+    };
+    const storage = new Storage(directory);
+    const service = new ScanService(storage, [source], context, async () => undefined);
+    t.after(async () => {
+        release();
+        await service.stop();
+        await rm(directory, { recursive: true, force: true });
+    });
+    service.start();
+    await complete(service);
+    const key = storage.current.report!.findings[0].key;
+    pause = true;
+    service.start();
+    await assert.rejects(request(service, 'ignore', { key, ignored: true }), /scan or alias deletion is running/i);
+    release();
+    await complete(service);
+    await request(service, 'ignore', { key, ignored: true });
+    assert.ok(storage.current.ignored.includes(key));
 });
 
 void test('on-demand target usage includes built-in sources without persisting scan data', async t => {
@@ -3108,8 +3587,19 @@ void test('logs scan failures safely and preserves the previous report', async t
     const message = errors.pop()!;
     assert.match(message, /saved.*ENOSPC/i);
     assert.doesNotMatch(message, /secret|token/i);
-    assert.equal((service.status() as { lastError: string }).lastError, 'scan-failed');
+    assert.equal((service.status() as { lastError: string }).lastError, 'storage-failure');
     assert.equal(store.current.report?.id, baseline.scanId);
+    timeout = true;
+    store.update = async (_update, signal) => {
+        await new Promise<void>((_resolve, reject) =>
+            signal!.addEventListener('abort', () => reject(new Error('Storage operation timed out')), { once: true }),
+        );
+    };
+    service.start();
+    await complete(service);
+    assert.equal((service.status() as { lastError: string }).lastError, 'storage-failure');
+    assert.match(errors.pop()!, /could not be saved/i);
+    timeout = false;
     store.update = async () => {
         throw Object.assign(new Error('secret'), { code: 'secret-code' });
     };

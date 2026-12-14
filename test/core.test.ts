@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
+import { Storage } from '../src/storage';
 import type { Candidate, Report, ScanContext, Source } from '../src/model';
 import { partialCoverageMessages, scan } from '../src/scan';
 
@@ -364,6 +367,340 @@ void test('does not carry forward JavaScript dynamic-reference hints after the p
         ['dynamic'],
     );
     assert.deepEqual(current.findings, []);
+});
+
+void test('keeps JavaScript finding keys when source positions shift', async () => {
+    const jsSource = (lines: number[], identityContext = 'a'.repeat(64), partial = false): Source => ({
+        id: 'javascript',
+        async *collect() {
+            yield {
+                instanceId: 'javascript.0',
+                coverage: partial ? 'partial' : 'complete',
+                diagnostics: [],
+                candidates: lines.map(line =>
+                    candidate('missing.id', {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        kind: 'getState',
+                        identityContext,
+                        location: { objectId: 'script.js.test', line, column: 10 },
+                    }),
+                ),
+            };
+        },
+    });
+    const initial = await scan(context({}), [jsSource([1, 2])]);
+    const shifted = await scan(context({}), [jsSource([2, 3])], initial);
+    assert.equal(initial.findings.length, 2);
+    assert.equal(new Set(initial.findings.map(item => item.key)).size, 2);
+    assert.deepEqual(
+        shifted.findings.map(item => item.key),
+        initial.findings.map(item => item.key),
+    );
+    assert.deepEqual(shifted.findings.map(item => item.location.line).sort(), [2, 3]);
+    const failedLookup = await scan(
+        context(
+            {},
+            {
+                object: async () => {
+                    throw new Error('lookup failed');
+                },
+            },
+        ),
+        [jsSource([1, 2])],
+        initial,
+    );
+    assert.ok(failedLookup.findings.every(item => item.stale));
+    const recovered = await scan(context({}), [jsSource([1, 2])], failedLookup);
+    assert.deepEqual(
+        recovered.findings.map(item => item.key),
+        initial.findings.map(item => item.key),
+    );
+    const removedDuplicate = await scan(context({}), [jsSource([2])], shifted);
+    assert.equal(
+        shifted.findings.some(item => item.key === removedDuplicate.findings[0].key),
+        false,
+    );
+    const reintroduced = await scan(context({}), [jsSource([1, 2])], removedDuplicate);
+    assert.equal(
+        reintroduced.findings.some(item => initial.findings.some(old => old.key === item.key)),
+        false,
+    );
+    const partial = await scan(context({}), [jsSource([2], 'a'.repeat(64), true)], shifted);
+    const partialAgain = await scan(context({}), [jsSource([2], 'a'.repeat(64), true)], partial);
+    assert.equal(partialAgain.findings.length, partial.findings.length);
+    assert.equal(partialAgain.findings.find(item => !item.stale)?.key, partial.findings.find(item => !item.stale)?.key);
+    const replaced = await scan(context({}), [jsSource([2, 4], 'b'.repeat(64))], shifted);
+    assert.equal(
+        replaced.findings.some(item => shifted.findings.some(old => old.key === item.key)),
+        false,
+    );
+    const legacy = {
+        ...initial,
+        findings: initial.findings.map((item, index) => ({
+            ...item,
+            identityContext: undefined,
+            key: String(index).repeat(64),
+        })),
+    };
+    const unchangedLegacy = await scan(context({}), [jsSource([1, 2])], legacy);
+    assert.deepEqual(
+        unchangedLegacy.findings.map(item => item.key).sort(),
+        legacy.findings.map(item => item.key).sort(),
+    );
+    const single = await scan(context({}), [jsSource([1])]);
+    const unrelatedEdit = await scan(context({}), [jsSource([1], 'b'.repeat(64))], single);
+    assert.equal(unrelatedEdit.findings[0].key, single.findings[0].key);
+    single.findings[0].key = 'a'.repeat(64);
+    delete single.findings[0].identityContext;
+    const migrated = await scan(context({}), [jsSource([2])], single);
+    assert.equal(migrated.findings[0].key, 'a'.repeat(64));
+});
+
+void test('retains ignored JavaScript identities across resolution and storage reload without matching ambiguous duplicates', async t => {
+    const directory = await mkdtemp(join(process.cwd(), '.test-build', 'js-identity-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const jsSource = (lines: number[], hash: string): Source => ({
+        id: 'javascript',
+        async *collect() {
+            yield {
+                instanceId: 'javascript.0',
+                coverage: 'complete',
+                diagnostics: [],
+                candidates: lines.map(line =>
+                    candidate('missing.id', {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        kind: 'getState',
+                        identityContext: hash.repeat(64),
+                        location: { objectId: 'script.js.test', line, column: 1 },
+                    }),
+                ),
+            };
+        },
+    });
+    const initial = await scan(context({}), [jsSource([1], 'a')]);
+    const key = initial.findings[0].key;
+    const resolved = await scan(
+        context({ 'missing.id': { type: 'state' } }),
+        [jsSource([2], 'b')],
+        initial,
+        undefined,
+        { ignoredKeys: [key] },
+    );
+    assert.equal(resolved.findings.length, 0);
+    const storage = new Storage(directory);
+    await storage.update(current => ({ ...current, report: resolved, ignored: [key] }));
+    const restored = new Storage(directory);
+    await restored.load();
+    const recurring = await scan(context({}), [jsSource([3], 'c')], restored.current.report, undefined, {
+        ignoredKeys: restored.current.ignored,
+    });
+    assert.equal(recurring.findings[0].key, key);
+    const unavailable: Source = {
+        id: 'javascript',
+        async *collect() {
+            yield { instanceId: 'javascript.0', coverage: 'partial', candidates: [], diagnostics: [] };
+        },
+    };
+    const interrupted = await scan(context({}), [unavailable], restored.current.report, undefined, {
+        ignoredKeys: [key],
+    });
+    const afterInterruption = await scan(context({}), [jsSource([3], 'c')], interrupted, undefined, {
+        ignoredKeys: [key],
+    });
+    assert.equal(afterInterruption.findings[0].key, key);
+
+    const duplicates = await scan(context({}), [jsSource([1, 2], 'a')]);
+    const ignored = duplicates.findings[0].key;
+    const resolvedDuplicates = await scan(
+        context({ 'missing.id': { type: 'state' } }),
+        [jsSource([1, 2], 'a')],
+        duplicates,
+        undefined,
+        { ignoredKeys: [ignored] },
+    );
+    const changed = await scan(context({}), [jsSource([2], 'b')], resolvedDuplicates, undefined, {
+        ignoredKeys: [ignored],
+    });
+    assert.notEqual(changed.findings[0].key, ignored);
+});
+
+void test('preserves the original ignored duplicate group through a partial scan and restart', async t => {
+    const directory = await mkdtemp(join(process.cwd(), '.test-build', 'js-partial-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const source = (lines: number[], coverage: 'complete' | 'partial', hash = 'a'): Source => ({
+        id: 'javascript',
+        async *collect() {
+            yield {
+                instanceId: 'javascript.0',
+                coverage,
+                diagnostics: [],
+                candidates: lines.map(line =>
+                    candidate('missing.id', {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        kind: 'getState',
+                        identityContext: hash.repeat(64),
+                        location: { objectId: 'script.js.test', line, column: 1 },
+                    }),
+                ),
+            };
+        },
+    });
+    const initial = await scan(context({}), [source([1, 2], 'complete')]);
+    const ignored = initial.findings[0].key;
+    const options = { ignoredKeys: [ignored] };
+    const resolved = await scan(
+        context({ 'missing.id': { type: 'state' } }),
+        [source([1, 2], 'complete')],
+        initial,
+        undefined,
+        options,
+    );
+    const partial = await scan(context({}), [source([2], 'partial')], resolved, undefined, options);
+    assert.notEqual(partial.findings[0].key, ignored);
+    assert.deepEqual(
+        partial.javascriptReferences?.map(item => item.key).sort(),
+        initial.findings.map(item => item.key).sort(),
+    );
+    const storage = new Storage(directory);
+    await storage.update(current => ({ ...current, report: partial, ignored: [ignored] }));
+    const restored = new Storage(directory);
+    await restored.load();
+    const recovered = await scan(
+        context({}),
+        [source([1, 2], 'complete')],
+        restored.current.report,
+        undefined,
+        options,
+    );
+    assert.deepEqual(recovered.findings.map(item => item.key).sort(), initial.findings.map(item => item.key).sort());
+    const changed = await scan(
+        context({}),
+        [source([2], 'complete', 'b')],
+        restored.current.report,
+        undefined,
+        options,
+    );
+    assert.ok(changed.findings.every(item => item.key !== ignored));
+
+    const legacy = {
+        ...partial,
+        javascriptReferences: undefined,
+        findings: [...partial.findings, ...initial.findings.map(item => ({ ...item, stale: true }))],
+    };
+    const migrated = await scan(context({}), [source([2], 'partial')], legacy, undefined, options);
+    const afterMigration = await scan(context({}), [source([1, 2], 'complete')], migrated, undefined, options);
+    assert.deepEqual(
+        afterMigration.findings.map(item => item.key).sort(),
+        initial.findings.map(item => item.key).sort(),
+    );
+});
+
+void test('reserves JavaScript reference capacity for genuinely ignored findings', async () => {
+    const source: Source = {
+        id: 'javascript',
+        async *collect() {
+            yield {
+                instanceId: 'javascript.0',
+                coverage: 'complete',
+                diagnostics: [],
+                candidates: Array.from({ length: 2001 }, (_, index) =>
+                    candidate('missing.id', {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        kind: 'getState',
+                        identityContext: 'a'.repeat(64),
+                        location: { objectId: `script.js.${index}`, line: 1, column: 1 },
+                    }),
+                ),
+            };
+        },
+    };
+    const initial = await scan(context({}), [source]);
+    const ignored = initial.findings.find(item => item.location.objectId === 'script.js.2000')!.key;
+    const resolved = await scan(context({ 'missing.id': { type: 'state' } }), [source], initial, undefined, {
+        ignoredKeys: [ignored],
+    });
+    assert.deepEqual(
+        resolved.javascriptReferences?.map(item => item.key),
+        [ignored],
+    );
+    const recurring = await scan(context({}), [source], resolved, undefined, { ignoredKeys: [ignored] });
+    assert.equal(recurring.findings.find(item => item.location.objectId === 'script.js.2000')?.key, ignored);
+    assert.equal(recurring.findings.filter(item => item.key === ignored).length, 1);
+});
+
+void test('preserves ignored JavaScript identities while scripts are excluded', async () => {
+    let scriptHash = 'a'.repeat(64);
+    const source: Source = {
+        id: 'javascript',
+        async *collect(_ctx, options) {
+            yield {
+                instanceId: 'javascript.0',
+                coverage: 'complete',
+                diagnostics: [],
+                candidates: options?.scriptExcluded?.('javascript.0', 'script.js.test')
+                    ? []
+                    : [
+                          candidate('missing.id', {
+                              sourceId: 'javascript',
+                              instanceId: 'javascript.0',
+                              kind: 'getState',
+                              identityContext: scriptHash,
+                              location: { objectId: 'script.js.test', line: 1, column: 1 },
+                          }),
+                      ],
+            };
+        },
+    };
+    const initial = await scan(context({}), [source]);
+    const key = initial.findings[0].key;
+    const excluded = await scan(context({}), [source], initial, undefined, {
+        ignoredKeys: [key],
+        scope: { excludedInstances: [], excludedScripts: { 'javascript.0': ['script.js.test'] } },
+    });
+    assert.equal(excluded.findings.length, 0);
+    assert.equal(excluded.javascriptReferences?.[0].key, key);
+    const restored = await scan(context({}), [source], excluded, undefined, { ignoredKeys: [key] });
+    assert.equal(restored.findings[0].key, key);
+    scriptHash = 'b'.repeat(64);
+    const otherExcluded = await scan(context({}), [source], restored, undefined, {
+        ignoredKeys: [key],
+        scope: { excludedInstances: [], excludedScripts: { 'javascript.0': ['script.js.other'] } },
+    });
+    assert.equal(otherExcluded.findings[0].key, key);
+});
+
+void test('reports an ignored JavaScript identity overflow instead of silently losing coverage', async () => {
+    const source: Source = {
+        id: 'javascript',
+        async *collect() {
+            yield {
+                instanceId: 'javascript.0',
+                coverage: 'complete',
+                diagnostics: [],
+                candidates: Array.from({ length: 2001 }, (_, index) =>
+                    candidate('missing.id', {
+                        sourceId: 'javascript',
+                        instanceId: 'javascript.0',
+                        kind: 'getState',
+                        identityContext: 'a'.repeat(64),
+                        location: { objectId: 'script.js.test', line: index + 1, column: 1 },
+                    }),
+                ),
+            };
+        },
+    };
+    const initial = await scan(context({}), [source]);
+    const ignored = initial.findings[0].key;
+    const resolved = await scan(context({ 'missing.id': { type: 'state' } }), [source], initial, undefined, {
+        ignoredKeys: [ignored],
+    });
+    assert.equal(resolved.coverage, 'partial');
+    assert.ok(resolved.sources[0].diagnostics.some(item => item.code === 'javascript-identity-limit'));
+    assert.match(partialCoverageMessages(resolved).warning!, /identity limit reached/);
 });
 
 void test('reports source exceptions without leaking the exception text', async () => {

@@ -114,6 +114,25 @@ interface AliasDeletionPreparation {
     backupFileName: string;
     backupByteLength: number;
     items: AliasDeletionPreparationItem[];
+    inboundFingerprints: Map<string, string>;
+    inboundDiagnostics: string[];
+}
+
+function withoutDeletedAliasReferences(
+    fingerprint: string | undefined,
+    deleted: ReadonlySet<string>,
+): string | undefined {
+    if (!fingerprint || !deleted.size) {
+        return fingerprint;
+    }
+    const entries = JSON.parse(fingerprint) as string[];
+    return JSON.stringify(
+        entries.filter(entry => {
+            const parts = JSON.parse(entry) as unknown[];
+            const location = parts[4];
+            return !isRecord(location) || typeof location.objectId !== 'string' || !deleted.has(location.objectId);
+        }),
+    );
 }
 
 interface AliasInboundReference {
@@ -431,7 +450,7 @@ export function counts(state: Readonly<Snapshot>): { findings: number; hints: nu
     let findings = 0;
     let hints = 0;
     for (const f of state.report?.findings ?? []) {
-        if (ignored.has(f.key) || f.inactive) {
+        if (ignored.has(f.key) || f.inactive || f.stale) {
             continue;
         }
         if (f.outcome === 'dynamic' || f.outcome === 'unresolved') {
@@ -1316,6 +1335,7 @@ export class ScanService {
             const ctx = this.context(signal);
             clearTimer = ctx.timeout(() => job.abort.abort(new Error('Scan time limit')), scanTimeout);
             await abortable(signal, this.changed);
+            await abortable(signal, () => this.storage.drained());
             if (waitForUsage) {
                 clearTimer();
                 clearTimer = undefined;
@@ -1338,10 +1358,24 @@ export class ScanService {
                     sourceId => {
                         job.sourceId = sourceId;
                     },
-                    { scope: this.storage.current.scanScope ?? defaultScanScope() },
+                    {
+                        scope: this.storage.current.scanScope ?? defaultScanScope(),
+                        ignoredKeys: this.storage.current.ignored,
+                    },
                 ),
             );
             signal.throwIfAborted();
+            if (
+                result.sources.some(source =>
+                    source.diagnostics.some(item => item.code === 'javascript-identity-limit'),
+                )
+            ) {
+                this.lastError = 'scan-failed';
+                this.logScanError(
+                    'Reference scan could not safely retain ignored JavaScript identities: the 2000-reference limit was reached. The previous report was retained; review the affected ignore rules or reduce duplicate references.',
+                );
+                return;
+            }
             if (result.coverage === 'error') {
                 this.lastError = 'source-failure';
                 const failedSources = result.sources
@@ -1380,8 +1414,8 @@ export class ScanService {
             }
         } catch (error) {
             if (!this.closing) {
-                this.lastError = job.abort.signal.aborted ? 'scan-timeout' : 'scan-failed';
-                if (job.abort.signal.aborted) {
+                this.lastError = saving ? 'storage-failure' : job.abort.signal.aborted ? 'scan-timeout' : 'scan-failed';
+                if (job.abort.signal.aborted && !saving) {
                     this.logScanError('Reference scan timed out; the previous report was retained.');
                 } else if (saving) {
                     let code = '';
@@ -1517,12 +1551,18 @@ export class ScanService {
             case 'compareScans':
                 return this.compareScans(data);
             case 'ignore': {
+                if (this.job || this.aliasDeletionPreparationInProgress || this.aliasDeletionInProgress) {
+                    badRequest('A scan or alias deletion is running; retry after it completes');
+                }
                 const key = actionId(data.key);
                 const ignored = data.ignored;
                 if (typeof ignored !== 'boolean') {
                     badRequest('Expected an ignore flag');
                 }
                 await this.storage.update(current => {
+                    if (this.job || this.aliasDeletionPreparationInProgress || this.aliasDeletionInProgress) {
+                        badRequest('A scan or alias deletion is running; retry after it completes');
+                    }
                     const next = new Set(current.ignored);
                     if (ignored) {
                         if (!current.report?.findings.some(f => f.key === key)) {
@@ -1681,9 +1721,12 @@ export class ScanService {
         return value as unknown as ioBroker.Object;
     }
 
-    private async collectAliasInboundReferences(
-        aliasIds: readonly string[],
-    ): Promise<{ summaries: Map<string, AliasInboundSummary>; coverage: 'partial'; diagnostics: string[] }> {
+    private async collectAliasInboundReferences(aliasIds: readonly string[]): Promise<{
+        summaries: Map<string, AliasInboundSummary>;
+        fingerprints: Map<string, string>;
+        coverage: 'partial';
+        diagnostics: string[];
+    }> {
         const summaries = new Map<string, AliasInboundSummary>();
         const seen = new Map<string, Set<string>>();
         for (const id of aliasIds) {
@@ -1697,11 +1740,6 @@ export class ScanService {
             if (!summary) {
                 return;
             }
-            if (candidate.uncertain || candidate.invalid) {
-                summary.uncertain = true;
-                diagnostics.add('uncertain-reference');
-                return;
-            }
             const key = JSON.stringify([
                 candidate.sourceId,
                 candidate.instanceId,
@@ -1709,6 +1747,8 @@ export class ScanService {
                 candidate.usage,
                 candidate.location,
                 candidate.inactive === true,
+                candidate.uncertain === true,
+                candidate.invalid === true,
             ]);
             const keys = seen.get(candidate.targetId)!;
             if (keys.has(key)) {
@@ -1721,6 +1761,11 @@ export class ScanService {
             }
             observed++;
             keys.add(key);
+            if (candidate.uncertain || candidate.invalid) {
+                summary.uncertain = true;
+                diagnostics.add('uncertain-reference');
+                return;
+            }
             summary.count++;
             if (summary.references.length < maxAliasInboundReferencesPerAlias) {
                 summary.references.push({
@@ -1801,7 +1846,12 @@ export class ScanService {
             ) {
                 diagnostics.add('source-coverage-incomplete');
             }
-            return { summaries, coverage: 'partial', diagnostics: [...diagnostics].slice(0, 16) };
+            return {
+                summaries,
+                fingerprints: new Map([...seen].map(([id, keys]) => [id, JSON.stringify([...keys].sort())])),
+                coverage: 'partial',
+                diagnostics: [...diagnostics].sort().slice(0, 16),
+            };
         } finally {
             clearTimer?.();
             this.lifecycle.signal.removeEventListener('abort', stop);
@@ -1956,6 +2006,8 @@ export class ScanService {
                 backupFileName: backup.fileName,
                 backupByteLength: backup.byteLength,
                 items,
+                inboundFingerprints: inbound.fingerprints,
+                inboundDiagnostics: inbound.diagnostics,
             });
             const details = items.map(item => ({
                 key: item.key,
@@ -2032,6 +2084,7 @@ export class ScanService {
             reason?: string;
         }[] = preparation.items.map(item => ({ aliasId: item.aliasId, targetId: item.targetId, status: 'skipped' }));
         try {
+            await this.storage.drained();
             const report = this.storage.current.report;
             if (!report || report.id !== preparation.reportId) {
                 outcomes.forEach(outcome => {
@@ -2095,6 +2148,7 @@ export class ScanService {
             }
 
             let backupVerified = false;
+            const deletedAliases = new Set<string>();
             for (let index = 0; index < preparation.items.length; index++) {
                 if (!preflight[index]) {
                     continue;
@@ -2175,9 +2229,69 @@ export class ScanService {
                         break;
                     }
                 }
+                let inbound;
+                try {
+                    inbound = await this.collectAliasInboundReferences(preparation.items.map(entry => entry.aliasId));
+                } catch {
+                    outcomes[index].status = 'failed';
+                    outcomes[index].reason = 'inbound-reference-check-failed';
+                    break;
+                }
+                const diagnosticsChanged =
+                    inbound.diagnostics.includes('reference-limit') ||
+                    preparation.inboundDiagnostics.includes('reference-limit') ||
+                    JSON.stringify(inbound.diagnostics) !== JSON.stringify(preparation.inboundDiagnostics);
+                const changed = preparation.items.map(
+                    (entry, i) =>
+                        i >= index &&
+                        preflight[i] &&
+                        (diagnosticsChanged ||
+                            inbound.fingerprints.get(entry.aliasId) !==
+                                withoutDeletedAliasReferences(
+                                    preparation.inboundFingerprints.get(entry.aliasId),
+                                    deletedAliases,
+                                )),
+                );
+                if (changed.some(Boolean)) {
+                    outcomes.forEach((outcome, i) => {
+                        if (i >= index && preflight[i]) {
+                            outcome.reason = changed[i]
+                                ? 'inbound-references-changed'
+                                : 'batch-stopped-after-reference-change';
+                        }
+                    });
+                    break;
+                }
+                try {
+                    aliasObject = await this.getAuthorizedObject(item.aliasId, user);
+                    targetObject =
+                        item.finding.outcome === 'missing' ? await this.getAuthorizedObject(item.targetId, user) : null;
+                } catch {
+                    outcomes[index].status = 'failed';
+                    outcomes[index].reason = 'object-authorization-or-lookup-failed';
+                    for (let rest = index + 1; rest < preparation.items.length; rest++) {
+                        if (preflight[rest]) {
+                            outcomes[rest].reason = 'batch-stopped-after-validation-failure';
+                        }
+                    }
+                    break;
+                }
+                if (
+                    !aliasObject ||
+                    !aliasDeletionObjectMatches(aliasObject, item.finding) ||
+                    aliasObjectFingerprint(aliasObject) !== item.fingerprint
+                ) {
+                    outcomes[index].reason = 'alias-object-changed';
+                    continue;
+                }
+                if (item.finding.outcome === 'missing' && targetObject) {
+                    outcomes[index].reason = 'target-present';
+                    continue;
+                }
                 try {
                     deleteAttempted = true;
                     await this.aliasDeletionAccess!.deleteObject(item.aliasId, user);
+                    deletedAliases.add(item.aliasId);
                     outcomes[index].status = 'deleted';
                     outcomes[index].reason = undefined;
                 } catch {

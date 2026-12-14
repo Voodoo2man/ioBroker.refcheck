@@ -44,13 +44,15 @@ Supported adapters that are not installed are listed separately in the scan cove
 | `unresolved`    | Refcheck could not confidently determine a local target. This alone does not prove the reference is broken. |
 | `invalid`       | A source-specific setting is incomplete or invalid, such as an alias without a target.                      |
 
-Finding details show the source and location and provide guidance and navigation where available. For Text2Command rule findings, the location shows only the saved rule name, not trigger phrases or configuration paths. Instance-wide Text2Command findings are labeled as global settings and are not attributed to any rule. Aura read and write references to the same data point in the same widget field appear as one finding with usage `read/write`, including in previously saved reports. Reusing the same group definition or renaming a widget does not add another finding for that field. Different widget fields remain separate. Incomplete scans may retain findings as stale for review; a failed scan does not replace the previous report. Disabled-instance findings are shown as inactive and are excluded from active finding counts.
+Finding details show the source and location and provide guidance and navigation where available. For Text2Command rule findings, the location shows only the saved rule name, not trigger phrases or configuration paths. Instance-wide Text2Command findings are labeled as global settings and are not attributed to any rule. Aura read and write references to the same data point in the same widget field appear as one finding with usage `read/write`, including in previously saved reports. Reusing the same group definition or renaming a widget does not add another finding for that field. Different widget fields remain separate. Incomplete scans may retain findings as stale for review; stale findings are marked and excluded from active counts. A failed scan does not replace the previous report, and the dashboard distinguishes source, timeout and storage failures. Disabled-instance findings are shown as inactive and are excluded from active finding counts.
+
+Ignore rules can be changed after the current scan or alias deletion finishes. JavaScript finding identities are independent of comment, whitespace, line and column changes. Identical calls are distinguished by occurrence order. To avoid silently ignoring a different call after a script's code changes, affected findings may receive new identities; review their ignore settings again. Existing unique findings retain their ignored status when migrated, while old duplicate findings are migrated only when their positions still match. Up to 2,000 JavaScript reference identities can be retained for ignored findings. If this limit prevents safe retention, the scan fails without replacing the previous report and the log explains that the ignore rules or duplicate references need review.
 
 An **Enum error** indicates a missing IoT reference in an enum member under `enum.rooms.*` or `enum.functions.*`. Refcheck checks these members when `native.amazonAlexaV3` is enabled and `detectionMethod` is not `devices`. It can remove that exact member after confirmation and then starts a new scan.
 
 ## Repairing and deleting aliases
 
-An alias finding can be repaired through the object picker; Refcheck starts a new scan after the target is changed. Eligible `alias.0.*` objects can be deleted individually or in batches of up to 25 after review and confirmation. Deletion removes only the alias object, never its target, and creates a JSON backup first.
+An alias finding can be repaired through the object picker; Refcheck starts a new scan after the target is changed. Eligible `alias.0.*` objects can be deleted individually or in batches of up to 25 after review and confirmation. Before deleting each alias, Refcheck checks incoming references again and stops if the assessed references have changed; prepare and review the deletion again in that case. This repeated check can make large batches take longer. Reference coverage remains partial and can change between the check and deletion. Deletion removes only the alias object, never its target, and creates a JSON backup first.
 
 Backups are stored in the instance data directory; at most 32 are retained and they are not removed automatically. Download and review a backup before restoring it: importing an object with an existing ID may overwrite that object. On Windows, backup access is restricted to the account running the adapter, and deletion fails if this protection cannot be verified.
 
@@ -63,8 +65,8 @@ Paths are relative to `refcheck.<n>`. Output states are acknowledged.
 | `scan`     | boolean | Write `true` with `ack: false` to request a scan. Refcheck acknowledges by resetting it to `false`.      |
 | `status`   | string  | `idle`, `running`, `complete`, `partial`, `not-installed`, `skipped`, or `error`.                        |
 | `lastScan` | number  | Time of the last saved scan in Unix milliseconds, or `0` before the first scan.                          |
-| `findings` | number  | Non-ignored issue findings on active configurations; stale findings remain counted until verified again. |
-| `hints`    | number  | Non-ignored dynamic or unresolved findings on active configurations.                                     |
+| `findings` | number  | Non-ignored, non-stale issue findings on active configurations.                                           |
+| `hints`    | number  | Non-ignored, non-stale dynamic or unresolved findings on active configurations.                           |
 
 Requests written to `refcheck.<n>.scan` are also controlled by that state's ioBroker ACL.
 
@@ -81,6 +83,10 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 Dependabot npm updates wait at least seven days before normal version-update PRs are opened. Major Node type updates are blocked. To opt in to an automated merge after review, approve the exact commit, apply the `dependabot-automerge` label, and run or rerun **Test and Release**. The workflow only merges successful npm Dependabot PRs targeting `main` that change only the manifest or lockfile. Actions updates always require a manual merge.
 
 ## Changelog
+### **WORK IN PROGRESS**
+
+- (Voodoo2man) Corrected JavaScript reference checks and improved scan result reliability, accessibility, and alias deletion safety.
+
 ### 0.0.7 (2026-12-14)
 
 - (Voodoo2man) Fixed scan coverage so uninstalled adapters no longer made reference issue scans appear partial, recorded partial coverage reasons and intentional exclusions in scan history, and improved scan failure diagnostics.

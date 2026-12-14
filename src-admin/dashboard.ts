@@ -454,6 +454,10 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Deleted',
         aliasBatchSkipped: 'Skipped',
         aliasBatchFailed: 'Failed',
+        aliasBatchReferencesChanged: 'Incoming references changed. Prepare the deletion again.',
+        aliasBatchStoppedAfterReferenceChange:
+            'Deletion stopped after incoming references changed. Prepare the deletion again.',
+        aliasBatchReferenceCheckFailed: 'Incoming references could not be checked. Prepare the deletion again.',
         aliasBatchError: 'The batch could not be prepared or confirmed. Refresh the findings and try again.',
         aliasBatchSelectLimitExceeded: 'The batch limit is 25. Narrow the filter or select fewer shown findings.',
         aliasBatchNoEligible: 'No eligible alias findings are in this filter.',
@@ -510,6 +514,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Choose an instance',
         noFindings: 'No findings in this report.',
         scanError: 'The last scan reported an error.',
+        scanSourceFailure: 'Scan source failed',
+        scanTimeout: 'Scan timed out',
+        scanFailed: 'Scan failed',
+        scanStorageFailure: 'Saving scan results failed',
         download: 'Download report',
         instance: 'Instance',
         kind: 'Reference',
@@ -772,6 +780,11 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Gelöscht',
         aliasBatchSkipped: 'Übersprungen',
         aliasBatchFailed: 'Fehlgeschlagen',
+        aliasBatchReferencesChanged: 'Eingehende Referenzen haben sich geändert. Bereiten Sie die Löschung erneut vor.',
+        aliasBatchStoppedAfterReferenceChange:
+            'Die Löschung wurde wegen geänderter eingehender Referenzen gestoppt. Bereiten Sie sie erneut vor.',
+        aliasBatchReferenceCheckFailed:
+            'Eingehende Referenzen konnten nicht geprüft werden. Bereiten Sie die Löschung erneut vor.',
         aliasBatchError:
             'Der Stapel konnte nicht vorbereitet oder bestätigt werden. Aktualisiere die Befunde und versuche es erneut.',
         aliasBatchSelectLimitExceeded:
@@ -836,6 +849,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Instanz wählen',
         noFindings: 'Keine Befunde in diesem Bericht.',
         scanError: 'Der letzte Scan meldete einen Fehler.',
+        scanSourceFailure: 'Scanquelle fehlgeschlagen',
+        scanTimeout: 'Zeitüberschreitung beim Scan',
+        scanFailed: 'Scan fehlgeschlagen',
+        scanStorageFailure: 'Speichern der Scanergebnisse fehlgeschlagen',
         download: 'Bericht herunterladen',
         instance: 'Instanz',
         kind: 'Referenz',
@@ -1097,6 +1114,10 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Удалён',
         aliasBatchSkipped: 'Пропущен',
         aliasBatchFailed: 'Ошибка',
+        aliasBatchReferencesChanged: 'Входящие ссылки изменились. Подготовьте удаление заново.',
+        aliasBatchStoppedAfterReferenceChange:
+            'Удаление остановлено из-за изменения входящих ссылок. Подготовьте его заново.',
+        aliasBatchReferenceCheckFailed: 'Не удалось проверить входящие ссылки. Подготовьте удаление заново.',
         aliasBatchError: 'Не удалось подготовить или подтвердить пакет. Обновите результаты и повторите попытку.',
         aliasBatchSelectLimitExceeded: 'Лимит пакета — 25. Уточните фильтр или выберите меньше видимых результатов.',
         aliasBatchNoEligible: 'В этом фильтре нет подходящих результатов по псевдонимам.',
@@ -1156,6 +1177,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Выберите экземпляр',
         noFindings: 'В этом отчёте нет результатов.',
         scanError: 'При последнем сканировании произошла ошибка.',
+        scanSourceFailure: 'Ошибка источника сканирования',
+        scanTimeout: 'Время сканирования истекло',
+        scanFailed: 'Ошибка сканирования',
+        scanStorageFailure: 'Ошибка сохранения результатов',
         download: 'Скачать отчёт',
         instance: 'Экземпляр',
         kind: 'Ссылка',
@@ -1419,6 +1444,11 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Eliminado',
         aliasBatchSkipped: 'Ignorado',
         aliasBatchFailed: 'Falhou',
+        aliasBatchReferencesChanged: 'As referências de entrada mudaram. Prepare a eliminação novamente.',
+        aliasBatchStoppedAfterReferenceChange:
+            'A eliminação foi interrompida porque as referências de entrada mudaram. Prepare-a novamente.',
+        aliasBatchReferenceCheckFailed:
+            'Não foi possível verificar as referências de entrada. Prepare a eliminação novamente.',
         aliasBatchError: 'Não foi possível preparar ou confirmar o lote. Atualize os resultados e tente novamente.',
         aliasBatchSelectLimitExceeded:
             'O limite do lote é 25. Restrinja o filtro ou selecione menos resultados visíveis.',
@@ -1480,6 +1510,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Escolher uma instância',
         noFindings: 'Não há resultados neste relatório.',
         scanError: 'A última análise comunicou um erro.',
+        scanSourceFailure: 'Falha na fonte da análise',
+        scanTimeout: 'Tempo da análise esgotado',
+        scanFailed: 'Falha na análise',
+        scanStorageFailure: 'Falha ao guardar resultados',
         download: 'Transferir relatório',
         instance: 'Instância',
         kind: 'Referência',
@@ -1746,6 +1780,11 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Verwijderd',
         aliasBatchSkipped: 'Overgeslagen',
         aliasBatchFailed: 'Mislukt',
+        aliasBatchReferencesChanged: 'Inkomende verwijzingen zijn gewijzigd. Bereid de verwijdering opnieuw voor.',
+        aliasBatchStoppedAfterReferenceChange:
+            'Verwijderen is gestopt omdat inkomende verwijzingen zijn gewijzigd. Bereid dit opnieuw voor.',
+        aliasBatchReferenceCheckFailed:
+            'Inkomende verwijzingen konden niet worden gecontroleerd. Bereid de verwijdering opnieuw voor.',
         aliasBatchError:
             'De batch kon niet worden voorbereid of bevestigd. Vernieuw de bevindingen en probeer het opnieuw.',
         aliasBatchSelectLimitExceeded:
@@ -1807,6 +1846,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Een instantie kiezen',
         noFindings: 'Geen bevindingen in dit rapport.',
         scanError: 'De laatste scan heeft een fout gemeld.',
+        scanSourceFailure: 'Scanbron mislukt',
+        scanTimeout: 'Scantijd verstreken',
+        scanFailed: 'Scan mislukt',
+        scanStorageFailure: 'Opslaan van scanresultaten mislukt',
         download: 'Rapport downloaden',
         instance: 'Instantie',
         kind: 'Verwijzing',
@@ -2072,6 +2115,11 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Supprimé',
         aliasBatchSkipped: 'Ignoré',
         aliasBatchFailed: 'Échec',
+        aliasBatchReferencesChanged: 'Les références entrantes ont changé. Préparez à nouveau la suppression.',
+        aliasBatchStoppedAfterReferenceChange:
+            'La suppression a été interrompue car les références entrantes ont changé. Préparez-la à nouveau.',
+        aliasBatchReferenceCheckFailed:
+            'Les références entrantes n’ont pas pu être vérifiées. Préparez à nouveau la suppression.',
         aliasBatchError: 'Impossible de préparer ou confirmer le lot. Actualisez les constats et réessayez.',
         aliasBatchSelectLimitExceeded:
             'La limite du lot est de 25. Réduisez le filtre ou sélectionnez moins de constats visibles.',
@@ -2132,6 +2180,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Choisir une instance',
         noFindings: 'Aucun résultat dans ce rapport.',
         scanError: 'La dernière analyse a signalé une erreur.',
+        scanSourceFailure: 'Échec de la source',
+        scanTimeout: 'Délai d’analyse dépassé',
+        scanFailed: 'Échec de l’analyse',
+        scanStorageFailure: 'Échec de l’enregistrement des résultats',
         download: 'Télécharger le rapport',
         instance: 'Instance',
         kind: 'Référence',
@@ -2394,6 +2446,11 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Eliminato',
         aliasBatchSkipped: 'Ignorato',
         aliasBatchFailed: 'Non riuscito',
+        aliasBatchReferencesChanged: 'I riferimenti in ingresso sono cambiati. Prepara nuovamente l’eliminazione.',
+        aliasBatchStoppedAfterReferenceChange:
+            'Eliminazione interrotta per la modifica dei riferimenti in ingresso. Preparala nuovamente.',
+        aliasBatchReferenceCheckFailed:
+            'Impossibile verificare i riferimenti in ingresso. Prepara nuovamente l’eliminazione.',
         aliasBatchError: 'Impossibile preparare o confermare il gruppo. Aggiorna i risultati e riprova.',
         aliasBatchSelectLimitExceeded:
             'Il limite del gruppo è 25. Restringi il filtro o seleziona meno risultati visibili.',
@@ -2455,6 +2512,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Scegli un’istanza',
         noFindings: 'Nessun risultato in questo rapporto.',
         scanError: 'L’ultima scansione ha segnalato un errore.',
+        scanSourceFailure: 'Errore della sorgente',
+        scanTimeout: 'Tempo di scansione scaduto',
+        scanFailed: 'Scansione non riuscita',
+        scanStorageFailure: 'Salvataggio dei risultati non riuscito',
         download: 'Scarica rapporto',
         instance: 'Istanza',
         kind: 'Riferimento',
@@ -2722,6 +2783,11 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Eliminado',
         aliasBatchSkipped: 'Omitido',
         aliasBatchFailed: 'Error',
+        aliasBatchReferencesChanged: 'Las referencias entrantes han cambiado. Prepare de nuevo la eliminación.',
+        aliasBatchStoppedAfterReferenceChange:
+            'La eliminación se detuvo porque cambiaron las referencias entrantes. Prepárela de nuevo.',
+        aliasBatchReferenceCheckFailed:
+            'No se pudieron comprobar las referencias entrantes. Prepare de nuevo la eliminación.',
         aliasBatchError: 'No se pudo preparar o confirmar el lote. Actualiza los hallazgos e inténtalo de nuevo.',
         aliasBatchSelectLimitExceeded:
             'El límite del lote es 25. Reduce el filtro o selecciona menos hallazgos visibles.',
@@ -2784,6 +2850,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Elegir una instancia',
         noFindings: 'No hay resultados en este informe.',
         scanError: 'El último análisis notificó un error.',
+        scanSourceFailure: 'Error de la fuente',
+        scanTimeout: 'Tiempo de escaneo agotado',
+        scanFailed: 'Error de escaneo',
+        scanStorageFailure: 'Error al guardar resultados',
         download: 'Descargar informe',
         instance: 'Instancia',
         kind: 'Referencia',
@@ -3046,6 +3116,10 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Usunięto',
         aliasBatchSkipped: 'Pominięto',
         aliasBatchFailed: 'Niepowodzenie',
+        aliasBatchReferencesChanged: 'Odwołania przychodzące uległy zmianie. Przygotuj usunięcie ponownie.',
+        aliasBatchStoppedAfterReferenceChange:
+            'Usuwanie zatrzymano z powodu zmiany odwołań przychodzących. Przygotuj je ponownie.',
+        aliasBatchReferenceCheckFailed: 'Nie można sprawdzić odwołań przychodzących. Przygotuj usunięcie ponownie.',
         aliasBatchError: 'Nie można przygotować ani potwierdzić operacji. Odśwież wyniki i spróbuj ponownie.',
         aliasBatchSelectLimitExceeded: 'Limit partii to 25. Zawęź filtr lub wybierz mniej widocznych wyników.',
         aliasBatchNoEligible: 'Ten filtr nie zawiera kwalifikujących się wyników aliasów.',
@@ -3105,6 +3179,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Wybierz instancję',
         noFindings: 'W tym raporcie nie ma wyników.',
         scanError: 'Ostatnie skanowanie zgłosiło błąd.',
+        scanSourceFailure: 'Błąd źródła skanowania',
+        scanTimeout: 'Przekroczono czas skanowania',
+        scanFailed: 'Błąd skanowania',
+        scanStorageFailure: 'Błąd zapisu wyników',
         download: 'Pobierz raport',
         instance: 'Instancja',
         kind: 'Odwołanie',
@@ -3364,6 +3442,10 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: 'Видалено',
         aliasBatchSkipped: 'Пропущено',
         aliasBatchFailed: 'Помилка',
+        aliasBatchReferencesChanged: 'Вхідні посилання змінилися. Підготуйте видалення знову.',
+        aliasBatchStoppedAfterReferenceChange:
+            'Видалення зупинено через зміну вхідних посилань. Підготуйте його знову.',
+        aliasBatchReferenceCheckFailed: 'Не вдалося перевірити вхідні посилання. Підготуйте видалення знову.',
         aliasBatchError: 'Не вдалося підготувати або підтвердити пакет. Оновіть результати й повторіть спробу.',
         aliasBatchSelectLimitExceeded: 'Ліміт пакета — 25. Звузьте фільтр або виберіть менше видимих результатів.',
         aliasBatchNoEligible: 'У цьому фільтрі немає придатних результатів псевдонімів.',
@@ -3423,6 +3505,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: 'Виберіть екземпляр',
         noFindings: 'У цьому звіті немає результатів.',
         scanError: 'Під час останнього сканування сталася помилка.',
+        scanSourceFailure: 'Помилка джерела сканування',
+        scanTimeout: 'Час сканування вичерпано',
+        scanFailed: 'Помилка сканування',
+        scanStorageFailure: 'Помилка збереження результатів',
         download: 'Завантажити звіт',
         instance: 'Екземпляр',
         kind: 'Посилання',
@@ -3674,6 +3760,9 @@ const TEXT: Record<string, Record<string, string>> = {
         aliasBatchDeleted: '已删除',
         aliasBatchSkipped: '已跳过',
         aliasBatchFailed: '失败',
+        aliasBatchReferencesChanged: '传入引用已更改。请重新准备删除操作。',
+        aliasBatchStoppedAfterReferenceChange: '由于传入引用已更改，删除操作已停止。请重新准备。',
+        aliasBatchReferenceCheckFailed: '无法检查传入引用。请重新准备删除操作。',
         aliasBatchError: '无法准备或确认批量操作。请刷新结果并重试。',
         aliasBatchSelectLimitExceeded: '批量上限为 25。请缩小筛选范围或减少当前显示的选择。',
         aliasBatchNoEligible: '此筛选中没有符合条件的别名问题。',
@@ -3726,6 +3815,10 @@ const TEXT: Record<string, Record<string, string>> = {
         settings: '选择实例',
         noFindings: '此报告中没有检查结果。',
         scanError: '上次扫描报告了错误。',
+        scanSourceFailure: '扫描源失败',
+        scanTimeout: '扫描超时',
+        scanFailed: '扫描失败',
+        scanStorageFailure: '保存扫描结果失败',
         download: '下载报告',
         instance: '实例',
         kind: '引用',
@@ -3832,6 +3925,7 @@ let scanSettingsIdle: Promise<void> = Promise.resolve();
 
 let items: Finding[] = [];
 let total = 0;
+let findingCounts: { active: number; stale: number } | undefined;
 let offset = 0;
 let findingsRequest: Promise<void> | undefined;
 let findingsResetPending = false;
@@ -3897,7 +3991,14 @@ let historyComparison: HistoryComparison | undefined;
 let historyCompareLoading = false;
 let historyCompareError = '';
 let modalFinding: Finding | undefined;
-let modalOpener: HTMLElement | null = null;
+let modalOpenerKey = '';
+function restoreFindingFocus(): void {
+    const opener = [...app.querySelectorAll<HTMLElement>('[data-finding]')].find(
+        el => el.dataset.finding === modalOpenerKey,
+    );
+    opener?.focus({ preventScroll: true });
+    modalOpenerKey = '';
+}
 let vis2EditorError = false;
 let auraFrontendError = false;
 let sourceLineLoadingKey = '';
@@ -5348,12 +5449,18 @@ function render(): void {
 function renderScanSummary(): string {
     const report = currentStatus.report;
     const active = currentStatus.running;
+    const errorKey: Record<string, string> = {
+        'source-failure': 'scanSourceFailure',
+        'scan-timeout': 'scanTimeout',
+        'scan-failed': 'scanFailed',
+        'storage-failure': 'scanStorageFailure',
+    };
     const summary = active
         ? `${t('scanning')}${report ? ` · ${date(report.finishedAt)}` : ''}`
         : report
           ? `${t('lastScan')}: ${date(report.finishedAt)}`
           : t('noReport');
-    return `<section class="page-action-bar scan-summary" aria-labelledby="scanSummaryTitle"><div><h2 id="scanSummaryTitle">${esc(t('referenceIssuesTab'))}</h2><p class="muted">${esc(summary)}</p>${currentStatus.lastError ? `<div class="scan-summary-meta"><span class="badge bad">${esc(t('scanError'))}</span></div>` : ''}${active ? `<div class="progress" aria-label="${esc(t('scanning'))}"></div>` : ''}</div><button class="button button-primary" data-action="start" ${active || targetUsageLoading || !selected || errorMessage === t('acl') ? 'disabled' : ''}>${active ? esc(t('scanning')) : esc(t('start'))}</button></section>`;
+    return `<section class="page-action-bar scan-summary" aria-labelledby="scanSummaryTitle"><div><h2 id="scanSummaryTitle">${esc(t('referenceIssuesTab'))}</h2><p class="muted">${esc(summary)}</p>${currentStatus.lastError ? `<div class="scan-summary-meta"><span class="badge bad">${esc(t(errorKey[currentStatus.lastError] ?? 'scanError'))}</span></div>` : ''}${active ? `<div class="progress" aria-label="${esc(t('scanning'))}"></div>` : ''}</div><button class="button button-primary" data-action="start" ${active || targetUsageLoading || !selected || errorMessage === t('acl') ? 'disabled' : ''}>${active ? esc(t('scanning')) : esc(t('start'))}</button></section>`;
 }
 function renderIntegrationSummary(report?: ScanReport): string {
     if (!report) {
@@ -5602,12 +5709,17 @@ function renderAliasDeletionDialog(): string {
             : '';
     const backup = `<section class="alias-batch-backup"><strong>${esc(t(preview ? 'aliasBatchBackupPreview' : 'aliasBatchBackupReady'))}</strong><p><code>${esc(preparation.backup.fileName)}</code> (UTC) · ${preparation.backup.byteLength} bytes</p><details><summary>${esc(t('details'))}</summary><p>${esc(t('aliasBatchBackupFormat'))}</p><p>${esc(t('aliasBatchBackupRetention'))}</p><p>${esc(t('aliasBatchBackupRestore'))}</p></details><button class="button button-secondary" data-action="downloadAliasDeletionBackup" ${aliasDeletionBusy ? 'disabled' : ''}>${esc(t('aliasBatchBackupDownload'))}</button></section>`;
     const confirmPhase = aliasDeletionDialog.phase === 'confirm';
+    const reasonKeys: Record<string, string> = {
+        'inbound-references-changed': 'aliasBatchReferencesChanged',
+        'batch-stopped-after-reference-change': 'aliasBatchStoppedAfterReferenceChange',
+        'inbound-reference-check-failed': 'aliasBatchReferenceCheckFailed',
+    };
     const results =
         aliasDeletionDialog.phase === 'result'
             ? `<h3>${esc(t('aliasBatchResult'))}</h3><ul class="alias-batch-results">${aliasDeletionDialog.result.outcomes
                   .map(
                       outcome =>
-                          `<li><span class="badge ${outcome.status === 'deleted' ? 'good' : outcome.status === 'failed' ? 'bad' : 'warn'}">${esc(t(`aliasBatch${outcome.status[0].toUpperCase()}${outcome.status.slice(1)}`))}</span> <code>${esc(outcome.aliasId)}</code> → <code>${esc(outcome.targetId)}</code></li>`,
+                          `<li><span class="badge ${outcome.status === 'deleted' ? 'good' : outcome.status === 'failed' ? 'bad' : 'warn'}">${esc(t(`aliasBatch${outcome.status[0].toUpperCase()}${outcome.status.slice(1)}`))}</span> <code>${esc(outcome.aliasId)}</code> → <code>${esc(outcome.targetId)}</code>${outcome.reason && Object.hasOwn(reasonKeys, outcome.reason) ? ` <span>— ${esc(t(reasonKeys[outcome.reason]))}</span>` : ''}</li>`,
                   )
                   .join(
                       '',
@@ -5628,7 +5740,7 @@ function renderFindings(): string {
             ),
         ),
     ];
-    return `<section class="card"><div class="card-heading"><h3>${esc(t('findings'))} <span class="muted">(${total})</span></h3><button class="button button-secondary" data-action="export">${esc(t('export'))}</button></div><div class="toolbar"><input class="search" id="query" type="search" placeholder="${esc(t('search'))}" value="${esc(filters.query)}" aria-label="${esc(t('search'))}"><div class="filters"><label class="sr-only" for="filterSource">${esc(t('source'))}</label><select class="control" id="filterSource"><option value="">${esc(t('source'))}</option>${sources.map(s => `<option value="${esc(s)}" ${filters.sourceId === s ? 'selected' : ''}>${esc(sourceLabel(s))}</option>`).join('')}</select><label class="sr-only" for="filterInstance">${esc(t('instance'))}</label><select class="control" id="filterInstance"><option value="">${esc(t('instance'))}</option>${sourceInstances.map(id => `<option value="${esc(id)}" ${filters.instanceId === id ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select>${renderOutcomeFilter()}<label class="sr-only" for="filterStatus">${esc(t('status'))}</label><select class="control" id="filterStatus"><option value="">${esc(t('status'))}</option>${['active', 'inactive', 'stale', 'ignored'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${esc(t(s))}</option>`).join('')}</select></div></div><div class="alias-batch-toolbar"><p class="alias-batch-instruction">${esc(t('aliasBatchSelectHint'))}</p><div class="alias-batch-selection"><span class="muted">${esc(t('aliasBatchSelected'))}: ${selectedCount} / 25</span><button class="button button-secondary alias-batch-selection-action" data-action="selectFilteredAliasFindings" title="${esc(t('aliasBatchSelectAll'))}" aria-label="${esc(t('aliasBatchSelectAll'))}" ${!currentStatus.report || currentStatus.running ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h14v14M3 7h14v14H3z"></path><path d="m6 14 3 3 5-6"></path></svg></button><button class="button button-quiet alias-batch-selection-action" data-action="clearAliasDeletionSelection" title="${esc(t('aliasBatchClear'))}" aria-label="${esc(t('aliasBatchClear'))}" ${!selectedCount ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="m8 8 8 8m0-8-8 8"></path></svg></button></div>${selectedCount ? `<button class="button button-danger alias-batch-review" data-action="prepareAliasDeletion" ${currentStatus.running || aliasDeletionBusy ? 'disabled' : ''}>${esc(aliasDeletionBusy ? t('aliasBatchPreparing') : t('aliasBatchPrepare'))}</button>` : ''}</div>${aliasDeletionSelectionNotice ? `<div class="alert" role="status">${esc(aliasDeletionSelectionNotice)}</div>` : ''}<div class="table-list">${renderFindingList(items)}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${offset >= total ? esc(t('allLoaded')) : `${items.length} / ${total}`}</span>${offset < total ? `<button class="button button-secondary" id="findingsLoadMore" data-action="more">${esc(t('loadingMore'))}</button>` : ''}</div></section>`;
+    return `<section class="card"><div class="card-heading"><h3>${esc(t('findings'))} <span class="muted">(${total})</span>${findingCounts ? ` <span class="muted">${esc(t('active'))}: ${findingCounts.active} · ${esc(t('stale'))}: ${findingCounts.stale}</span>` : ''}</h3><button class="button button-secondary" data-action="export">${esc(t('export'))}</button></div><div class="toolbar"><input class="search" id="query" type="search" placeholder="${esc(t('search'))}" value="${esc(filters.query)}" aria-label="${esc(t('search'))}"><div class="filters"><label class="sr-only" for="filterSource">${esc(t('source'))}</label><select class="control" id="filterSource"><option value="">${esc(t('source'))}</option>${sources.map(s => `<option value="${esc(s)}" ${filters.sourceId === s ? 'selected' : ''}>${esc(sourceLabel(s))}</option>`).join('')}</select><label class="sr-only" for="filterInstance">${esc(t('instance'))}</label><select class="control" id="filterInstance"><option value="">${esc(t('instance'))}</option>${sourceInstances.map(id => `<option value="${esc(id)}" ${filters.instanceId === id ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select>${renderOutcomeFilter()}<label class="sr-only" for="filterStatus">${esc(t('status'))}</label><select class="control" id="filterStatus"><option value="">${esc(t('status'))}</option>${['active', 'inactive', 'stale', 'ignored'].map(s => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${esc(t(s))}</option>`).join('')}</select></div></div><div class="alias-batch-toolbar"><p class="alias-batch-instruction">${esc(t('aliasBatchSelectHint'))}</p><div class="alias-batch-selection"><span class="muted">${esc(t('aliasBatchSelected'))}: ${selectedCount} / 25</span><button class="button button-secondary alias-batch-selection-action" data-action="selectFilteredAliasFindings" title="${esc(t('aliasBatchSelectAll'))}" aria-label="${esc(t('aliasBatchSelectAll'))}" ${!currentStatus.report || currentStatus.running ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h14v14M3 7h14v14H3z"></path><path d="m6 14 3 3 5-6"></path></svg></button><button class="button button-quiet alias-batch-selection-action" data-action="clearAliasDeletionSelection" title="${esc(t('aliasBatchClear'))}" aria-label="${esc(t('aliasBatchClear'))}" ${!selectedCount ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="m8 8 8 8m0-8-8 8"></path></svg></button></div>${selectedCount ? `<button class="button button-danger alias-batch-review" data-action="prepareAliasDeletion" ${currentStatus.running || aliasDeletionBusy ? 'disabled' : ''}>${esc(aliasDeletionBusy ? t('aliasBatchPreparing') : t('aliasBatchPrepare'))}</button>` : ''}</div>${aliasDeletionSelectionNotice ? `<div class="alert" role="status">${esc(aliasDeletionSelectionNotice)}</div>` : ''}<div class="table-list">${renderFindingList(items)}</div><div class="card-heading" style="margin-top:14px"><span class="muted">${offset >= total ? esc(t('allLoaded')) : `${items.length} / ${total}`}</span>${offset < total ? `<button class="button button-secondary" id="findingsLoadMore" data-action="more">${esc(t('loadingMore'))}</button>` : ''}</div></section>`;
 }
 function renderFindingList(list: Finding[]): string {
     if (!list.length) {
@@ -5647,9 +5759,9 @@ function renderFindingList(list: Finding[]): string {
             const name = findingId(f) || findingLabel(f);
             const source = findingSource(f);
             const instance = f.kind === 'enum-member' ? '' : f.instanceId.replace(/^system\.adapter\./u, '');
-            const severity = f.outcome === 'missing' || f.outcome === 'invalid' ? 'bad' : 'warn';
+            const severity = !f.stale && (f.outcome === 'missing' || f.outcome === 'invalid') ? 'bad' : 'warn';
             const unconfiguredAlias = f.kind === 'alias-target-unconfigured';
-            const outcome = `${findingLabel(f)}${f.ignored ? ` · ${t('ignored')}` : ''}`;
+            const outcome = `${findingLabel(f)}${f.stale ? ` · ${t('stale')}` : ''}${f.ignored ? ` · ${t('ignored')}` : ''}`;
             const selectable = activeView === 'findings' && aliasBatchDeletable(f);
             const checked = aliasDeletionSelection.has(f.key);
             const checkbox = selectable
@@ -5657,7 +5769,7 @@ function renderFindingList(list: Finding[]): string {
                 : activeView === 'findings'
                   ? '<span class="alias-batch-checkbox-placeholder" aria-hidden="true"></span>'
                   : '';
-            const row = `<button class="finding-row${unconfiguredAlias ? ' finding-row-alias-unconfigured' : ''}" data-finding="${esc(f.key)}" aria-label="${esc(t('openFinding'))}: ${esc(name)} · ${esc(source)}${instance ? ` · ${esc(instance)}` : ''}${name !== outcome ? ` · ${esc(outcome)}` : ''}">
+            const row = `<button class="finding-row${f.stale ? ' finding-row-stale' : ''}${unconfiguredAlias ? ' finding-row-alias-unconfigured' : ''}" data-finding="${esc(f.key)}" aria-label="${esc(t('openFinding'))}: ${esc(name)} · ${esc(source)}${instance ? ` · ${esc(instance)}` : ''}${name !== outcome ? ` · ${esc(outcome)}` : ''}">
             <span class="finding-content"><span class="finding-id">${esc(name)}</span><span class="finding-location">${esc(where(f))}</span></span>
             <span class="finding-source"><span class="finding-source-label">${esc(t('sourceName'))}</span><strong>${esc(source)}</strong>${instance && instance !== source ? `<span class="finding-instance">${esc(instance)}</span>` : ''}</span>
             <span class="badge finding-outcome ${severity}${unconfiguredAlias ? ' alias-without-target' : ''}">${esc(outcome)}</span>
@@ -5886,7 +5998,7 @@ function renderModal(f: Finding): string {
     const otherActions = findingId(f)
         ? `<button class="button button-secondary" id="copyFindingId" data-action="copy">${esc(t('copy'))}</button>`
         : '';
-    const ignoreActions = `<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}">${esc(f.ignored ? t('unignore') : t('ignore'))}</button>`;
+    const ignoreActions = `<button class="button button-quiet" data-action="ignore" data-key="${esc(f.key)}" ${currentStatus.running ? 'disabled' : ''}>${esc(f.ignored ? t('unignore') : t('ignore'))}</button>`;
     const destructiveActions = `${canRemoveEnumMember ? `<button class="button button-danger" id="removeEnumMember" data-action="removeEnumMember" ${currentStatus.running || enumMemberStatus === 'enumMemberRemoving' ? 'disabled' : ''}>${esc(t(enumMemberStatus === 'enumMemberRemoving' ? 'enumMemberRemoving' : 'removeEnumMember'))}</button>` : ''}${canRemoveAliasObject ? `<button class="button button-danger" id="removeAliasObject" data-action="removeAlias" ${currentStatus.running ? 'disabled' : ''}>${esc(t('removeAliasObject'))}</button>` : ''}`;
     const actionGroup = (key: string, actions: string, className = ''): string =>
         actions
@@ -6166,7 +6278,7 @@ function bind(): void {
     });
     app.querySelectorAll<HTMLElement>('[data-finding]').forEach(el =>
         el.addEventListener('click', () => {
-            modalOpener = el;
+            modalOpenerKey = el.dataset.finding ?? '';
             modalFinding = items.find(f => f.key === el.dataset.finding);
             vis2EditorError = false;
             auraFrontendError = false;
@@ -6404,9 +6516,8 @@ async function saveAliasTarget(finding: Finding, targetId: string, reportId: str
         sourceLineLoadingKey = '';
         sourceLineResult = undefined;
         copyStatus = '';
-        modalOpener?.focus();
-        modalOpener = null;
         render();
+        restoreFindingFocus();
         await refresh();
     } catch (error) {
         if (!isCurrentAliasFinding(finding, instance, reportId)) {
@@ -6460,9 +6571,8 @@ async function removeEnumMemberWithConfirmation(finding: Finding): Promise<void>
         sourceLineLoadingKey = '';
         sourceLineResult = undefined;
         copyStatus = '';
-        modalOpener?.focus();
-        modalOpener = null;
         render();
+        restoreFindingFocus();
         await refresh();
     } catch (error) {
         if (!isCurrentEnumMemberFinding(finding, instance, reportId)) {
@@ -7279,8 +7389,7 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
         enumMemberStatus = '';
         aliasObjectStatus = '';
         render();
-        modalOpener?.focus();
-        modalOpener = null;
+        restoreFindingFocus();
         return;
     }
     if (name === 'targetUsageBackdrop') {
@@ -7498,6 +7607,7 @@ async function action(name: string, el: HTMLElement, event: MouseEvent): Promise
             modalFinding = undefined;
             errorMessage = '';
             await loadFindings(true);
+            restoreFindingFocus();
         } catch (e) {
             showError(e);
         }
@@ -7600,6 +7710,7 @@ function loadFindings(reset: boolean): Promise<void> {
         findingsRevision++;
         offset = 0;
         items = [];
+        findingCounts = undefined;
         findingsResetPending = true;
         findingsAutoLoadBlocked = false;
     }
@@ -7619,6 +7730,19 @@ function loadFindings(reset: boolean): Promise<void> {
                     limit: RESULT_LIMIT,
                     ...filters,
                 });
+                const counts = resetRequest
+                    ? await Promise.all(
+                          ['active', 'stale'].map(status =>
+                              send<{ reportId?: string; total: number }>('findings', {
+                                  ...filters,
+                                  status,
+                                  offset: 0,
+                                  limit: 1,
+                                  reportId: response.reportId,
+                              }),
+                          ),
+                      ).catch(() => undefined)
+                    : undefined;
                 if (revision === findingsRevision && requestInstance === selected) {
                     if (response.reportId !== aliasDeletionSelectionReportId) {
                         clearAliasDeletionSelection();
@@ -7636,6 +7760,9 @@ function loadFindings(reset: boolean): Promise<void> {
                     });
                     items = previousItems.concat(newItems);
                     total = response.total || 0;
+                    if (counts && counts.every(count => count.reportId === response.reportId)) {
+                        findingCounts = { active: counts[0].total, stale: counts[1].total };
+                    }
                     offset = requestedOffset + pageItems.length;
                     findingsAutoLoadBlocked = pageItems.length === 0 && offset < total;
                     render();
@@ -7768,6 +7895,7 @@ function selectInstance(instance: string): void {
     findingsAutoLoadBlocked = false;
     items = [];
     total = 0;
+    findingCounts = undefined;
     offset = 0;
     currentStatus = { running: false };
     errorMessage = '';
@@ -7918,8 +8046,7 @@ function init(): void {
             enumMemberStatus = '';
             aliasObjectStatus = '';
             render();
-            modalOpener?.focus();
-            modalOpener = null;
+            restoreFindingFocus();
         }
     });
     const theme = new URLSearchParams(location.search).get('react');

@@ -512,9 +512,35 @@ function decode(text: string): Snapshot {
     ) {
         throw new Error('Invalid saved report');
     }
+    let report = value.report as Report | undefined;
+    if (report?.javascriptReferences !== undefined) {
+        const references: unknown = report.javascriptReferences;
+        if (
+            !Array.isArray(references) ||
+            references.length > ignoreLimit ||
+            !references.every(
+                reference =>
+                    record(reference) &&
+                    reference.sourceId === 'javascript' &&
+                    typeof reference.key === 'string' &&
+                    /^[a-f0-9]{64}$/u.test(reference.key) &&
+                    typeof reference.instanceId === 'string' &&
+                    typeof reference.targetId === 'string' &&
+                    typeof reference.kind === 'string' &&
+                    typeof reference.usage === 'string' &&
+                    Array.isArray(reference.expected) &&
+                    reference.expected.every(item => typeof item === 'string') &&
+                    record(reference.location) &&
+                    (reference.identityContext === undefined || typeof reference.identityContext === 'string'),
+            )
+        ) {
+            const { javascriptReferences: _invalid, ...rest } = report;
+            report = rest;
+        }
+    }
     return {
         version: 1,
-        ...(value.report === undefined ? {} : { report: value.report as unknown as Report }),
+        ...(report === undefined ? {} : { report }),
         history: history as HistoryItem[],
         ignored: ignored as string[],
         ...(scanScope === undefined ? {} : { scanScope }),

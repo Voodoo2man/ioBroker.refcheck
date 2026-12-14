@@ -25,6 +25,7 @@ export interface Candidate {
     usage: Usage;
     kind: string;
     location: Location;
+    identityContext?: string;
     inactive?: boolean;
     uncertain?: boolean;
     alternativeIds?: readonly string[];
@@ -34,6 +35,8 @@ export interface Candidate {
 export interface Diagnostic {
     code: string;
     location?: Location;
+    /** Internal extraction metadata for a diagnostic shared by multiple scripts. */
+    affectedScriptIds?: ReadonlySet<string>;
 }
 
 export type Coverage = 'complete' | 'partial' | 'not-installed' | 'skipped' | 'error';
@@ -111,4 +114,5 @@ export interface Report {
     coverage: Coverage;
     sources: SourceReport[];
     findings: Finding[];
+    javascriptReferences?: (Candidate & { key: string })[];
 }

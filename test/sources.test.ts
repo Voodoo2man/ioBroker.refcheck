@@ -152,6 +152,305 @@ void test('JavaScript parses literal API references, preserves inactive scripts 
     assert.ok(refs.every(ref => ref.inactive === true));
 });
 
+void test('JavaScript resolves sandbox fallback IDs in upstream lookup order without changing foreign or async calls', async () => {
+    const script = javascriptScript(
+        'script.js.lookup',
+        'javascript.0',
+        `
+        getState('local.path'); getState('both.path'); getState('local.path', callback);
+        getStateAsync('local.path'); setState('local.path', 1); setState('both.path', 1);
+        existsState('local.path'); getForeignState('local.path'); getObject('local.path');
+    `,
+    );
+    const objectMap = Object.fromEntries(
+        ['local.path', 'both.path', 'javascript.0.local.path', 'javascript.0.both.path']
+            .filter(id => id !== 'local.path')
+            .map(id => [id, fixtureObject({ _id: id, common: {}, native: {} })]),
+    );
+    const [extraction] = await collect(
+        javascriptSource,
+        context({
+            instances: ['javascript.0'],
+            objects: [script],
+            objectMap,
+            states: { 'javascript.0.local.path': 1, 'both.path': 1, 'javascript.0.both.path': 1 },
+        }),
+    );
+    assert.deepEqual(
+        extraction.candidates.map(item => item.targetId),
+        [
+            'javascript.0.local.path',
+            'both.path',
+            'local.path',
+            'local.path',
+            'javascript.0.local.path',
+            'both.path',
+            'local.path',
+            'local.path',
+            'local.path',
+        ],
+    );
+});
+
+void test('JavaScript resolves getState without a callback but keeps callback and shadowed undefined lookups exact', async () => {
+    const script = javascriptScript(
+        'script.js.optional-callback',
+        'javascript.0',
+        `
+            getState('local.path', undefined);
+            getState('local.path', (undefined));
+            getState('local.path', null);
+            getState('local.path', void 0);
+            getState('local.path', (error, state) => {});
+            function lookup(undefined) { getState('local.path', undefined); }
+        `,
+    );
+    const [extraction] = await collect(
+        javascriptSource,
+        context({
+            instances: ['javascript.0'],
+            objects: [script],
+            states: { 'javascript.0.local.path': 1 },
+        }),
+    );
+    assert.deepEqual(
+        extraction.candidates.map(item => item.targetId),
+        [
+            'javascript.0.local.path',
+            'javascript.0.local.path',
+            'javascript.0.local.path',
+            'javascript.0.local.path',
+            'local.path',
+            'local.path',
+        ],
+    );
+});
+
+void test('JavaScript resolves local fallback targets for disabled instances', async () => {
+    const script = javascriptScript('script.js.disabled', 'javascript.0', "getState('room.temperature');");
+    const [extraction] = await collect(
+        javascriptSource,
+        context({
+            instances: ['javascript.0'],
+            disabledInstances: ['javascript.0'],
+            objects: [script],
+            states: { 'javascript.0.room.temperature': 1 },
+        }),
+    );
+    assert.equal(extraction.candidates[0].targetId, 'javascript.0.room.temperature');
+    assert.equal(extraction.candidates[0].inactive, true);
+});
+
+void test('JavaScript reads both getHistory options signatures and does not suppress conditional creation', async () => {
+    const script = javascriptScript(
+        'script.js.history',
+        'javascript.0',
+        `
+        getHistory({ id: 'sensor.0.one' }, callback);
+        getHistory('history.0', { id: 'sensor.0.two' }, callback);
+        getHistoryAsync('history.0', { id: 'sensor.0.three' });
+        getHistory('history.0', options, callback);
+        if (false) createState('local.path');
+        function neverCalled() { createState('other.path'); }
+        getStateAsync('javascript.0.local.path');
+        getStateAsync('javascript.0.other.path');
+    `,
+    );
+    const [extraction] = await collect(javascriptSource, context({ instances: ['javascript.0'], objects: [script] }));
+    assert.deepEqual(
+        extraction.candidates.map(item => item.targetId),
+        ['sensor.0.one', 'sensor.0.two', 'sensor.0.three', 'javascript.0.local.path', 'javascript.0.other.path'],
+    );
+    assert.equal(extraction.usageUncertain, true);
+});
+
+void test('normal scan reports partial JavaScript coverage for dynamic history options', async () => {
+    for (const call of [
+        "getHistory('history.0', options, callback);",
+        'getHistory({ id: dynamicId }, callback);',
+        'getHistory(options, callback);',
+    ]) {
+        const script = javascriptScript('script.js.history-dynamic', 'javascript.0', call);
+        const report = await scan(context({ instances: ['javascript.0'], objects: [script] }), [javascriptSource]);
+        assert.equal(report.coverage, 'partial');
+        assert.equal(report.sources[0].coverage, 'partial');
+        assert.ok(report.sources[0].diagnostics.some(item => item.code === 'javascript-history-dynamic'));
+    }
+});
+
+void test('JavaScript only suppresses immediately sequenced awaited creation and reports unsafe creation', async () => {
+    const script = javascriptScript(
+        'script.js.creation',
+        'javascript.0',
+        `
+        await createStateAsync('safe.path');
+        getStateAsync('javascript.0.safe.path');
+        createStateAsync('unawaited');
+        getStateAsync('javascript.0.unawaited');
+        if (condition) await createStateAsync('conditional');
+        getStateAsync('javascript.0.conditional');
+        await createStateAsync('notAdjacent');
+        maybeDelete();
+        getStateAsync('javascript.0.notAdjacent');
+        function neverCalled() { createState('nested'); }
+        getStateAsync('javascript.0.nested');
+    `,
+    );
+    const ctx = context({ instances: ['javascript.0'], objects: [script] });
+    const [extraction] = await collect(javascriptSource, ctx);
+    assert.deepEqual(
+        extraction.candidates.map(item => item.targetId),
+        ['javascript.0.unawaited', 'javascript.0.conditional', 'javascript.0.notAdjacent', 'javascript.0.nested'],
+    );
+    assert.ok(extraction.diagnostics.some(item => item.code === 'javascript-create-state-uncertain'));
+    const [usage] = await collect(javascriptSource, ctx, {
+        targetUsage: true,
+        targetUsageIds: ['javascript.0.safe.path'],
+    });
+    assert.ok(usage.candidates.some(item => item.targetId === 'javascript.0.safe.path'));
+});
+
+void test('JavaScript keeps existing type conflicts and deferred calls after awaited creation', async () => {
+    const script = javascriptScript(
+        'script.js.creation-edge',
+        'javascript.0',
+        `
+        await createStateAsync('wrong');
+        getStateAsync('javascript.0.wrong');
+        await createStateAsync('later');
+        register(() => getStateAsync('javascript.0.later'));
+    `,
+    );
+    const wrong = fixtureObject({ _id: 'javascript.0.wrong', type: 'channel', common: {}, native: {} });
+    const [extraction] = await collect(
+        javascriptSource,
+        context({
+            instances: ['javascript.0'],
+            objects: [script],
+            objectMap: { 'javascript.0.wrong': wrong },
+        }),
+    );
+    assert.deepEqual(
+        extraction.candidates.map(item => item.targetId),
+        ['javascript.0.wrong', 'javascript.0.later'],
+    );
+});
+
+void test('JavaScript fallback lookup budget marks unchecked targets uncertain', async () => {
+    const script = javascriptScript(
+        'script.js.lookup-limit',
+        'javascript.0',
+        Array.from({ length: 25001 }, (_, i) => `setState('x${i}.value', 1);`).join('\n'),
+    );
+    const [extraction] = await collect(javascriptSource, context({ instances: ['javascript.0'], objects: [script] }));
+    assert.equal(extraction.coverage, 'partial');
+    assert.equal(extraction.usageUncertain, true);
+    assert.ok(extraction.diagnostics.some(item => item.code === 'javascript-lookup-limit'));
+    assert.ok(extraction.candidates.some(item => item.uncertain));
+});
+
+void test('JavaScript resolves awaited creation before synchronous fallback without hiding global targets', async () => {
+    const script = javascriptScript(
+        'script.js.creation-fallback',
+        'javascript.0',
+        `
+        await createStateAsync('x');
+        getState('javascript.0.x');
+        await createStateAsync('room.value');
+        setState('room.value', 1);
+        await createStateAsync('global');
+        getState('global');
+    `,
+    );
+    const [extraction] = await collect(
+        javascriptSource,
+        context({
+            instances: ['javascript.0'],
+            objects: [script],
+            states: { global: 1 },
+        }),
+    );
+    assert.deepEqual(
+        extraction.candidates.map(item => item.targetId),
+        ['global'],
+    );
+});
+
+void test('JavaScript identity context ignores trivia but changes with tokens', async () => {
+    const extract = async (source: string, options?: SourceCollectionOptions): Promise<Extraction> => {
+        const script = javascriptScript('script.js.identity', 'javascript.0', source);
+        return (
+            await collect(javascriptSource, context({ instances: ['javascript.0'], objects: [script] }), options)
+        )[0];
+    };
+    const original = await extract("getStateAsync('demo.0.value');");
+    const trivia = await extract("// comment\n getStateAsync ( 'demo.0.value' ) ; /* test */");
+    const changed = await extract("getStateAsync('demo.0.other');");
+    assert.match(original.candidates[0].identityContext ?? '', /^[a-f0-9]{64}$/);
+    assert.equal(original.candidates[0].identityContext, trivia.candidates[0].identityContext);
+    assert.notEqual(original.candidates[0].identityContext, changed.candidates[0].identityContext);
+    for (const [first, second] of [
+        [
+            "getStateAsync('demo.0.value'); const x = `hi ${value} a`;",
+            "getStateAsync('demo.0.value'); const x = `hi ${value}  a`;",
+        ],
+        ["getStateAsync('demo.0.value'); const x = /a b/;", "getStateAsync('demo.0.value'); const x = /a  b/;"],
+    ]) {
+        assert.notEqual(
+            (await extract(first)).candidates[0].identityContext,
+            (await extract(second)).candidates[0].identityContext,
+        );
+    }
+    const usage = await extract("getStateAsync('demo.0.value');", { targetUsage: true });
+    assert.equal(usage.candidates[0].identityContext, undefined);
+});
+
+void test('JavaScript on-demand searches resolve local fallback once and expose failed or dynamic lookups', async () => {
+    const script = javascriptScript('script.js.usage', 'javascript.0', "getState('room.temp'); getState(dynamicId);");
+    const ctx = context({ instances: ['javascript.0'], objects: [script], states: { 'javascript.0.room.temp': 1 } });
+    for (const options of [
+        { targetUsage: true, targetUsageIds: ['javascript.0.room.temp'] },
+        { referenceSearch: true, referenceSearchTargetId: 'javascript.0.room.temp' },
+        { referenceSearch: true, referenceSearchTargetId: 'room.temp' },
+    ]) {
+        const [extraction] = await collect(javascriptSource, ctx, options);
+        assert.equal(extraction.candidates.filter(item => item.targetId === 'javascript.0.room.temp').length, 1);
+        assert.equal(extraction.candidates.filter(item => item.kind === 'javascript-text-literal').length, 0);
+        assert.equal(extraction.usageUncertain, true);
+    }
+    ctx.state = async () => {
+        throw new Error('unavailable');
+    };
+    const [failed] = await collect(javascriptSource, ctx, {
+        targetUsage: true,
+        targetUsageIds: ['javascript.0.room.temp'],
+    });
+    assert.equal(failed.coverage, 'partial');
+    assert.equal(failed.usageUncertain, true);
+    assert.ok(failed.candidates[0].uncertain);
+    assert.ok(failed.diagnostics.some(item => item.code === 'javascript-lookup-failed'));
+});
+
+void test('JavaScript fallback lookups run with bounded concurrency', async () => {
+    const script = javascriptScript(
+        'script.js.concurrent',
+        'javascript.0',
+        Array.from({ length: 70 }, (_, i) => `setState('x${i}.value', 1);`).join('\n'),
+    );
+    const ctx = context({ instances: ['javascript.0'], objects: [script] });
+    let active = 0;
+    let maximum = 0;
+    ctx.object = async () => {
+        maximum = Math.max(maximum, ++active);
+        await new Promise(resolve => setTimeout(resolve, 1));
+        active--;
+        return null;
+    };
+    const [extraction] = await collect(javascriptSource, ctx);
+    assert.equal(extraction.candidates.length, 70);
+    assert.ok(maximum > 1 && maximum <= 32);
+});
+
 void test('marks JavaScript references inactive when their adapter instance is disabled', async () => {
     const [extraction] = await collect(
         javascriptSource,
