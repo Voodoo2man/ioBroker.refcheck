@@ -60,14 +60,11 @@ function coverageFor(reports: readonly SourceReport[]): Coverage {
     if (hasError || reports.some(entry => entry.coverage === 'partial')) {
         return 'partial';
     }
-    if (reports.length > 0 && reports.every(entry => entry.coverage === 'not-installed')) {
+    if (reports.every(entry => entry.coverage === 'not-installed')) {
         return 'not-installed';
     }
-    if (reports.length > 0 && reports.every(entry => entry.coverage === 'skipped')) {
-        return 'skipped';
-    }
-    if (reports.some(entry => entry.coverage === 'not-installed' || entry.coverage === 'skipped')) {
-        return 'partial';
+    if (reports.some(entry => entry.coverage === 'skipped')) {
+        return hasUsableSource ? 'partial' : 'skipped';
     }
     return 'complete';
 }
@@ -282,6 +279,8 @@ export async function scan(
                 ) {
                     if (report.coverage === 'complete') {
                         report.coverage = 'partial';
+                    } else if (report.coverage !== 'not-installed' && !report.diagnostics.length) {
+                        report.diagnostics.push({ code: 'source-coverage-incomplete' });
                     }
                     report.diagnostics.push({ code: 'scripts-excluded' });
                 }
@@ -590,4 +589,75 @@ function sanitizeDiagnosticPath(
 
 function sanitizeCode(code: string): string {
     return /^[a-z0-9][a-z0-9-]{0,63}$/i.test(code) ? code : 'source-diagnostic';
+}
+
+const diagnosticReasons: Readonly<Record<string, string>> = {
+    'instance-excluded': 'Instance excluded in scan settings',
+    'scripts-excluded': 'Scripts excluded in scan settings',
+    'aura-pin-vault-not-scanned': 'PIN-protected Aura content cannot be scanned',
+    'script-parse-error': 'Script could not be parsed; check its syntax',
+    'script-byte-limit': 'Script exceeds the size limit',
+    'script-list-limit': 'Script count exceeds the scan limit',
+    'instance-list-failed': 'Could not list adapter instances',
+    'source-read-failed': 'Could not read source configuration',
+    'source-error': 'Source scan failed',
+    'candidate-limit': 'Reference count exceeds the scan limit',
+    'lookup-limit': 'Object lookup limit reached',
+    'scan-aborted': 'Scan was interrupted',
+};
+
+export function partialCoverageMessages(report: Report): { info?: string; warning?: string } {
+    if (report.coverage !== 'partial') {
+        return {};
+    }
+    const incomplete = report.sources.filter(item => ['partial', 'error', 'skipped'].includes(item.coverage));
+    const intentional = new Set(['instance-excluded', 'scripts-excluded']);
+    const groups = {
+        info: incomplete.flatMap(item => {
+            const diagnostics = item.coverage === 'error' ? [] : item.diagnostics.filter(d => intentional.has(d.code));
+            return diagnostics.length ? [{ ...item, diagnostics }] : [];
+        }),
+        warning: incomplete.flatMap(item => {
+            const diagnostics =
+                item.coverage === 'error' ? item.diagnostics : item.diagnostics.filter(d => !intentional.has(d.code));
+            return diagnostics.length || !item.diagnostics.length ? [{ ...item, diagnostics }] : [];
+        }),
+    };
+    const format = (items: typeof incomplete): string => {
+        const entries = items.slice(0, 10).map(item => {
+            const source = /^[a-z0-9_-]{1,64}$/i.test(item.sourceId) ? item.sourceId : 'unknown-source';
+            const instance = /^[a-z0-9_-]{1,64}\.(?:\d{1,10}|\*)$/i.test(item.instanceId) ? ` ${item.instanceId}` : '';
+            const diagnostics = item.diagnostics.slice(0, 3).map(diagnostic => {
+                const code = sanitizeCode(diagnostic.code);
+                const reason = Object.hasOwn(diagnosticReasons, code)
+                    ? diagnosticReasons[code]
+                    : 'See scan coverage for details';
+                const location = diagnostic.location;
+                const script =
+                    item.sourceId === 'javascript' &&
+                    (code === 'script-parse-error' || code === 'script-byte-limit') &&
+                    location?.objectId &&
+                    /^script\.js\.[a-z0-9_.-]{1,120}$/i.test(location.objectId)
+                        ? ` at ${location.objectId}${Number.isSafeInteger(location.line) && (location.line ?? 0) > 0 ? `:${location.line}` : ''}`
+                        : '';
+                return `${reason} (${code})${script}`;
+            });
+            if (item.diagnostics.length > 3) {
+                diagnostics.push('additional diagnostics omitted');
+            }
+            return `${source}${instance} [${item.coverage}]: ${diagnostics.join('; ') || 'No diagnostic available; check scan coverage'}`;
+        });
+        if (items.length > 10) {
+            entries.push(`${items.length - 10} additional source entries omitted`);
+        }
+        return entries.join(' | ') || 'No diagnostic available; check scan coverage';
+    };
+    return {
+        ...(groups.info.length
+            ? { info: `Reference issues scan has intentional exclusions: ${format(groups.info)}.` }
+            : {}),
+        ...(groups.warning.length || !incomplete.length
+            ? { warning: `Reference issues scan has partial coverage: ${format(groups.warning)}.` }
+            : {}),
+    };
 }
