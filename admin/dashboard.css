@@ -696,6 +696,10 @@ button {
     align-items: center;
     gap: 12px;
 }
+.finding-row-stale {
+    border-style: dashed;
+    border-inline-start: 4px solid var(--teal);
+}
 .finding-row:hover {
     border-color: var(--teal);
 }

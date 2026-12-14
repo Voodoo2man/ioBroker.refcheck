@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { scopedContext, scriptExcluded, type ScanScope } from './scan-scope';
 import type {
     Candidate,
@@ -25,6 +25,7 @@ export interface ScanOptions {
     targetUsageIds?: readonly string[];
     referenceSearch?: boolean;
     referenceSearchTargetId?: string;
+    ignoredKeys?: readonly string[];
     onCandidate?: (candidate: Candidate) => void;
 }
 
@@ -113,11 +114,11 @@ function combineAuraWidgetDatapoints<T extends Candidate>(candidates: readonly T
     return combined;
 }
 
-function finding(candidate: Candidate, outcome: FindingKind, stale = false, actualType?: string): Finding {
+function finding(candidate: Candidate, key: string, outcome: FindingKind, stale = false, actualType?: string): Finding {
     return {
         ...candidate,
         expected: normalizeExpected(candidate.expected),
-        key: stableKey(candidate),
+        key,
         outcome,
         ...(actualType ? { actualType } : {}),
         ...(stale ? { stale: true } : {}),
@@ -145,6 +146,42 @@ export async function scan(
     const sourceReports: SourceReport[] = [];
     const findings = new Map<string, Finding>();
     const checkedReferences = new Set<string>();
+    const javascriptKeys = new WeakMap<Candidate, string>();
+    const javascriptIdentity = (candidate: Candidate): string => {
+        const { line: _line, column: _column, ...location } = candidate.location;
+        return JSON.stringify([
+            candidate.instanceId,
+            candidate.targetId,
+            normalizeExpected(candidate.expected),
+            candidate.usage,
+            candidate.kind,
+            location,
+        ]);
+    };
+    type JavascriptReference = Candidate & { key: string };
+    const previousJavascript = new Map<string, JavascriptReference[]>();
+    const staleJavascript = new Map<string, JavascriptReference[]>();
+    const javascriptReferences: JavascriptReference[] = [];
+    const currentJavascript = new Map<string, JavascriptReference[]>();
+    const ignoredKeys = new Set(options.ignoredKeys);
+    const references = previous?.javascriptReferences ?? [];
+    const referenceIdentities = new Set(references.map(javascriptIdentity));
+    for (const old of [
+        ...references,
+        ...(previous?.findings ?? []).filter(
+            item => item.sourceId !== 'javascript' || !referenceIdentities.has(javascriptIdentity(item)),
+        ),
+    ]) {
+        if (old.sourceId === 'javascript') {
+            const identity = javascriptIdentity(old);
+            const source = 'stale' in old && old.stale ? staleJavascript : previousJavascript;
+            const group = source.get(identity) ?? [];
+            group.push(old);
+            source.set(identity, group);
+        }
+    }
+    const keyFor = (candidate: Candidate): string =>
+        javascriptKeys.get(candidate) ?? ('key' in candidate ? (candidate as Finding).key : stableKey(candidate));
     const auraIdentity = (candidate: Candidate): string | undefined =>
         options.referenceSearch ? undefined : auraDatapointIdentity(candidate);
     const selected = new Set(sources.map(source => source.id));
@@ -179,7 +216,7 @@ export async function scan(
         stale = false,
         actualType?: string,
     ): void => {
-        const key = stableKey(candidate);
+        const key = keyFor(candidate);
         if (!findings.has(key) && findings.size >= MAX_FINDINGS) {
             if (report) {
                 report.coverage = 'partial';
@@ -188,7 +225,7 @@ export async function scan(
             }
             return;
         }
-        findings.set(key, finding(candidate, outcome, stale, actualType));
+        findings.set(key, finding(candidate, key, outcome, stale, actualType));
         const identity = stale ? undefined : auraIdentity(candidate);
         if (identity !== undefined) {
             checkedReferences.add(identity);
@@ -304,6 +341,72 @@ export async function scan(
                     ...candidate,
                     expected: normalizeExpected(candidate.expected),
                 }));
+                if (source.id === 'javascript' && !options.collectOnly) {
+                    const groups = new Map<string, Candidate[]>();
+                    for (const candidate of normalizedCandidates) {
+                        const identity = javascriptIdentity(candidate);
+                        const group = groups.get(identity) ?? [];
+                        group.push(candidate);
+                        groups.set(identity, group);
+                    }
+                    for (const [identity, group] of groups) {
+                        const identityComplete =
+                            completeness.get(scopeKey(source.id, extraction.instanceId)) === 'complete';
+                        const active = previousJavascript.get(identity) ?? [];
+                        const stale = staleJavascript.get(identity) ?? [];
+                        const sameStaleContext =
+                            stale.length === group.length &&
+                            group.every(candidate => candidate.identityContext) &&
+                            stale.every(item => item.identityContext === group[0].identityContext);
+                        const old = active.length
+                            ? active
+                            : sameStaleContext || (stale.length === 1 && group.length === 1)
+                              ? stale
+                              : [];
+                        const sameContext =
+                            group.length === old.length &&
+                            group.every(candidate => candidate.identityContext) &&
+                            old.every(item => item.identityContext === group[0].identityContext);
+                        const orderedOld = [...old].sort(
+                            (a, b) =>
+                                (a.location.line ?? 0) - (b.location.line ?? 0) ||
+                                (a.location.column ?? 0) - (b.location.column ?? 0),
+                        );
+                        const legacySamePositions =
+                            identityComplete &&
+                            group.length === old.length &&
+                            new Set(old.map(item => `${item.location.line}:${item.location.column}`)).size ===
+                                old.length &&
+                            new Set(group.map(item => `${item.location.line}:${item.location.column}`)).size ===
+                                group.length &&
+                            old.every(item => !item.identityContext) &&
+                            group.every(candidate =>
+                                old.some(
+                                    item =>
+                                        item.location.line === candidate.location.line &&
+                                        item.location.column === candidate.location.column,
+                                ),
+                            );
+                        group.forEach((candidate, index) => {
+                            const unchangedLocation = legacySamePositions
+                                ? old.find(
+                                      item =>
+                                          item.location.line === candidate.location.line &&
+                                          item.location.column === candidate.location.column,
+                                  )
+                                : undefined;
+                            const unique = identityComplete && group.length === 1 && old.length === 1;
+                            const matched = sameContext
+                                ? orderedOld[index]
+                                : (unchangedLocation ?? (unique ? old[0] : undefined));
+                            javascriptKeys.set(candidate, matched?.key ?? randomBytes(32).toString('hex'));
+                        });
+                        currentJavascript.set(
+                            identity,
+                            group.map(candidate => ({ ...candidate, key: javascriptKeys.get(candidate)! })),
+                        );
+                    }
+                }
                 for (const candidate of normalizedCandidates) {
                     if (
                         options.collectOnly &&
@@ -390,7 +493,7 @@ export async function scan(
                                 result.candidate.uncertain ? undefined : result.object.type,
                             );
                         } else {
-                            checkedReferences.add(auraIdentity(result.candidate) ?? stableKey(result.candidate));
+                            checkedReferences.add(auraIdentity(result.candidate) ?? keyFor(result.candidate));
                         }
                     }
                 }
@@ -461,7 +564,7 @@ export async function scan(
             }
             const sourceCoverage = completeness.get(scopeKey(old.sourceId, ''));
             const instanceCoverage = completeness.get(scopeKey(old.sourceId, old.instanceId));
-            const key = stableKey(old);
+            const key = keyFor(old);
             const identity = auraIdentity(old);
             if (
                 !selected.has(old.sourceId) ||
@@ -485,6 +588,45 @@ export async function scan(
         }
     }
 
+    if (selected.has('javascript')) {
+        const identities = new Set([
+            ...previousJavascript.keys(),
+            ...staleJavascript.keys(),
+            ...currentJavascript.keys(),
+        ]);
+        for (const identity of identities) {
+            const active = previousJavascript.get(identity);
+            const stale = staleJavascript.get(identity);
+            const old = active?.some(item => ignoredKeys.has(item.key)) ? active : (stale ?? active);
+            const current = currentJavascript.get(identity);
+            const first = (old ?? current)![0];
+            const instanceCoverage = completeness.get(scopeKey('javascript', first.instanceId));
+            const sourceCoverage = completeness.get(scopeKey('javascript', ''));
+            const excluded =
+                scope &&
+                (first.location.objectId
+                    ? scriptExcluded(scope, first.instanceId, first.location.objectId)
+                    : scope.excludedInstances.includes(first.instanceId));
+            const incomplete =
+                instanceCoverage !== 'complete' || (sourceCoverage !== undefined && sourceCoverage !== 'complete');
+            const group = (excluded || incomplete) && old ? old : current;
+            if (group?.some(item => ignoredKeys.has(item.key))) {
+                if (javascriptReferences.length + group.length <= 2000) {
+                    javascriptReferences.push(...group);
+                } else {
+                    const report =
+                        sourceReports.find(
+                            item => item.sourceId === 'javascript' && item.instanceId === first.instanceId,
+                        ) ?? sourceReports.find(item => item.sourceId === 'javascript');
+                    if (report) {
+                        report.coverage = 'partial';
+                        addDiagnostic(report, 'javascript-identity-limit');
+                    }
+                }
+            }
+        }
+    }
+
     const sortedFindings = [...findings.values()].sort((a, b) => a.key.localeCompare(b.key));
     return {
         id,
@@ -493,6 +635,7 @@ export async function scan(
         coverage: coverageFor(sourceReports),
         sources: sourceReports,
         findings: sortedFindings,
+        ...(javascriptReferences.length ? { javascriptReferences } : {}),
     };
 }
 
@@ -603,6 +746,8 @@ const diagnosticReasons: Readonly<Record<string, string>> = {
     'source-error': 'Source scan failed',
     'candidate-limit': 'Reference count exceeds the scan limit',
     'lookup-limit': 'Object lookup limit reached',
+    'javascript-identity-limit':
+        'Ignored JavaScript reference identity limit reached; review ignore rules after the next scan',
     'scan-aborted': 'Scan was interrupted',
 };
 

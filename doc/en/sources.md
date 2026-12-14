@@ -6,6 +6,8 @@ The dashboard's global reverse-reference search aggregates exact target candidat
 
 History comparison stores at most 1,000 compact finding summaries per scan in the existing snapshot version 1. Old snapshots without these optional summaries remain loadable but cannot support verifiable new/resolved classifications. Additions or disappearances are marked `not-verifiable` whenever either summary set is truncated or source coverage differs/is incomplete; only matching complete coverage can establish `new` or `resolved` changes.
 
+For JavaScript, the supported `getHistory` forms include both options-only and explicit-instance calls; dynamic options make coverage partial. Local state resolution follows the supported API's own lookup order, while foreign APIs keep absolute IDs. An immediately preceding, awaited `createStateAsync` may establish a target for a direct subsequent call; conditional, unawaited, callback-based and more complex creation flows cannot be guaranteed statically. Fallback lookups are limited to 50,000 per scan; failures or exceeding the limit make coverage partial.
+
 The five native integrations added in this revision were checked against the exact upstream tags and commits shown below on 2026-12-02. This is source-code analysis, not a test against live adapter installations, and does not imply compatibility with every version.
 
 | Source and upstream revision | Stored location → lookup contract | Exclusions and coverage limits |

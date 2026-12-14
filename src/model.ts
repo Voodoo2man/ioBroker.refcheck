@@ -25,6 +25,7 @@ export interface Candidate {
     usage: Usage;
     kind: string;
     location: Location;
+    identityContext?: string;
     inactive?: boolean;
     uncertain?: boolean;
     alternativeIds?: readonly string[];
@@ -111,4 +112,5 @@ export interface Report {
     coverage: Coverage;
     sources: SourceReport[];
     findings: Finding[];
+    javascriptReferences?: (Candidate & { key: string })[];
 }

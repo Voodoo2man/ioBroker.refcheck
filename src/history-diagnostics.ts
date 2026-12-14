@@ -22,6 +22,7 @@ const groups: Record<string, readonly string[]> = {
     limit: [
         'candidate-limit',
         'lookup-limit',
+        'javascript-identity-limit',
         'iqontrol-candidate-limit',
         'aura-candidate-limit',
         'aura-config-depth-limit',

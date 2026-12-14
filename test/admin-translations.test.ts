@@ -131,6 +131,17 @@ void test('dashboard translations cover every required locale with matching non-
         assert.equal(locales.get(locale)?.get('targetUsage'), label, `${locale} custom data points tab`);
     }
     assert.equal(locales.get('en')?.get('targetUsageReview'), 'Review candidates');
+    for (const locale of requiredLocales) {
+        for (const key of [
+            'aliasBatchReferencesChanged',
+            'aliasBatchStoppedAfterReferenceChange',
+            'aliasBatchReferenceCheckFailed',
+        ]) {
+            assert.ok(locales.get(locale)?.get(key), `${locale}.${key} is translated`);
+        }
+    }
+    assert.match(locales.get('en')?.get('aliasBatchReferenceCheckFailed') ?? '', /Prepare the deletion again/);
+    assert.match(locales.get('de')?.get('aliasBatchReferencesChanged') ?? '', /erneut vor/);
     assert.equal(locales.get('en')?.get('aliasBatchPreparing'), 'Preparing alias deletion…');
     assert.equal(locales.get('de')?.get('aliasBatchPreparing'), 'Alias-Löschung wird vorbereitet…');
     assert.match(locales.get('en')?.get('aliasBatchBackupRestore') ?? '', /same ID may be overwritten/);
@@ -495,6 +506,15 @@ void test('alias batch confirmation displays the count and requires risk acknowl
     assert.match(dialog, /<strong>\$\{preparation\.count\}<\/strong>/u);
     assert.match(dialog, /aliasDeletionRiskAcknowledged/u);
     assert.match(dialog, /aliasBatchBackupPreview/u);
+    for (const [reason, key] of [
+        ['inbound-references-changed', 'aliasBatchReferencesChanged'],
+        ['batch-stopped-after-reference-change', 'aliasBatchStoppedAfterReferenceChange'],
+        ['inbound-reference-check-failed', 'aliasBatchReferenceCheckFailed'],
+    ]) {
+        assert.ok(dialog.includes(`'${reason}': '${key}'`));
+    }
+    assert.match(dialog, /Object\.hasOwn\(reasonKeys, outcome\.reason\)/u);
+    assert.match(dialog, /esc\(t\(reasonKeys\[outcome\.reason\]\)\)/u);
     assert.doesNotMatch(dialog, /t\('cancel'\)/u);
     assert.match(dashboard, /alias-deletion-2026-11-29_12-34-56\.json/u);
     assert.doesNotMatch(dialog, /aliasBatchCount|aliasDeletionConfirmedCount/u);
@@ -827,8 +847,10 @@ void test('finding rows keep aligned columns and finding details are emphasized'
     assert.match(rowRenderer, /class="alias-batch-checkbox"/);
     assert.match(rowRenderer, /class="alias-batch-checkbox-placeholder"/);
     assert.match(rowRenderer, /class="finding-select-row"/);
+    assert.match(rowRenderer, /f\.stale \? ' finding-row-stale'/u);
+    assert.match(rowRenderer, /f\.stale \? ` · \$\{t\('stale'\)\}`/u);
     assert.ok(
-        rowRenderer.includes("class=\"finding-row${unconfiguredAlias ? ' finding-row-alias-unconfigured' : ''}\""),
+        rowRenderer.includes("${unconfiguredAlias ? ' finding-row-alias-unconfigured' : ''}\""),
         'the unconfigured alias row receives its inline layout',
     );
     assert.ok(
