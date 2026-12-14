@@ -1,7 +1,7 @@
 {
     "common": {
         "name": "refcheck",
-        "version": "0.0.6",
+        "version": "0.0.7",
         "titleLang": {
             "en": "Refcheck",
             "de": "Refcheck",
@@ -90,6 +90,19 @@
         "nogit": true,
         "messagebox": true,
         "news": {
+            "0.0.7": {
+                "en": "Adapters that are not installed no longer make scans partial. Scan history now shows why coverage was incomplete, and failed scans log more specific diagnostics.",
+                "de": "Nicht installierte Adapter machen Scans nicht mehr unvollständig. Der Verlauf zeigt Gründe für Teilscans; fehlgeschlagene Scans werden genauer protokolliert.",
+                "ru": "Неустановленные адаптеры больше не делают сканирование неполным. В истории указаны причины неполной проверки, а в журнале подробнее описаны ошибки.",
+                "pt": "Adaptadores não instalados já não tornam a verificação parcial. O histórico mostra os motivos da cobertura incompleta, e o registo detalha as falhas.",
+                "nl": "Niet-geïnstalleerde adapters maken scans niet langer onvolledig. De scangeschiedenis toont de redenen voor onvolledige dekking en het logboek geeft meer details bij fouten.",
+                "fr": "Les adaptateurs non installés ne rendent plus les analyses partielles. L’historique indique les raisons d’une couverture incomplète et le journal détaille les erreurs.",
+                "it": "Gli adattatori non installati non rendono più parziali le scansioni. La cronologia mostra i motivi della copertura incompleta e il registro descrive meglio gli errori.",
+                "es": "Los adaptadores no instalados ya no hacen que los análisis sean parciales. El historial muestra los motivos de la cobertura incompleta y el registro detalla los errores.",
+                "pl": "Niezainstalowane adaptery nie powodują już niepełnego skanowania. Historia wyjaśnia przyczyny niepełnego zakresu, a dziennik podaje więcej szczegółów o błędach.",
+                "uk": "Невстановлені адаптери більше не роблять сканування неповним. Історія показує причини неповної перевірки, а журнал містить докладнішу інформацію про помилки.",
+                "zh-cn": "未安装的适配器不再导致扫描被标记为部分完成。扫描历史会显示覆盖不完整的原因，日志会提供更具体的失败信息。"
+            },
             "0.0.6": {
                 "en": "Resolve Windows backup tools from the operating system’s system directory without reading process environment variables.\nAligned Dependabot, Node.js 22 typings, and editor schemas with the repository checker; archived the oldest changelog entry.",
                 "de": "Refcheck findet die Windows-Backup-Programme direkt im Systemverzeichnis, ohne Umgebungsvariablen zu lesen.\nDependabot, Node.js-22-Typdefinitionen und VS-Code-Schemas an die RepoChecker-Vorgaben angepasst. Der älteste Changelog-Eintrag wurde archiviert.",

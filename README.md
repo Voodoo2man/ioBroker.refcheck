@@ -81,8 +81,7 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 Dependabot npm updates wait at least seven days before normal version-update PRs are opened. Major Node type updates are blocked. To opt in to an automated merge after review, approve the exact commit, apply the `dependabot-automerge` label, and run or rerun **Test and Release**. The workflow only merges successful npm Dependabot PRs targeting `main` that change only the manifest or lockfile. Actions updates always require a manual merge.
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 0.0.7 (2026-12-14)
 
 - (Voodoo2man) Fixed scan coverage so uninstalled adapters no longer made reference issue scans appear partial, recorded partial coverage reasons and intentional exclusions in scan history, and improved scan failure diagnostics.
 
@@ -115,16 +114,6 @@ Dependabot npm updates wait at least seven days before normal version-update PRs
 - (Voodoo2man) Aligned the instance selector toward the right side of the dashboard header.
 - (Voodoo2man) Marked uninstalled source adapters as skipped instead of failed.
 - (Voodoo2man) Preserved verified backups during alias deletion, clarified the Admin tab for multiple instances, and completed translations for all public states.
-
-### 0.0.2 (2026-12-05)
-
-- (Voodoo2man) Expanded reference checks to additional adapters, custom data points, and larger inventories; incomplete coverage is reported.
-- (Voodoo2man) Added global Reference search and the Dependency Explorer, with support for IDs containing spaces or parentheses.
-- (Voodoo2man) Added history comparisons for scans with sufficiently complete and comparable coverage.
-- (Voodoo2man) Improved dashboard status, navigation, responsive layouts, and finding details; instances are selected automatically and results load as needed.
-- (Voodoo2man) Restricted dashboard actions to `system.user.admin` or administrator-group members; alias deletion rejected disabled or deleted objects while retaining verified backups.
-- (Voodoo2man) Secured Windows batch alias backups and made their final move write-through.
-- (Voodoo2man) Removed custom profile import support.
 
 [Older releases](CHANGELOG_OLD.md)
 
