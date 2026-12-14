@@ -83,7 +83,7 @@ Scanning and object lookup stay inside ioBroker. Refcheck does not transmit conf
 Dependabot npm updates wait at least seven days before normal version-update PRs are opened. Major Node type updates are blocked. To opt in to an automated merge after review, approve the exact commit, apply the `dependabot-automerge` label, and run or rerun **Test and Release**. The workflow only merges successful npm Dependabot PRs targeting `main` that change only the manifest or lockfile. Actions updates always require a manual merge.
 
 ## Changelog
-### **WORK IN PROGRESS**
+### 0.0.8 (2026-12-14)
 
 - (Voodoo2man) Corrected JavaScript reference checks and improved scan result reliability, accessibility, and alias deletion safety.
 
@@ -107,19 +107,6 @@ Dependabot npm updates wait at least seven days before normal version-update PRs
 - (@Voodoo2man) Added all supported adapters to the global reference search filter and made unexpected dashboard action errors visible.
 - (@Voodoo2man) Removed obsolete alias deletion code; verified backups and confirmation remain mandatory.
 - (@Voodoo2man) Corrected the Russian wording for the custom data point limit.
-
-### 0.0.3 (2026-12-06)
-
-- (Voodoo2man) Renamed the Admin navigation entry to **Reference Check**.
-- (Voodoo2man) Detected missing data points in Eventlist history and iQontrol views and exact ID selectors, and merged duplicate Aura read/write findings, including in saved reports.
-- (Voodoo2man) Expanded custom data point checks to 100,000 states per family, loaded result and reference pages on demand, and marked unmatched targets as unknown when coverage was incomplete.
-- (Voodoo2man) Added instance and JavaScript scan-scope selection with per-script exceptions. Separated intentional exclusions from failures and reported partial JavaScript coverage above 100,000 scripts.
-- (Voodoo2man) Simplified alias selection and deletion review, and made backup feedback and UTC filenames clearer.
-- (Voodoo2man) Improved finding details with scene paths, clearer Text2Command rule and global locations, and context-specific actions. Fixed links to Text2Command, vis-2, and Aura.
-- (Voodoo2man) Improved startup and Windows backup diagnostics and localized the Admin tab name.
-- (Voodoo2man) Aligned the instance selector toward the right side of the dashboard header.
-- (Voodoo2man) Marked uninstalled source adapters as skipped instead of failed.
-- (Voodoo2man) Preserved verified backups during alias deletion, clarified the Admin tab for multiple instances, and completed translations for all public states.
 
 [Older releases](CHANGELOG_OLD.md)
 

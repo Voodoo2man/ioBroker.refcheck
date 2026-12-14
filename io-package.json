@@ -1,7 +1,7 @@
 {
     "common": {
         "name": "refcheck",
-        "version": "0.0.7",
+        "version": "0.0.8",
         "titleLang": {
             "en": "Refcheck",
             "de": "Refcheck",
@@ -90,6 +90,19 @@
         "nogit": true,
         "messagebox": true,
         "news": {
+            "0.0.8": {
+                "en": "Corrected JavaScript reference checks and improved scan result reliability, accessibility, and alias deletion safety.",
+                "de": "JavaScript-Referenzprüfung korrigiert, Scanberichte zuverlässiger gemacht, Tastaturbedienung verbessert und Alias-Löschung sicherer gemacht.",
+                "ru": "Исправлены проверки ссылок на JavaScript и улучшена надежность, доступность и безопасность удаления псевдонимов результатов сканирования.",
+                "pt": "Correção de referências de JavaScript e melhoria na confiabilidade, acessibilidade e exclusão de aliases.",
+                "nl": "Gecorrigeerde JavaScript-referentiecontroles en verbeterde betrouwbaarheid, toegankelijkheid en beveiliging voor het verwijderen van aliassen.",
+                "fr": "Vérification des références JavaScript et amélioration de la fiabilité, de l'accessibilité et de la suppression des alias.",
+                "it": "Controlli JavaScript corretti e maggiore affidabilità dei risultati di scansione, accessibilità ed eliminazione degli alias.",
+                "es": "Se corrigieron las comprobaciones de referencia de JavaScript y se mejoró la fiabilidad, la accesibilidad y la eliminación de alias",
+                "pl": "Poprawiono sprawdzanie referencji JavaScript i poprawiono niezawodność wyników skanowania, dostępność i bezpieczeństwo usuwania aliasów.",
+                "uk": "Виправлено перевірку посилань JavaScript та покращено надійність результатів сканування, доступність та безпеку видалення псевдонімів.",
+                "zh-cn": "更正了 JavaScript 参考检查，提高了扫描结果的可靠性、可访问性和别名删除安全性。"
+            },
             "0.0.7": {
                 "en": "Adapters that are not installed no longer make scans partial. Scan history now shows why coverage was incomplete, and failed scans log more specific diagnostics.",
                 "de": "Nicht installierte Adapter machen Scans nicht mehr unvollständig. Der Verlauf zeigt Gründe für Teilscans; fehlgeschlagene Scans werden genauer protokolliert.",
@@ -167,19 +180,6 @@
                 "pl": "Rozszerzone kontrole referencyjne do dodatkowych adapterów, niestandardowych punktów danych i większych zapasów; raportowane jest niepełne pokrycie.\nDodano globalne wyszukiwanie referencyjne i Eksplorator zależności, z obsługą identyfikatorów zawierających spacje lub nawiasy.\nDodano porównania historii dla skanów o wystarczająco pełnym i porównywalnym zasięgu.\nPoprawiony stan pulpitu nawigacyjnego, nawigacja, responsywne układy i znajdowanie szczegółów; instancje są wybierane automatycznie, a wyniki ładują się w razie potrzeby.\nOgraniczone działania na pulpicie nawigacyjnym dla „system.user.admin” lub członków grupy administratora; usunięcie aliasu odrzucono wyłączone lub usunięte obiekty przy zachowaniu zweryfikowanych kopii zapasowych.\nZabezpieczono kopie zapasowe aliasów wsadowych systemu Windows i dokonano zapisu ich ostatniego ruchu.\nUsunięto obsługę importu profilu niestandardowego.",
                 "uk": "Розширені перевірки посилань на додаткові адаптери, спеціальні точки даних та більші запаси; повідомляється про неповне покриття.\nДодано глобальний пошук посилань і Провідник залежностей, з підтримкою ідентифікаторів, що містять пробіли або дужки.\nДодано порівняння історії для сканування з досить повним і порівнянним охопленням.\nПокращено стан інформаційної панелі, навігація, адаптивні макети та пошук деталей; екземпляри вибираються автоматично, а результати завантажуються за потреби.\nОбмеження дій інформаційної панелі для `system.user.admin` або членів групи адміністраторів; видалення псевдонімів відхилено або вилучено об'єкти при збереженні перевірених резервних копій.\nЗахистили пакетні резервні копії псевдонімів Windows та здійснили їх остаточний запис.\nВилучено підтримку імпорту користувацьких профілів.",
                 "zh-cn": "将参考检查范围扩大到其他适配器、自定义数据点和更大的清单；报告覆盖范围不完整。\n添加了全局参考搜索和依赖关系浏览器，支持包含空格或括号的 ID。\n为具有足够完整和可比覆盖范围的扫描增加了历史记录对比。\n改进了仪表板状态、导航、响应式布局和查找详细信息；自动选择实例并根据需要加载结果。\n将仪表板操作限制为 “system.user.admin” 或管理员组成员；删除别名会拒绝禁用或删除的对象，同时保留经过验证的备份。\n保护了 Windows 批量别名备份，并完成了最后一步。\n移除了自定义配置文件导入支持。"
-            },
-            "0.0.1": {
-                "en": "initial release",
-                "de": "Erstveröffentlichung",
-                "ru": "Начальная версия",
-                "pt": "lançamento inicial",
-                "nl": "Eerste uitgave",
-                "fr": "Première version",
-                "it": "Versione iniziale",
-                "es": "Versión inicial",
-                "pl": "Pierwsze wydanie",
-                "uk": "Початкова версія",
-                "zh-cn": "首次出版"
             }
         }
     },
