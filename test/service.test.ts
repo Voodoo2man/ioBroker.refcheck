@@ -247,7 +247,7 @@ function batchAliasDeletionFixture(
         referenceAfterFirstDelete?: string;
         targetAppearsOnCheck?: number;
         crossReference?: boolean;
-        referenceCheckWait?: Promise<void>;
+        pauseSecondReferenceCheck?: () => Promise<void>;
     } = {},
 ): {
     service: ScanService;
@@ -288,8 +288,8 @@ function batchAliasDeletionFixture(
         },
         async allObjects() {
             referenceChecks++;
-            if (referenceChecks === 2 && options.referenceCheckWait) {
-                await options.referenceCheckWait;
+            if (referenceChecks === 2 && options.pauseSecondReferenceCheck) {
+                await options.pauseSecondReferenceCheck();
             }
             if (referenceChecks === options.targetAppearsOnCheck) {
                 targets.set(inputs[0].targetId, {
@@ -577,15 +577,24 @@ void test('continues a batch when an earlier deleted alias was its own source of
 
 void test('rejects ignore changes while an alias deletion is being verified', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-alias-ignore-race-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
+    let entered!: () => void;
+    const checkStarted = new Promise<void>(resolve => {
+        entered = resolve;
+    });
     let release!: () => void;
     const pending = new Promise<void>(resolve => {
         release = resolve;
     });
-    const fixture = batchAliasDeletionFixture(directory, { referenceCheckWait: pending });
+    const fixture = batchAliasDeletionFixture(directory, {
+        pauseSecondReferenceCheck: () => {
+            entered();
+            return pending;
+        },
+    });
     t.after(async () => {
-        release();
+        // Confirmation can enqueue a scan. Drain that scan before removing its storage.
         await fixture.service.stop();
+        await rm(directory, { recursive: true, force: true });
     });
     fixture.service.start();
     await complete(fixture.service);
@@ -605,16 +614,21 @@ void test('rejects ignore changes while an alias deletion is being verified', as
         },
         batchAuthorization,
     );
-    while (fixture.referenceChecks < 2) {
-        await wait(1);
+    try {
+        await Promise.race([
+            checkStarted,
+            confirming.then(() => assert.fail('Alias confirmation finished before the reference check paused')),
+        ]);
+        await assert.rejects(
+            request(fixture.service, 'ignore', { key: finding.key, ignored: true }),
+            /alias deletion is running/i,
+        );
+    } finally {
+        release();
+        await confirming;
     }
-    await assert.rejects(
-        request(fixture.service, 'ignore', { key: finding.key, ignored: true }),
-        /alias deletion is running/i,
-    );
-    release();
-    await confirming;
     assert.equal(fixture.deleteAttempts, 1);
+    await complete(fixture.service);
 });
 
 void test('does not delete an alias when its target appears during the reference check', async t => {
@@ -1641,7 +1655,6 @@ void test('retains the previous report when ignored JavaScript identities exceed
 
 void test('rejects ignore changes while a scan is running', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-ignore-running-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
     let release!: () => void;
     let pause = false;
     const pending = new Promise<void>(resolve => {
@@ -1676,6 +1689,7 @@ void test('rejects ignore changes while a scan is running', async t => {
     t.after(async () => {
         release();
         await service.stop();
+        await rm(directory, { recursive: true, force: true });
     });
     service.start();
     await complete(service);
