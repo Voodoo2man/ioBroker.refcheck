@@ -342,21 +342,30 @@ export async function scan(
                     expected: normalizeExpected(candidate.expected),
                 }));
                 if (source.id === 'javascript' && !options.collectOnly) {
-                    // A whole-script failure does not invalidate identity matching in other scripts.
+                    // A script-local gap does not invalidate identity matching in other scripts.
                     // Instance-wide failures and truncated candidate streams still require a conservative match.
-                    const skippedScripts = new Set<string>();
-                    const onlyWholeScriptFailures =
+                    const incompleteScripts = new Set<string>();
+                    const onlyScriptLocalFailures =
                         extraction.coverage === 'partial' &&
                         candidates.length === extraction.candidates.length &&
                         extraction.diagnostics.length > 0 &&
-                        extraction.diagnostics.every(({ code, location }) => {
+                        extraction.diagnostics.every(({ code, location, affectedScriptIds }) => {
+                            if (code === 'javascript-create-state-uncertain') {
+                                return true; // This warning does not affect scan coverage.
+                            }
+                            if (code === 'javascript-history-dynamic' && affectedScriptIds?.size) {
+                                for (const id of affectedScriptIds) {
+                                    incompleteScripts.add(id);
+                                }
+                                return true;
+                            }
                             if (
                                 !location?.objectId ||
                                 !['protected-script', 'script-byte-limit', 'script-parse-error'].includes(code)
                             ) {
                                 return false;
                             }
-                            skippedScripts.add(location.objectId);
+                            incompleteScripts.add(location.objectId);
                             return true;
                         });
                     const groups = new Map<string, Candidate[]>();
@@ -370,7 +379,10 @@ export async function scan(
                         const scriptId = group[0].location.objectId;
                         const identityComplete =
                             completeness.get(scopeKey(source.id, extraction.instanceId)) === 'complete' ||
-                            (onlyWholeScriptFailures && !!scriptId && !skippedScripts.has(scriptId));
+                            (onlyScriptLocalFailures &&
+                                incompleteScripts.size > 0 &&
+                                !!scriptId &&
+                                !incompleteScripts.has(scriptId));
                         const active = previousJavascript.get(identity) ?? [];
                         const stale = staleJavascript.get(identity) ?? [];
                         const sameStaleContext =

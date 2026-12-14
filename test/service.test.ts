@@ -1507,7 +1507,7 @@ void test('preserves ignored JavaScript findings across comment-only line shifts
     assert.equal(store.current.history[0].resolvedCount, 0);
 });
 
-void test('migrates an ignored v0.0.7 finding when only another JavaScript script is unreadable', async t => {
+void test('migrates an ignored v0.0.7 finding when only another JavaScript script has incomplete coverage', async t => {
     const directory = await mkdtemp(join(testTempRoot, 'refcheck-ignore-partial-upgrade-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const store = new Storage(directory);
@@ -1515,6 +1515,7 @@ void test('migrates an ignored v0.0.7 finding when only another JavaScript scrip
     const scriptId = 'script.js.checked';
     const code = `getStateAsync("${targetId}");`;
     let scriptText = code;
+    let otherScript = { source: '', protected: true };
     const instanceId = 'javascript.0';
     const script = (id: string, source: string, protectedScript: boolean): ioBroker.Object =>
         ({
@@ -1533,7 +1534,10 @@ void test('migrates an ignored v0.0.7 finding when only another JavaScript scrip
         objects: async type =>
             type === 'instance'
                 ? [instance]
-                : [script(scriptId, scriptText, false), ...(partial ? [script('script.js.unreadable', '', true)] : [])],
+                : [
+                      script(scriptId, scriptText, false),
+                      ...(partial ? [script('script.js.other', otherScript.source, otherScript.protected)] : []),
+                  ],
     });
 
     const baseline = await scan(makeContext(new AbortController().signal, false), [javascriptSource]);
@@ -1545,21 +1549,31 @@ void test('migrates an ignored v0.0.7 finding when only another JavaScript scrip
         .update(JSON.stringify([sourceId, instanceId, targetId, expected, usage, kind, location]))
         .digest('hex');
     const key = legacyFinding.key;
-    await store.update(current => ({ ...current, report: { ...baseline, findings: [legacyFinding] }, ignored: [key] }));
 
     const service = new ScanService(store, [javascriptSource], makeContext, async () => undefined);
     t.after(() => service.stop());
-    for (const [index, text] of [code, `// comment\n${code}`].entries()) {
-        scriptText = text;
-        service.start();
-        await complete(service);
-        assert.equal(store.current.report?.coverage, 'partial');
-        assert.equal(store.current.report?.findings.length, 1);
-        assert.equal(store.current.report?.findings[0].key, key);
-        assert.equal(store.current.report?.findings[0].location.line, index + 1);
-        assert.equal(counts(store.current).findings, 0);
-        const ignored = (await request(service, 'findings', { status: 'ignored' })) as { total: number };
-        assert.equal(ignored.total, 1);
+    for (const sample of [
+        { source: '', protected: true },
+        { source: 'getHistory("history.0", options, callback);', protected: false },
+    ]) {
+        otherScript = sample;
+        await store.update(current => ({
+            ...current,
+            report: { ...baseline, findings: [legacyFinding] },
+            ignored: [key],
+        }));
+        for (const [index, text] of [code, `// comment\n${code}`].entries()) {
+            scriptText = text;
+            service.start();
+            await complete(service);
+            assert.equal(store.current.report?.coverage, 'partial');
+            assert.equal(store.current.report?.findings.length, 1, JSON.stringify(sample));
+            assert.equal(store.current.report?.findings[0].key, key);
+            assert.equal(store.current.report?.findings[0].location.line, index + 1);
+            assert.equal(counts(store.current).findings, 0);
+            const ignored = (await request(service, 'findings', { status: 'ignored' })) as { total: number };
+            assert.equal(ignored.total, 1);
+        }
     }
 });
 

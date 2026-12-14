@@ -35,6 +35,8 @@ export interface Candidate {
 export interface Diagnostic {
     code: string;
     location?: Location;
+    /** Internal extraction metadata for a diagnostic shared by multiple scripts. */
+    affectedScriptIds?: ReadonlySet<string>;
 }
 
 export type Coverage = 'complete' | 'partial' | 'not-installed' | 'skipped' | 'error';

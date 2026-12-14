@@ -192,6 +192,40 @@ void test('JavaScript resolves sandbox fallback IDs in upstream lookup order wit
     );
 });
 
+void test('JavaScript resolves getState without a callback but keeps callback and shadowed undefined lookups exact', async () => {
+    const script = javascriptScript(
+        'script.js.optional-callback',
+        'javascript.0',
+        `
+            getState('local.path', undefined);
+            getState('local.path', (undefined));
+            getState('local.path', null);
+            getState('local.path', void 0);
+            getState('local.path', (error, state) => {});
+            function lookup(undefined) { getState('local.path', undefined); }
+        `,
+    );
+    const [extraction] = await collect(
+        javascriptSource,
+        context({
+            instances: ['javascript.0'],
+            objects: [script],
+            states: { 'javascript.0.local.path': 1 },
+        }),
+    );
+    assert.deepEqual(
+        extraction.candidates.map(item => item.targetId),
+        [
+            'javascript.0.local.path',
+            'javascript.0.local.path',
+            'javascript.0.local.path',
+            'javascript.0.local.path',
+            'local.path',
+            'local.path',
+        ],
+    );
+});
+
 void test('JavaScript resolves local fallback targets for disabled instances', async () => {
     const script = javascriptScript('script.js.disabled', 'javascript.0', "getState('room.temperature');");
     const [extraction] = await collect(

@@ -322,6 +322,18 @@ function isShadowed(name: string, node: ts.Node): boolean {
     }
     return false;
 }
+function isAbsentCallback(callback: ts.Expression | undefined): boolean {
+    while (callback && ts.isParenthesizedExpression(callback)) {
+        callback = callback.expression;
+    }
+    return (
+        !callback ||
+        callback.kind === ts.SyntaxKind.NullKeyword ||
+        ts.isVoidExpression(callback) ||
+        (ts.isIdentifier(callback) && callback.text === 'undefined' && !isShadowed('undefined', callback))
+    );
+}
+
 function resolvedId(id: string, api: string, instance: string): string {
     if (
         foreignReferenceApis.has(api) ||
@@ -373,6 +385,15 @@ function extractJavascript(
     const diagnostics: Diagnostic[] = [];
     let coverage: Extraction['coverage'] = 'complete';
     let usageUncertain = false;
+    const dynamicHistoryScripts = new Set<string>();
+    const markDynamicHistory = (scriptId: string): void => {
+        if (!dynamicHistoryScripts.size) {
+            diagnostics.push({ ...diagnostic('javascript-history-dynamic'), affectedScriptIds: dynamicHistoryScripts });
+        }
+        dynamicHistoryScripts.add(scriptId);
+        coverage = 'partial';
+        usageUncertain = true;
+    };
     const listedTargets = new Set(targetUsageIds);
     if (targetUsageIds.some(id => !/^[\p{L}\p{N}_$-]+(?:\.[\p{L}\p{N}_$-]+)+$/u.test(id))) {
         coverage = 'partial';
@@ -683,7 +704,7 @@ function extractJavascript(
                     const args = [...n.arguments];
                     const locationExpr = args[0];
                     const fallback =
-                        name === 'getState' && args.length === 1
+                        name === 'getState' && isAbsentCallback(args[1])
                             ? 'state'
                             : [
                                     'setState',
@@ -743,8 +764,7 @@ function extractJavascript(
                             const result = getIds(historyOptions, referenceSearch);
                             usageUncertain ||= result.hasDynamic;
                             if (result.hasDynamic) {
-                                coverage = 'partial';
-                                addDiagnosticOnce('javascript-history-dynamic');
+                                markDynamicHistory(obj._id);
                             }
                             for (const item of result.ids) {
                                 add(item.id, item.node, ['state'], 'read', name);
@@ -762,9 +782,7 @@ function extractJavascript(
                                 addUnconfigured(historyOptions, ['state'], 'read');
                             }
                         } else {
-                            usageUncertain = true;
-                            coverage = 'partial';
-                            addDiagnosticOnce('javascript-history-dynamic');
+                            markDynamicHistory(obj._id);
                         }
                     } else if (isReferenceCall) {
                         if (!locationExpr) {
